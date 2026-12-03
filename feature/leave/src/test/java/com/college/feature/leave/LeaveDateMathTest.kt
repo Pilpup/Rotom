@@ -82,4 +82,28 @@ class LeaveDateMathTest {
         assertEquals(2, weeksFromDec24.size)
         assertEquals(dec24, weeksFromDec24.flatten().filterNotNull().first())
     }
+
+    @Test
+    fun smartLeaveLetterFormatting_compressesRangesAndDerivesYear() {
+        val originalTz = TimeZone.getDefault()
+        try {
+            TimeZone.setDefault(TimeZone.getTimeZone("UTC"))
+            assertEquals("for 1 day on 4 Dec 2026", formatSmartLeaveSpan("2026-12-04", "2026-12-04"))
+            assertEquals("for 3 days from 4 to 6 Dec 2026", formatSmartLeaveSpan("2026-12-04", "2026-12-06"))
+            assertEquals("for 5 days from 28 Nov to 2 Dec 2026", formatSmartLeaveSpan("2026-11-28", "2026-12-02"))
+            assertEquals("for 4 days from 30 Dec 2026 to 2 Jan 2027", formatSmartLeaveSpan("2026-12-30", "2027-01-02"))
+
+            assertEquals(
+                "Attending sister's wedding.\nI request you to please grant me leave for 3 days from 4 to 6 Dec 2026.",
+                formatSmartLeaveLetterBody("attending sister's wedding", "2026-12-04", "2026-12-06")
+            )
+
+            assertEquals("1st Year", formatStudentYearLabel(1))
+            assertEquals("2nd Year", formatStudentYearLabel(3))
+            assertEquals("3rd Year", formatStudentYearLabel(5))
+            assertEquals("4th Year", formatStudentYearLabel(8))
+        } finally {
+            TimeZone.setDefault(originalTz)
+        }
+    }
 }

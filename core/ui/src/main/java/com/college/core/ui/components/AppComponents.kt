@@ -104,33 +104,45 @@ import com.college.core.ui.theme.AppTheme
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 
-// Centered header area displaying page title and optional subtitle
+// Centered header area displaying page title and optional subtitle.
+// When areaHeight is provided (matching HomeScreen's viewingAreaHeight = 28% screen height),
+// the title aligns vertically with HomeScreen's "Rotom" and content starts right below.
 @Composable
 fun AppHeader(
     title: String,
     modifier: Modifier = Modifier,
-    subtitle: String? = null
+    subtitle: String? = null,
+    areaHeight: Dp? = null
 ) {
-    Column(
-        modifier = modifier
+    val containerModifier = if (areaHeight != null) {
+        modifier
             .fillMaxWidth()
-            .padding(top = 22.dp, bottom = 14.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
+            .height(areaHeight)
+    } else {
+        modifier
+            .fillMaxWidth()
+            .padding(top = 22.dp, bottom = 14.dp)
+    }
+    Box(
+        modifier = containerModifier,
+        contentAlignment = Alignment.Center
     ) {
-        Text(
-            text = title,
-            fontSize = 30.sp,
-            fontWeight = FontWeight.Bold,
-            color = AppTheme.colors.textPrimary,
-            letterSpacing = (-0.6).sp
-        )
-        if (subtitle != null) {
-            Spacer(modifier = Modifier.height(3.dp))
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Text(
-                text = subtitle,
-                fontSize = 13.sp,
-                color = AppTheme.colors.textSecondary
+                text = title,
+                fontSize = 30.sp,
+                fontWeight = FontWeight.Bold,
+                color = AppTheme.colors.textPrimary,
+                letterSpacing = (-0.6).sp
             )
+            if (subtitle != null) {
+                Spacer(modifier = Modifier.height(3.dp))
+                Text(
+                    text = subtitle,
+                    fontSize = 13.sp,
+                    color = AppTheme.colors.textSecondary
+                )
+            }
         }
     }
 }

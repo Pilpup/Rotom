@@ -248,6 +248,11 @@ fun GlassSurface(
     if (backdropBlur && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
         LaunchedEffect(captureSrcRect) {
             val rect = captureSrcRect ?: return@LaunchedEffect
+            // Initial frame captures immediately; re-captures (e.g. during animated dialog resize)
+            // wait until bounds settle so animations never drop frames allocating PixelCopy bitmaps.
+            if (capturedBackdrop != null) {
+                delay(90)
+            }
             val activity = context.findActivity() ?: return@LaunchedEffect
             val window = activity.window ?: return@LaunchedEffect
             val scaleDown = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) 3 else 6

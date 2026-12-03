@@ -68,6 +68,7 @@ import com.college.core.network.NetworkResult
 import com.college.core.network.model.RegisterRequest
 import com.college.core.network.repository.AuthRepository
 import com.college.core.ui.components.AppDropdownField
+import com.college.core.ui.components.AppHeader
 import com.college.core.ui.components.GlassGlowButton
 import com.college.core.ui.components.GlassSurface
 import com.college.core.ui.components.glassButtonTransition
@@ -149,65 +150,31 @@ fun AuthScreen(
     val passwordError = if (passwordInput.isNotEmpty() && passwordInput.length < 6)
         "Password must be at least 6 characters" else null
 
-    Column(
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .systemBarsPadding()
             .imePadding()
     ) {
-        // Top navigation bar with back arrow and screen tracker
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            IconButton(
-                onClick = {
-                    if (currentStep == AuthStep.OTP_VERIFICATION) {
-                        currentStep = AuthStep.CREDENTIALS
-                        authErrorText = null
-                        otpInput = ""
-                    } else {
-                        onBack()
-                    }
-                }
-            ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                    contentDescription = "Back",
-                    tint = AppTheme.colors.textPrimary,
-                    modifier = Modifier.size(26.dp)
-                )
-            }
+        val viewingAreaHeight = (maxHeight * 0.28f).coerceIn(180.dp, 250.dp)
 
-            Spacer(modifier = Modifier.width(6.dp))
-
-            Text(
-                text = if (currentStep == AuthStep.OTP_VERIFICATION) {
-                    "Check your email"
-                } else if (isRegisterMode) {
-                    "Create Account"
-                } else {
-                    "Sign In"
-                },
-                fontSize = 24.sp,
-                fontWeight = FontWeight.Bold,
-                color = AppTheme.colors.textPrimary,
-                letterSpacing = (-0.5).sp
-            )
-        }
-
-        // Scrollable form container
+        // Scrollable form container aligned vertically with HomeScreen
         Column(
             modifier = Modifier
-                .fillMaxWidth()
-                .weight(1f)
+                .fillMaxSize()
                 .appScrollbar(formScrollState)
                 .verticalScroll(formScrollState)
-                .padding(horizontal = 20.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+                .padding(horizontal = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
+            AppHeader(
+                title = when {
+                    currentStep == AuthStep.OTP_VERIFICATION -> "Check your email"
+                    isRegisterMode -> "Create Account"
+                    else -> "Sign In"
+                },
+                areaHeight = viewingAreaHeight
+            )
             if (currentStep == AuthStep.CREDENTIALS) {
                 val fieldShape = RoundedCornerShape(18.dp)
                 // Sliding Crystal Glass segmented mode switcher
@@ -922,6 +889,29 @@ fun AuthScreen(
                     }
                 }
             }
+            Spacer(modifier = Modifier.height(12.dp))
+        }
+
+        IconButton(
+            onClick = {
+                if (currentStep == AuthStep.OTP_VERIFICATION) {
+                    currentStep = AuthStep.CREDENTIALS
+                    authErrorText = null
+                    otpInput = ""
+                } else {
+                    onBack()
+                }
+            },
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .padding(horizontal = 8.dp, vertical = 8.dp)
+        ) {
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                contentDescription = "Back",
+                tint = AppTheme.colors.textPrimary,
+                modifier = Modifier.size(26.dp)
+            )
         }
     }
 }

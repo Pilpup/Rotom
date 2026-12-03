@@ -20,6 +20,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -80,6 +81,7 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
 import com.college.core.model.UtcIsoDateFormat
 import com.college.core.ui.components.AppDivider
+import com.college.core.ui.components.AppHeader
 import com.college.core.ui.components.GlassDivider
 import com.college.core.ui.components.GlassGlowButton
 import com.college.core.ui.components.GlassSurface
@@ -311,45 +313,31 @@ fun StudentAttendanceHeatmapScreen(
     val colors = AppTheme.colors
     val accent = colors.featureMyAttendance
 
-    Column(
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .systemBarsPadding()
     ) {
-        // Navigation header matching StudentSection & LeavePortalUi
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            IconButton(onClick = onBack) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                    contentDescription = "Back",
-                    tint = colors.textPrimary,
-                    modifier = Modifier.size(26.dp)
-                )
-            }
+        val viewingAreaHeight = (maxHeight * 0.28f).coerceIn(180.dp, 250.dp)
 
-            Spacer(modifier = Modifier.width(6.dp))
+        Column(modifier = Modifier.fillMaxSize()) {
+            when {
+                heatmap == null && isLoading -> {
+                    AppHeader(
+                        title = "My Attendance",
+                        areaHeight = viewingAreaHeight
+                    )
+                    Spacer(modifier = Modifier.height(14.dp))
+                    HeatmapSkeletonBody(modifier = Modifier.weight(1f))
+                }
 
-            Text(
-                text = "My Attendance",
-                fontSize = 24.sp,
-                fontWeight = FontWeight.Bold,
-                color = colors.textPrimary,
-                letterSpacing = (-0.5).sp
-            )
-        }
-
-        when {
-            heatmap == null && isLoading -> {
-                HeatmapSkeletonBody(modifier = Modifier.weight(1f))
-            }
-
-            heatmap == null && errorMsg != null -> {
-                Box(
+                heatmap == null && errorMsg != null -> {
+                    AppHeader(
+                        title = "My Attendance",
+                        areaHeight = viewingAreaHeight
+                    )
+                    Spacer(modifier = Modifier.height(14.dp))
+                    Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f)
@@ -400,8 +388,16 @@ fun StudentAttendanceHeatmapScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f),
-                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 28.dp)
+                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 0.dp, bottom = 28.dp)
                 ) {
+                    item(key = "my_attendance_header") {
+                        AppHeader(
+                            title = "My Attendance",
+                            areaHeight = viewingAreaHeight
+                        )
+                        Spacer(modifier = Modifier.height(14.dp))
+                    }
+
                     if (errorMsg != null) {
                         item(key = "heatmap_banner_err") {
                             Text(
@@ -499,6 +495,22 @@ fun StudentAttendanceHeatmapScreen(
                     }
                 }
             }
+        }
+        }
+
+        // Back button overlay pinned at top-left so "My Attendance" aligns with HomeScreen "Rotom"
+        IconButton(
+            onClick = onBack,
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .padding(horizontal = 8.dp, vertical = 8.dp)
+        ) {
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                contentDescription = "Back",
+                tint = colors.textPrimary,
+                modifier = Modifier.size(26.dp)
+            )
         }
     }
 

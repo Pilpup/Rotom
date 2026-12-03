@@ -47,7 +47,7 @@ import androidx.compose.material.icons.automirrored.filled.EventNote
 import androidx.compose.material.icons.automirrored.filled.FactCheck
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.MenuBook
-import androidx.compose.material.icons.filled.AssignmentTurnedIn
+import androidx.compose.material.icons.filled.EventAvailable
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Info
@@ -168,7 +168,7 @@ fun HomeScreen(
                 // so teachers landing here only ever saw an error banner.
                 if (user.hasRole(Role.HOD)) {
                     add(
-                        FeatureItem("Leave Approvals", Icons.Default.AssignmentTurnedIn, colors.featureLeaveApprovals) {
+                        FeatureItem("Leave Approvals", Icons.Default.EventAvailable, colors.featureLeaveApprovals) {
                             onNavigate("leave_approvals")
                         }
                     )

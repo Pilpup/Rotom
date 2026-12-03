@@ -1,12 +1,11 @@
 package com.college.feature.leave
 
-import android.os.Build
-import android.view.WindowManager
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.AnimationVector2D
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
@@ -20,12 +19,14 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -33,8 +34,10 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -53,11 +56,11 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -89,6 +92,7 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupPositionProvider
@@ -97,12 +101,14 @@ import com.college.core.model.UtcIsoDateFormat
 import com.college.core.ui.components.GlassDivider
 import com.college.core.ui.components.GlassGlowButton
 import com.college.core.ui.components.GlassSurface
+import com.college.core.ui.components.formatDepartmentName
 import com.college.core.ui.components.glassButtonTransition
 import com.college.core.ui.components.oneUiSpringClickable
 import com.college.core.ui.components.profileAccentColor
 import com.college.core.ui.theme.AppTheme
 import com.college.feature.leave.network.LeaveApplicationResponse
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import java.text.ParseException
@@ -1126,10 +1132,102 @@ private fun LeaveSkeletonCard() {
     }
 }
 
+private const val DEFAULT_COLLEGE_NAME = "Institute of Technology Gopeshwar"
+private val SHORT_DAY_MONTH_FORMAT = object : ThreadLocal<SimpleDateFormat>() {
+    override fun initialValue(): SimpleDateFormat = SimpleDateFormat("d MMM", Locale.US).apply {
+        timeZone = TimeZone.getTimeZone("UTC")
+    }
+}
+private val SHORT_DAY_MONTH_YEAR_FORMAT = object : ThreadLocal<SimpleDateFormat>() {
+    override fun initialValue(): SimpleDateFormat = SimpleDateFormat("d MMM yyyy", Locale.US).apply {
+        timeZone = TimeZone.getTimeZone("UTC")
+    }
+}
+
+private fun formatSingleLetterDate(millis: Long, fallbackIso: String): String =
+    SHORT_DAY_MONTH_YEAR_FORMAT.get()?.format(Date(millis)) ?: prettyLeaveDate(fallbackIso)
+
+// Formats a smart natural-language leave duration from student's From/To ISO dates.
+internal fun formatSmartLeaveSpan(fromIso: String, toIso: String): String {
+    val fromMs = parseLeaveDate(fromIso)
+    val toMs = parseLeaveDate(toIso)
+    if (fromMs == null || toMs == null || toMs < fromMs) {
+        return if (fromIso == toIso) "on ${prettyLeaveDate(fromIso)}"
+        else "from ${prettyLeaveDate(fromIso)} to ${prettyLeaveDate(toIso)}"
+    }
+    val days = (((toMs - fromMs) / 86_400_000L).toInt() + 1).coerceAtLeast(1)
+    if (days == 1 || fromIso == toIso) {
+        return "for 1 day on ${formatSingleLetterDate(fromMs, fromIso)}"
+    }
+    val utc = TimeZone.getTimeZone("UTC")
+    val cFrom = Calendar.getInstance(utc).apply { timeInMillis = fromMs }
+    val cTo = Calendar.getInstance(utc).apply { timeInMillis = toMs }
+    val sameYear = cFrom.get(Calendar.YEAR) == cTo.get(Calendar.YEAR)
+    val sameMonth = sameYear && cFrom.get(Calendar.MONTH) == cTo.get(Calendar.MONTH)
+    val span = when {
+        sameMonth -> "${cFrom.get(Calendar.DAY_OF_MONTH)} to ${formatSingleLetterDate(toMs, toIso)}"
+        sameYear -> {
+            val shortStart = SHORT_DAY_MONTH_FORMAT.get()?.format(Date(fromMs)) ?: prettyLeaveDate(fromIso)
+            "$shortStart to ${formatSingleLetterDate(toMs, toIso)}"
+        }
+        else -> "${formatSingleLetterDate(fromMs, fromIso)} to ${formatSingleLetterDate(toMs, toIso)}"
+    }
+    return "for $days days from $span"
+}
+
+// Composes a formal natural-language leave body with the student's reason on its own line,
+// followed cleanly on a new line by the leave request sentence without manual mid-sentence breaks.
+internal fun formatSmartLeaveLetterBody(reason: String, fromIso: String, toIso: String): String {
+    val span = formatSmartLeaveSpan(fromIso, toIso)
+    val cleanedReason = reason.trim().let { raw ->
+        if (raw.isEmpty()) ""
+        else {
+            val capped = raw.replaceFirstChar { if (it.isLowerCase()) it.titlecase(Locale.US) else it.toString() }
+            if (capped.last() in charArrayOf('.', '!', '?')) capped else "$capped."
+        }
+    }
+    val requestLine = "I request you to please grant me leave $span."
+    return if (cleanedReason.isEmpty()) requestLine else "$cleanedReason\n$requestLine"
+}
+
+// Binds the date range portion ("<first> to <second>") with non-breaking spaces for display
+// so soft wrapping never tears between the first date and "to <second>".
+private fun formatDisplayLetterBody(reason: String, fromIso: String, toIso: String): String {
+    val raw = formatSmartLeaveLetterBody(reason, fromIso, toIso)
+    val idx = raw.lastIndexOf(" from ")
+    if (idx < 0) return raw
+    val prefix = raw.substring(0, idx + 6)
+    val dateRange = raw.substring(idx + 6).replace(' ', '\u00A0')
+    return prefix + dateRange
+}
+
+// Derives student's year label ("1st Year".."4th Year") from semester (or fallback 2-digit admission prefix).
+internal fun formatStudentYearLabel(semester: Int?, rollNumber: String? = null): String? {
+    val yearNumber = when {
+        semester != null && semester >= 1 -> (semester + 1) / 2
+        else -> {
+            val digits = rollNumber?.trim().orEmpty()
+            val admitYearTwoDigit = if (digits.length >= 10 && digits.all { it.isDigit() }) {
+                digits.take(2).toIntOrNull()
+            } else null
+            if (admitYearTwoDigit != null) {
+                val nowYearTwoDigit = Calendar.getInstance().get(Calendar.YEAR) % 100
+                (nowYearTwoDigit - admitYearTwoDigit + 1).takeIf { it in 1..6 }
+            } else null
+        }
+    } ?: return null
+    return when (yearNumber) {
+        1 -> "1st Year"
+        2 -> "2nd Year"
+        3 -> "3rd Year"
+        else -> "${yearNumber}th Year"
+    }
+}
+
 // ---------------------------------------------------------------------------
-// HOD review dialog: collects reviewer feedback inside a frosted Crystal glass card.
-// Optional on APPROVED, mandatory on REJECTED — the confirm button stays disabled
-// until a non-blank remark exists for a rejection, matching the server-side guard.
+// HOD review modal styled as a clean formal leave application letter.
+// Pressing Approve submits immediately; pressing Reject reveals the required
+// feedback box without repeating any letter fields twice.
 // ---------------------------------------------------------------------------
 @Composable
 fun LeaveReviewDialog(
@@ -1138,228 +1236,289 @@ fun LeaveReviewDialog(
     onDismiss: () -> Unit,
     onConfirm: (decision: String, comment: String?) -> Unit
 ) {
-    var decision by remember { mutableStateOf("APPROVED") }
-    var comment by remember { mutableStateOf("") }
+    var showRejectFeedback by remember(app.id) { mutableStateOf(false) }
+    var comment by remember(app.id) { mutableStateOf("") }
 
     val commentTrimmed = comment.trim()
-    val isRejection = decision == "REJECTED"
-    val feedbackMissing = isRejection && commentTrimmed.isEmpty()
-    val canConfirm = !isReviewing && !feedbackMissing
+    val canConfirmReject = !isReviewing && commentTrimmed.isNotEmpty()
+    val isPendingReviewable = app.canReview && app.status.equals("PENDING", ignoreCase = true)
     val isDark = AppTheme.colors.isDark
+    val colors = AppTheme.colors
+    val accent = profileAccentColor()
 
-    Dialog(onDismissRequest = { if (!isReviewing) onDismiss() }) {
-        val dialogView = LocalView.current
-        DisposableEffect(dialogView) {
-            val window = (dialogView.parent as? DialogWindowProvider)?.window
-            if (window != null) {
-                window.setDimAmount(0.74f)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    window.addFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
-                    window.attributes = window.attributes.apply {
-                        blurBehindRadius = 36
-                    }
-                }
-            }
-            onDispose {}
+    val letterBody = remember(app.reason, app.fromDate, app.toDate) {
+        formatDisplayLetterBody(app.reason, app.fromDate, app.toDate)
+    }
+    val yearLabel = remember(app.studentSemester, app.studentRoll) {
+        formatStudentYearLabel(app.studentSemester, app.studentRoll)
+    }
+    val branchLabel = remember(app.department, app.studentProgram) {
+        val formattedDept = formatDepartmentName(app.department)
+        when {
+            formattedDept.isNotBlank() && app.studentProgram.equals("BCA", ignoreCase = true) -> "BCA"
+            formattedDept.isNotBlank() -> formattedDept
+            !app.studentProgram.isNullOrBlank() -> app.studentProgram
+            else -> ""
+        }
+    }
+    val yearBranchLine = remember(yearLabel, branchLabel) {
+        listOfNotNull(
+            yearLabel?.takeIf { it.isNotBlank() },
+            branchLabel.takeIf { it.isNotBlank() }
+        ).joinToString(", ")
+    }
+
+    Dialog(
+        onDismissRequest = { if (!isReviewing) onDismiss() },
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false
+        )
+    ) {
+        val window = (LocalView.current.parent as? DialogWindowProvider)?.window
+        SideEffect {
+            window?.setDimAmount(0.32f)
         }
 
-        GlassSurface(
-            shape = RoundedCornerShape(22.dp),
-            frosted = true,
-            modifier = Modifier.fillMaxWidth()
+        // Fixed full-screen overlay inside the Dialog window prevents Android's WindowManager
+        // from synchronously resizing/re-centering the OS window surface during expand/collapse.
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .imePadding()
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null
+                ) {
+                    if (!isReviewing) onDismiss()
+                },
+            contentAlignment = Alignment.Center
         ) {
-            Column(
-                modifier = Modifier.padding(20.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+            GlassSurface(
+                shape = RoundedCornerShape(22.dp),
+                frosted = true,
+                backdropBlur = true,
+                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.20f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null
+                    ) {}
             ) {
-                Text(
-                    text = "Review leave request",
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 18.sp,
-                    color = AppTheme.colors.textPrimary
-                )
-
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(if (isDark) Color(0xFF0A0E1A).copy(alpha = 0.24f) else Color.Black.copy(alpha = 0.22f))
+                        .padding(22.dp),
+                    verticalArrangement = Arrangement.spacedBy(16.dp)
+                ) {
+                // Formal recipient salutation (clean white lettering throughout)
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
-                        text = buildString {
-                            append(app.studentName ?: "Student")
-                            if (!app.studentRoll.isNullOrBlank()) append(" (${app.studentRoll})")
-                        },
+                        text = "To,",
                         fontSize = 14.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = AppTheme.colors.textPrimary
+                        color = Color.White
                     )
                     Text(
-                        text = if (app.fromDate == app.toDate) prettyLeaveDate(app.fromDate)
-                        else "${prettyLeaveDate(app.fromDate)} → ${prettyLeaveDate(app.toDate)}",
-                        fontSize = 12.5.sp,
-                        color = AppTheme.colors.textSecondary
+                        text = "The Head of Department,",
+                        fontSize = 14.5.sp,
+                        color = Color.White
+                    )
+                    Text(
+                        text = DEFAULT_COLLEGE_NAME,
+                        fontSize = 14.5.sp,
+                        color = Color.White
                     )
                 }
 
-                if (app.reason.isNotBlank()) {
-                    GlassSurface(
-                        shape = RoundedCornerShape(12.dp),
-                        nested = true,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(
-                            text = "“${app.reason}”",
-                            fontSize = 13.sp,
-                            color = AppTheme.colors.textSecondary,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)
-                        )
-                    }
-                }
-
-                GlassDivider()
-
-                // Decision toggle pills in nested Crystal glass
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    GlassSurface(
-                        shape = RoundedCornerShape(12.dp),
-                        nested = true,
-                        onClick = { decision = "APPROVED" },
-                        border = BorderStroke(
-                            1.dp,
-                            if (!isRejection) AppTheme.colors.successGreen.copy(alpha = 0.75f)
-                            else AppTheme.colors.surfaceBorder.copy(alpha = 0.45f)
-                        ),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .then(
-                                    if (!isRejection) Modifier.background(AppTheme.colors.successGreen.copy(alpha = 0.20f))
-                                    else Modifier
-                                )
-                                .height(40.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = "Approve",
-                                fontWeight = FontWeight.SemiBold,
-                                color = if (!isRejection) AppTheme.colors.successGreen else AppTheme.colors.textSecondary
-                            )
-                        }
-                    }
-
-                    GlassSurface(
-                        shape = RoundedCornerShape(12.dp),
-                        nested = true,
-                        onClick = { decision = "REJECTED" },
-                        border = BorderStroke(
-                            1.dp,
-                            if (isRejection) AppTheme.colors.dangerRed.copy(alpha = 0.75f)
-                            else AppTheme.colors.surfaceBorder.copy(alpha = 0.45f)
-                        ),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .then(
-                                    if (isRejection) Modifier.background(AppTheme.colors.dangerRed.copy(alpha = 0.18f))
-                                    else Modifier
-                                )
-                                .height(40.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = "Reject",
-                                fontWeight = FontWeight.SemiBold,
-                                color = if (isRejection) AppTheme.colors.dangerRed else AppTheme.colors.textSecondary
-                            )
-                        }
-                    }
-                }
-
-                // Feedback: optional on approval, required on rejection
-                OutlinedTextField(
-                    value = comment,
-                    onValueChange = { if (it.length <= 500) comment = it },
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(12.dp),
-                    label = { Text(if (isRejection) "Feedback (required)" else "Feedback (optional)") },
-                    placeholder = {
-                        Text(
-                            if (isRejection) "Tell the student why this is rejected"
-                            else "Optional note for the student",
-                            fontSize = 13.sp,
-                            color = AppTheme.colors.textMuted
-                        )
-                    },
-                    isError = feedbackMissing,
-                    supportingText = {
-                        Text(
-                            text = when {
-                                feedbackMissing -> "A remark is required when rejecting"
-                                else -> "${comment.length}/500"
-                            },
-                            fontSize = 12.sp,
-                            color = if (feedbackMissing) AppTheme.colors.dangerRed else AppTheme.colors.textMuted
-                        )
-                    },
-                    minLines = 2,
-                    maxLines = 4,
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedTextColor = AppTheme.colors.textPrimary,
-                        unfocusedTextColor = AppTheme.colors.textPrimary,
-                        focusedContainerColor = if (isDark) Color.White.copy(alpha = 0.05f) else Color.White.copy(alpha = 0.45f),
-                        unfocusedContainerColor = if (isDark) Color.White.copy(alpha = 0.03f) else Color.White.copy(alpha = 0.30f),
-                        focusedBorderColor = AppTheme.colors.primaryPurple,
-                        unfocusedBorderColor = AppTheme.colors.surfaceBorder.copy(alpha = 0.6f),
-                        focusedLabelColor = AppTheme.colors.primaryPurple,
-                        unfocusedLabelColor = AppTheme.colors.textSecondary,
-                        cursorColor = AppTheme.colors.primaryPurple
-                    )
+                // Letter body (reason followed smartly by From/To dates)
+                Text(
+                    text = letterBody,
+                    fontSize = 14.5.sp,
+                    lineHeight = 21.sp,
+                    color = Color.White
                 )
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    TextButton(
-                        onClick = onDismiss,
-                        enabled = !isReviewing
-                    ) {
-                        Text("Cancel", color = AppTheme.colors.textSecondary)
+                // Student sign-off
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = "Thank you,",
+                        fontSize = 14.5.sp,
+                        color = Color.White
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = app.studentName?.takeIf { it.isNotBlank() } ?: "Student",
+                        fontSize = 14.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color.White
+                    )
+                    if (!app.studentRoll.isNullOrBlank()) {
+                        Text(
+                            text = app.studentRoll,
+                            fontSize = 14.sp,
+                            color = Color.White
+                        )
                     }
-                    Spacer(modifier = Modifier.size(8.dp))
-                    GlassGlowButton(
-                        onClick = { onConfirm(decision, commentTrimmed.takeIf { it.isNotBlank() }) },
-                        enabled = canConfirm,
-                        minWidth = 96.dp,
-                        minHeight = 40.dp,
-                        shape = RoundedCornerShape(10.dp),
-                        glowColor = if (isRejection) AppTheme.colors.dangerRed else AppTheme.colors.successGreen,
-                        glowActive = canConfirm || isReviewing,
-                        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp)
+                    if (yearBranchLine.isNotBlank()) {
+                        Text(
+                            text = yearBranchLine,
+                            fontSize = 14.sp,
+                            color = Color.White
+                        )
+                    }
+                }
+
+                if (isPendingReviewable) {
+                    GlassDivider()
+
+                    // Defer clearing input until after collapse completes so text doesn't jump mid-exit
+                    LaunchedEffect(showRejectFeedback) {
+                        if (!showRejectFeedback && comment.isNotEmpty()) {
+                            delay(220)
+                            if (!showRejectFeedback) comment = ""
+                        }
+                    }
+
+                    AnimatedVisibility(
+                        visible = showRejectFeedback,
+                        enter = expandVertically(
+                            animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing)
+                        ) + fadeIn(
+                            animationSpec = tween(durationMillis = 180, delayMillis = 40, easing = FastOutSlowInEasing)
+                        ),
+                        exit = shrinkVertically(
+                            animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing)
+                        ) + fadeOut(
+                            animationSpec = tween(durationMillis = 120, easing = FastOutSlowInEasing)
+                        )
                     ) {
-                        AnimatedContent(
-                            targetState = isReviewing,
-                            transitionSpec = glassButtonTransition(),
-                            label = "leave_review_confirm"
-                        ) { reviewing ->
-                            if (reviewing) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(18.dp),
-                                    color = if (isRejection) AppTheme.colors.dangerRed else AppTheme.colors.successGreen,
-                                    strokeWidth = 2.dp
-                                )
-                            } else {
+                        OutlinedTextField(
+                            value = comment,
+                            onValueChange = { if (it.length <= 500) comment = it },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 4.dp),
+                            shape = RoundedCornerShape(22.dp),
+                            label = { Text("Reason") },
+                            minLines = 2,
+                            maxLines = 4,
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedTextColor = Color.White,
+                                unfocusedTextColor = Color.White,
+                                focusedContainerColor = Color.White.copy(alpha = 0.08f),
+                                unfocusedContainerColor = Color.White.copy(alpha = 0.04f),
+                                focusedBorderColor = Color.White.copy(alpha = 0.45f),
+                                unfocusedBorderColor = Color.White.copy(alpha = 0.16f),
+                                focusedLabelColor = Color.White,
+                                unfocusedLabelColor = colors.textSecondary,
+                                cursorColor = Color.White
+                            )
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .defaultMinSize(minWidth = 76.dp)
+                                .height(44.dp)
+                                .clip(RoundedCornerShape(22.dp))
+                                .clickable(enabled = !isReviewing) {
+                                    showRejectFeedback = !showRejectFeedback
+                                }
+                                .padding(horizontal = 16.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            AnimatedContent(
+                                targetState = showRejectFeedback,
+                                transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(140)) },
+                                label = "leave_secondary_action_text"
+                            ) { rejecting ->
                                 Text(
-                                    text = if (isRejection) "Reject" else "Approve",
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = if (canConfirm) AppTheme.colors.textPrimary else AppTheme.colors.textMuted
+                                    text = if (rejecting) "Back" else "Reject",
+                                    fontSize = 15.sp,
+                                    fontWeight = if (rejecting) FontWeight.Medium else FontWeight.SemiBold,
+                                    color = if (rejecting) Color.White.copy(alpha = 0.85f) else colors.dangerRed
                                 )
                             }
                         }
+
+                        // Single shared GlassGlowButton instance so glow, color & label crossfade in place without snapping
+                        GlassGlowButton(
+                            onClick = {
+                                if (showRejectFeedback) {
+                                    onConfirm("REJECTED", commentTrimmed)
+                                } else {
+                                    onConfirm("APPROVED", null)
+                                }
+                            },
+                            enabled = if (showRejectFeedback) canConfirmReject else !isReviewing,
+                            minWidth = 116.dp,
+                            minHeight = 44.dp,
+                            shape = RoundedCornerShape(22.dp),
+                            glowColor = if (showRejectFeedback) colors.dangerRed else accent,
+                            glowActive = if (showRejectFeedback) (canConfirmReject || isReviewing) else true,
+                            contentPadding = PaddingValues(horizontal = 24.dp, vertical = 10.dp)
+                        ) {
+                            AnimatedContent(
+                                targetState = Pair(isReviewing, showRejectFeedback),
+                                transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(140)) },
+                                label = "leave_primary_action_btn"
+                            ) { (reviewing, rejecting) ->
+                                if (reviewing) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(18.dp),
+                                        color = if (rejecting) colors.dangerRed else accent,
+                                        strokeWidth = 2.dp
+                                    )
+                                } else {
+                                    val enabled = if (rejecting) canConfirmReject else true
+                                    Text(
+                                        text = if (rejecting) "Reject" else "Approve",
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (enabled) Color.White else colors.textMuted,
+                                        textAlign = TextAlign.Center
+                                    )
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    GlassDivider()
+                    val decidedUpper = app.status.uppercase(Locale.US)
+                    val (decidedLabel, decidedColor) = when (decidedUpper) {
+                        "APPROVED" -> "Approved" to colors.successGreen
+                        "REJECTED" -> "Rejected" to colors.dangerRed
+                        else -> decidedUpper.lowercase(Locale.US).replaceFirstChar { it.titlecase(Locale.US) } to colors.textSecondary
+                    }
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = decidedLabel,
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = decidedColor
+                        )
+                        if (!app.reviewComment.isNullOrBlank()) {
+                            Text(
+                                text = app.reviewComment,
+                                fontSize = 13.sp,
+                                color = Color.White
+                            )
+                        }
                     }
                 }
             }
+        }
         }
     }
 }

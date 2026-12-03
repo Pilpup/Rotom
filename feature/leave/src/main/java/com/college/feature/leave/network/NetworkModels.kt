@@ -19,6 +19,8 @@ data class LeaveApplicationResponse(
     @SerializedName("student_id") val studentId: String? = null,
     @SerializedName("student_name") val studentName: String? = null,
     @SerializedName("student_roll") val studentRoll: String? = null,
+    @SerializedName("student_semester") val studentSemester: Int? = null,
+    @SerializedName("student_program") val studentProgram: String? = null,
     @SerializedName("department") val department: String = "",
     @SerializedName("from_date") val fromDate: String = "",
     @SerializedName("to_date") val toDate: String = "",

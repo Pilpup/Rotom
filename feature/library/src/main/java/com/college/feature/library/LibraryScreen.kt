@@ -15,6 +15,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -87,6 +88,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -182,23 +184,19 @@ fun LibraryScreen(
     val configuration = LocalConfiguration.current
     val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
 
-    Box(
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .systemBarsPadding()
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 16.dp)
-                .imePadding(),
-            verticalArrangement = Arrangement.spacedBy(if (isLandscape) 8.dp else 12.dp)
-        ) {
-            // Top Navigation Bar (responsive for portrait & landscape)
+        val viewingAreaHeight = if (isLandscape) 0.dp else (maxHeight * 0.28f).coerceIn(180.dp, 250.dp)
+
+        @Composable
+        fun LibraryTopActions() {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = if (isLandscape) 4.dp else 8.dp),
+                    .padding(horizontal = if (isLandscape) 0.dp else 8.dp, vertical = if (isLandscape) 4.dp else 8.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -277,12 +275,22 @@ fun LibraryScreen(
                     }
                 }
             }
+        }
 
-            // Header Title (rendered prominent in portrait for staff/dev with tabs, compact in landscape)
-            if (!isLandscape && viewModel.canUseStaffTools) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 16.dp)
+                .imePadding(),
+            verticalArrangement = Arrangement.spacedBy(if (isLandscape) 8.dp else 14.dp)
+        ) {
+            if (isLandscape) {
+                LibraryTopActions()
+            } else if (viewModel.canUseStaffTools) {
+                // Header Title aligned vertically with HomeScreen's "Rotom"
                 AppHeader(
                     title = "Library",
-                    modifier = Modifier.padding(top = 0.dp, bottom = 4.dp)
+                    areaHeight = viewingAreaHeight
                 )
             }
 
@@ -383,7 +391,8 @@ fun LibraryScreen(
                 when (activeTab) {
                     LibraryTab.CATALOGUE -> CatalogueTabContent(
                         viewModel = viewModel,
-                        isLandscape = isLandscape
+                        isLandscape = isLandscape,
+                        viewingAreaHeight = viewingAreaHeight
                     )
                     LibraryTab.STAFF_INVENTORY -> StaffInventoryTabContent(
                         viewModel = viewModel,
@@ -391,6 +400,13 @@ fun LibraryScreen(
                     )
                     LibraryTab.DEV_MAINTENANCE -> DevMaintenanceTabContent(viewModel)
                 }
+            }
+        }
+
+        // Floating back / tools overlay in portrait so header matches HomeScreen "Rotom" Y-position
+        if (!isLandscape) {
+            Box(modifier = Modifier.align(Alignment.TopCenter)) {
+                LibraryTopActions()
             }
         }
 
@@ -445,7 +461,8 @@ fun LibraryScreen(
 @Composable
 private fun CatalogueTabContent(
     viewModel: LibraryViewModel,
-    isLandscape: Boolean
+    isLandscape: Boolean,
+    viewingAreaHeight: Dp
 ) {
     val books = viewModel.filteredBooks
 
@@ -453,13 +470,14 @@ private fun CatalogueTabContent(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(bottom = 84.dp)
     ) {
-        // Prominent title scrolls with the catalogue for student/teacher view
+        // Prominent title scrolls with the catalogue matching HomeScreen "Rotom" alignment
         if (!viewModel.canUseStaffTools && !isLandscape) {
             item(key = "library_header") {
                 AppHeader(
                     title = "Library",
-                    modifier = Modifier.padding(top = 0.dp, bottom = 16.dp)
+                    areaHeight = viewingAreaHeight
                 )
+                Spacer(modifier = Modifier.height(14.dp))
             }
         }
         if (books.isEmpty()) {

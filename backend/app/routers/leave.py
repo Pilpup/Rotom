@@ -136,6 +136,8 @@ def _serialize_application(
         "student_id": str(app_obj.student_id),
         "student_name": student.full_name if student else None,
         "student_roll": student.roll_number if student else None,
+        "student_semester": student.semester if student else None,
+        "student_program": student.program if student else None,
         "department": app_obj.department,
         "from_date": app_obj.from_date.isoformat(),
         "to_date": app_obj.to_date.isoformat(),

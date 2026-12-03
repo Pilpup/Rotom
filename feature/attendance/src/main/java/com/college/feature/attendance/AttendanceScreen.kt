@@ -26,6 +26,7 @@ import androidx.compose.ui.unit.sp
 import com.college.core.model.Role
 import com.college.core.model.User
 import com.college.core.network.model.RegisterRequest
+import com.college.core.ui.components.AppHeader
 import com.college.core.ui.components.GlassDivider
 import com.college.core.ui.theme.AppTheme
 import com.college.feature.attendance.ui.theme.*
@@ -133,72 +134,39 @@ fun AttendanceScreen(
         }
     }
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                navigationIcon = {
-                    IconButton(onClick = {
-                        if (viewModel.selectedSessionForDetails != null) {
-                            viewModel.selectedSessionForDetails = null
-                        } else if (viewModel.isSessionActive) {
-                            viewModel.resetSession()
-                        } else if (viewModel.finalizedRecords.isNotEmpty()) {
-                            // Leaving Audit Results clears teacher state so re-entry is fresh
-                            viewModel.clearTeacherResults()
-                            onBack()
-                        } else if (user.hasRole(Role.STUDENT) && viewModel.studentPhase != StudentPhase.STANDBY) {
-                            viewModel.resetStudentSession()
-                        } else if (user.canTakeAttendance() && viewModel.teacherViewMode == TeacherViewMode.LEAVE_REQUESTS) {
-                            // Leave requests is a sub-view inside take-attendance flow.
-                            viewModel.teacherViewMode = TeacherViewMode.TAKE_ATTENDANCE
-                        } else if (user.canTakeAttendance() && viewModel.teacherViewMode == TeacherViewMode.OLDER_SESSIONS) {
-                            // Older sessions is entered from home; back returns home.
-                            onBack()
-                        } else {
-                            onBack()
-                        }
-                    }) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = "Back",
-                            tint = AppTheme.colors.textPrimary
-                        )
-                    }
-                },
-                title = {
-                    val screenTitle = when {
-                        viewModel.selectedSessionForDetails != null -> "Session Details"
-                        viewModel.finalizedRecords.isNotEmpty() -> "Audit Results"
-                        user.canTakeAttendance() -> {
-                            when (viewModel.teacherViewMode) {
-                                TeacherViewMode.OLDER_SESSIONS -> "Older Sessions"
-                                TeacherViewMode.LEAVE_REQUESTS -> "Leave Requests"
-                                else -> "Attendance"
-                            }
-                        }
-                        else -> "Attendance"
-                    }
-                    Text(
-                        text = screenTitle,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 20.sp,
-                        color = AppTheme.colors.textPrimary
-                    )
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = Color.Transparent,
-                    titleContentColor = AppTheme.colors.textPrimary
-                )
+    val screenTitle = when {
+        viewModel.selectedSessionForDetails != null -> "Session Details"
+        viewModel.finalizedRecords.isNotEmpty() -> "Audit Results"
+        user.canTakeAttendance() -> {
+            when (viewModel.teacherViewMode) {
+                TeacherViewMode.OLDER_SESSIONS -> "Older Sessions"
+                TeacherViewMode.LEAVE_REQUESTS -> "Leave Requests"
+                else -> "Attendance"
+            }
+        }
+        else -> "Attendance"
+    }
+
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxSize()
+            .systemBarsPadding()
+    ) {
+        val viewingAreaHeight = (maxHeight * 0.28f).coerceIn(180.dp, 250.dp)
+
+        Column(modifier = Modifier.fillMaxSize()) {
+            AppHeader(
+                title = screenTitle,
+                areaHeight = viewingAreaHeight
             )
-        },
-        containerColor = Color.Transparent
-    ) { paddingValues ->
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(paddingValues)
-                .padding(horizontal = 16.dp, vertical = 8.dp)
-        ) {
+            Spacer(modifier = Modifier.height(14.dp))
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .padding(horizontal = 16.dp)
+            ) {
             when {
                 isTeacherPrivileged -> {
                     // Refresh courses whenever entering teacher view
@@ -274,6 +242,39 @@ fun AttendanceScreen(
                     )
                 }
             }
+        }
+        }
+
+        // Back button overlay pinned at top-left so AppHeader aligns vertically with HomeScreen "Rotom"
+        IconButton(
+            onClick = {
+                if (viewModel.selectedSessionForDetails != null) {
+                    viewModel.selectedSessionForDetails = null
+                } else if (viewModel.isSessionActive) {
+                    viewModel.resetSession()
+                } else if (viewModel.finalizedRecords.isNotEmpty()) {
+                    viewModel.clearTeacherResults()
+                    onBack()
+                } else if (user.hasRole(Role.STUDENT) && viewModel.studentPhase != StudentPhase.STANDBY) {
+                    viewModel.resetStudentSession()
+                } else if (user.canTakeAttendance() && viewModel.teacherViewMode == TeacherViewMode.LEAVE_REQUESTS) {
+                    viewModel.teacherViewMode = TeacherViewMode.TAKE_ATTENDANCE
+                } else if (user.canTakeAttendance() && viewModel.teacherViewMode == TeacherViewMode.OLDER_SESSIONS) {
+                    onBack()
+                } else {
+                    onBack()
+                }
+            },
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .padding(horizontal = 8.dp, vertical = 8.dp)
+        ) {
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                contentDescription = "Back",
+                tint = AppTheme.colors.textPrimary,
+                modifier = Modifier.size(26.dp)
+            )
         }
     }
 }

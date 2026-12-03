@@ -82,6 +82,8 @@ class LeaveApplicationResponse(BaseModel):
     student_id: UUID
     student_name: Optional[str] = None
     student_roll: Optional[str] = None
+    student_semester: Optional[int] = None
+    student_program: Optional[str] = None
     department: str
     from_date: date
     to_date: date
