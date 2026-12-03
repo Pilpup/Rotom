@@ -83,7 +83,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import com.college.core.model.User
 import com.college.core.ui.components.GlassDivider
 import com.college.core.ui.components.GlassGlowButton
 import com.college.core.ui.components.GlassSurface
@@ -92,14 +91,12 @@ import com.college.core.ui.components.profileAccentColor
 import com.college.core.ui.theme.AppTheme
 import com.college.feature.attendance.camera.PassiveFaceCaptureManager
 import com.college.feature.attendance.game.ChimpGridGame
-import com.college.feature.attendance.network.AttendanceRecordItem
 import com.college.feature.attendance.viewmodel.StudentPhase
 
 // Student attendance portal displaying instructions, probing, and completion
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun StudentSection(
-    user: User,
     studentPhase: StudentPhase,
     detectedSessionId: String,
     sessionSalt: String = "",
@@ -108,10 +105,6 @@ internal fun StudentSection(
     chimpStartDelayMs: Long = 0L,
     gameStartsAtMs: Long? = null,
     serverTimeOffsetMs: Long = 0L,
-    capturedFacePayload: String? = null,
-    auditedRecord: AttendanceRecordItem? = null,
-    onRefreshAudit: (() -> Unit)? = null,
-    isRefreshingAudit: Boolean = false,
     onChimpScore: ((Int) -> Unit)? = null,
     onChimpChallengeActive: ((Boolean) -> Unit)? = null,
     onFaceCaptured: (String, ByteArray?) -> Unit = { _, _ -> },

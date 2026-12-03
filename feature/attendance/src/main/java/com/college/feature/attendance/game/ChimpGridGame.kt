@@ -76,8 +76,8 @@ private const val GRID_R3_TAP = 4500L
 private const val GRID_R4_VIEW = 4000L
 private const val GRID_R4_TAP = 5500L
 
-private inline fun nibble(board: Long, idx: Int): Int = ((board ushr (idx * 4)) and MASK4).toInt()
-private inline fun withNibble(board: Long, idx: Int, value: Int): Long {
+private fun nibble(board: Long, idx: Int): Int = ((board ushr (idx * 4)) and MASK4).toInt()
+private fun withNibble(board: Long, idx: Int, value: Int): Long {
     val shift = idx * 4
     return (board and (MASK4 shl shift).inv()) or ((value.toLong() and MASK4) shl shift)
 }

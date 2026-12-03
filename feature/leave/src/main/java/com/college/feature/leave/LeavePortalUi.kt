@@ -81,6 +81,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogWindowProvider
+import com.college.core.model.UtcIsoDateFormat
 import com.college.core.ui.components.GlassDivider
 import com.college.core.ui.components.GlassGlowButton
 import com.college.core.ui.components.GlassSurface
@@ -108,12 +109,7 @@ import java.util.TimeZone
 // compared against the server's dates.
 // ---------------------------------------------------------------------------
 
-// Thread-cached formatters avoid rebuilding SimpleDateFormat instances per card/recomposition.
-private val LEAVE_DATE_PARSER = object : ThreadLocal<SimpleDateFormat>() {
-    override fun initialValue(): SimpleDateFormat = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply {
-        timeZone = TimeZone.getTimeZone("UTC")
-    }
-}
+// Thread-cached display/timestamp formatters; bare yyyy-MM-dd UTC dates delegate to UtcIsoDateFormat.
 private val PRETTY_LEAVE_DATE_FORMAT = object : ThreadLocal<SimpleDateFormat>() {
     override fun initialValue(): SimpleDateFormat = SimpleDateFormat("dd MMM yyyy", Locale.US)
 }
@@ -142,19 +138,9 @@ fun todayUtcMidnightMillis(): Long {
 
 // Parses a wire date ("YYYY-MM-DD") into UTC-midnight millis, or null when
 // malformed. Same scheme the picker uses, so comparisons stay exact.
-fun parseLeaveDate(raw: String?): Long? {
-    if (raw.isNullOrBlank()) return null
-    return try {
-        LEAVE_DATE_PARSER.get()?.parse(raw)?.time
-    } catch (_: ParseException) {
-        null
-    }
-}
+fun parseLeaveDate(raw: String?): Long? = UtcIsoDateFormat.parseMillis(raw)
 
-fun formatLeaveDate(millis: Long?): String {
-    if (millis == null) return ""
-    return LEAVE_DATE_PARSER.get()?.format(Date(millis)).orEmpty()
-}
+fun formatLeaveDate(millis: Long?): String = UtcIsoDateFormat.formatMillis(millis)
 
 // Interval intersection between a stored [from,to] and a candidate [from,to].
 fun leaveRangesOverlap(aFrom: Long, aTo: Long, bFrom: Long, bTo: Long): Boolean =

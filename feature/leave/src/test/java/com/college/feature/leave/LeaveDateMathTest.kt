@@ -1,0 +1,67 @@
+package com.college.feature.leave
+
+import com.college.core.model.UtcIsoDateFormat
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.util.TimeZone
+
+class LeaveDateMathTest {
+
+    @Test
+    fun utcIsoDateFormat_roundTripsConsistentlyAcrossTimezones() {
+        val originalTz = TimeZone.getDefault()
+        try {
+            for (tzId in listOf("UTC", "Asia/Kolkata", "America/Los_Angeles")) {
+                TimeZone.setDefault(TimeZone.getTimeZone(tzId))
+                val millis = parseLeaveDate("2026-11-13")
+                assertNotNull("Expected valid millis in $tzId", millis)
+                assertEquals("2026-11-13", formatLeaveDate(millis))
+                assertEquals("2026-11-13", UtcIsoDateFormat.formatMillis(millis))
+            }
+        } finally {
+            TimeZone.setDefault(originalTz)
+        }
+    }
+
+    @Test
+    fun utcIsoDateFormat_rejectsInvalidDatesAndMalformedStrings() {
+        assertNull(parseLeaveDate(null))
+        assertNull(parseLeaveDate(""))
+        assertNull(parseLeaveDate("2026-02-30"))
+        assertNull(parseLeaveDate("13-11-2026"))
+        assertNull(UtcIsoDateFormat.parseDate("not-a-date"))
+        assertEquals("", formatLeaveDate(null))
+    }
+
+    @Test
+    fun leaveRangesOverlap_detectsIntersectionAndDisjointRanges() {
+        val d10 = parseLeaveDate("2026-11-10")!!
+        val d12 = parseLeaveDate("2026-11-12")!!
+        val d13 = parseLeaveDate("2026-11-13")!!
+        val d15 = parseLeaveDate("2026-11-15")!!
+
+        assertTrue(leaveRangesOverlap(d10, d12, d12, d15))
+        assertTrue(leaveRangesOverlap(d10, d15, d12, d13))
+        assertFalse(leaveRangesOverlap(d10, d12, d13, d15))
+    }
+
+    @Test
+    fun prettyLeaveFormatting_rendersExpectedDisplayOrFallback() {
+        val originalTz = TimeZone.getDefault()
+        try {
+            TimeZone.setDefault(TimeZone.getTimeZone("UTC"))
+            assertEquals("13 Nov 2026", prettyLeaveDate("2026-11-13"))
+            assertEquals("bad-date", prettyLeaveDate("bad-date"))
+            assertEquals("13 Nov 2026, 9:41 AM", prettyLeaveTimestamp("2026-11-13T09:41:00Z"))
+            assertEquals("13 Nov 2026, 9:41 AM", prettyLeaveTimestamp("2026-11-13T09:41:00.123456Z"))
+            assertEquals("", prettyLeaveTimestamp(null))
+            assertEquals("2026/11/13 09:41", prettyLeaveTimestamp("2026/11/13T09:41:00"))
+        } finally {
+            TimeZone.setDefault(originalTz)
+        }
+    }
+}

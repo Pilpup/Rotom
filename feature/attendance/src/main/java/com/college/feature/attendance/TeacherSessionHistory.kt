@@ -1,5 +1,6 @@
 package com.college.feature.attendance
 
+import com.college.core.ui.components.AppDivider
 import com.college.core.ui.components.GlassDivider
 import com.college.core.ui.components.GlassSurface
 import com.college.core.ui.components.connectedCardSliceShape
@@ -552,7 +553,7 @@ internal fun OlderSessionsView(
                         ) {
                             Column(modifier = Modifier.fillMaxWidth()) {
                                 if (index > 0) {
-                                    GlassDivider(modifier = Modifier.fillMaxWidth())
+                                    AppDivider(glass = true, startIndent = 18.dp)
                                 }
 
                                 // Single session row displaying only date and time
@@ -771,7 +772,7 @@ internal fun SessionDetailScreen(
                 ) {
                     Column(modifier = Modifier.fillMaxWidth()) {
                         if (index > 0) {
-                            GlassDivider(modifier = Modifier.fillMaxWidth())
+                            AppDivider(glass = true, startIndent = 18.dp)
                         }
 
                         val isPresent = isRecordPresent(rec)
@@ -876,7 +877,7 @@ private fun SessionHistorySkeletonRow(
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
             if (index > 0) {
-                GlassDivider(modifier = Modifier.fillMaxWidth())
+                AppDivider(glass = true, startIndent = 18.dp)
             }
             Row(
                 modifier = Modifier
@@ -928,7 +929,7 @@ private fun SessionRosterSkeletonRow(
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
             if (index > 0) {
-                GlassDivider(modifier = Modifier.fillMaxWidth())
+                AppDivider(glass = true, startIndent = 14.dp)
             }
             Row(
                 modifier = Modifier

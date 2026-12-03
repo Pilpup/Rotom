@@ -5,15 +5,12 @@ import android.bluetooth.le.AdvertiseSettings
 import android.content.Context
 import android.os.CountDownTimer
 import android.os.PowerManager
-import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import com.college.core.model.Role
-import com.college.core.model.User
 import com.college.core.network.NetworkResult
 import com.college.core.network.SessionManager
 import com.college.core.network.repository.AuthRepository
@@ -22,7 +19,6 @@ import com.college.core.network.model.RegisterRequest
 import com.college.feature.attendance.network.AttendanceApiClient
 import com.college.feature.attendance.network.AttendanceRecordItem
 import com.college.feature.attendance.network.AttendanceSessionResponse
-import com.college.feature.attendance.network.CourseCreateRequest
 import com.college.feature.attendance.network.CourseResponse
 import com.college.feature.attendance.network.MeshAuditRunRequest
 import com.college.feature.attendance.network.RecordOverrideRequest
@@ -32,7 +28,6 @@ import com.college.feature.attendance.network.StudentHeatmapResponse
 import com.college.feature.attendance.network.SubmitNeighborsRequest
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.RequestBody.Companion.toRequestBody
-import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
@@ -41,56 +36,6 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.UUID
-
-// K4: fixed-size RSSI sample ring — no per-sample List allocation/growth.
-// Kept immutable-at-API (copy-on-write of the small ring array) so existing
-// call sites and the @Immutable contract stay valid; bounded to maxSamples.
-@Immutable
-data class PeerData(
-    val peerId: String,
-    val rssiSamples: IntArray = IntArray(0),
-    val sampleCount: Int = 0,
-    val medianRssi: Int = -99
-) {
-    val count: Int get() = sampleCount
-
-    fun withSample(rssi: Int, maxSamples: Int = 10): PeerData {
-        val newCount = if (sampleCount < maxSamples) sampleCount + 1 else maxSamples
-        val buf = IntArray(newCount)
-        if (sampleCount < maxSamples) {
-            if (sampleCount > 0) rssiSamples.copyInto(buf, 0, 0, sampleCount)
-            buf[sampleCount] = rssi
-        } else {
-            // drop oldest (index 0), shift left, append newest
-            rssiSamples.copyInto(buf, 0, 1, sampleCount)
-            buf[newCount - 1] = rssi
-        }
-        val sorted = buf.copyOf()
-        sorted.sort()
-        val median = sorted[sorted.size / 2]
-        return PeerData(
-            peerId = peerId,
-            rssiSamples = buf,
-            sampleCount = newCount,
-            medianRssi = median
-        )
-    }
-
-    override fun equals(other: Any?): Boolean {
-        if (this === other) return true
-        if (other !is PeerData) return false
-        return peerId == other.peerId && sampleCount == other.sampleCount &&
-            medianRssi == other.medianRssi && rssiSamples.contentEquals(other.rssiSamples)
-    }
-
-    override fun hashCode(): Int {
-        var result = peerId.hashCode()
-        result = 31 * result + rssiSamples.contentHashCode()
-        result = 31 * result + sampleCount
-        result = 31 * result + medianRssi
-        return result
-    }
-}
 
 enum class StudentPhase {
     STANDBY,
@@ -111,11 +56,11 @@ enum class TeacherViewMode {
 
 // Manages classroom attendance session state, BLE discovery, and cloud synchronization
 class AttendanceViewModel(application: Application) : AndroidViewModel(application) {
-    private val prefs = application.getSharedPreferences("ble_attendance_prefs", Context.MODE_PRIVATE)
+    internal val prefs = application.getSharedPreferences("ble_attendance_prefs", Context.MODE_PRIVATE)
 
     // Retrofit service handle
-    private val api get() = AttendanceApiClient.service
-    private val authRepo get() = AuthRepository.default
+    internal val api get() = AttendanceApiClient.service
+    internal val authRepo get() = AuthRepository.default
 
     // Current user identity and role derived from active session
     val isTeacherMode: Boolean
@@ -145,16 +90,8 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
             ?: defaultLocalId
     }
 
-    fun deriveShortDeviceId(canonical: String): String {
-        val src = canonical.trim().uppercase().ifEmpty { defaultLocalId }
-        val digest = java.security.MessageDigest.getInstance("SHA-256")
-            .digest(src.toByteArray(Charsets.UTF_8))
-        return digest.take(3).joinToString("") { "%02X".format(it) }
-    }
-
-    // Valid neighbor short id: 6 chars of A–Z / 0–9 / '-' (hex device keys).
-    // Anything outside this alphabet is wire junk.
-    private val peerIdPattern = Regex("[0-9A-Z-]{6}")
+    fun deriveShortDeviceId(canonical: String): String =
+        AttendanceBleProtocol.deriveShortDeviceId(canonical, fallback = defaultLocalId)
 
     var isAuthLoading: Boolean by mutableStateOf(false)
     var authErrorText: String? by mutableStateOf(null)
@@ -191,16 +128,16 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
 
     // Student attendance heatmap (F2)
     var studentHeatmap by mutableStateOf<StudentHeatmapResponse?>(null)
-        private set
+        internal set
     var isLoadingHeatmap by mutableStateOf(false)
-        private set
+        internal set
     var heatmapError by mutableStateOf<String?>(null)
-        private set
-    private var heatmapFetchJob: Job? = null
+        internal set
+    internal var heatmapFetchJob: Job? = null
 
     var selectedSessionForDetails by mutableStateOf<AttendanceSessionResponse?>(null)
     var isLoadingSessionDetails by mutableStateOf(false)
-    private var detailFetchJob: Job? = null
+    internal var detailFetchJob: Job? = null
     var finalizedSession by mutableStateOf<AttendanceSessionResponse?>(null)
 
     // Cloud session state and sync messaging
@@ -220,8 +157,7 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
     // H5 beacon: "/"+token(4)+wireSalt(4)+[semester(1)] (no G<k> countdown suffix)
     val currentBroadcastToken: String
         get() = if (isSessionActive) {
-            val sem = selectedClassSemester()
-            if (sem != null) "/$sessionId$sessionSalt$sem" else "/$sessionId$sessionSalt"
+            AttendanceBleProtocol.buildTeacherBeacon(sessionId, sessionSalt, selectedClassSemester())
         } else "IDLE"
 
     companion object {
@@ -406,9 +342,6 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
     // }
     // private val testedUltrasonicPeers = mutableSetOf<String>()
 
-    // K4: debounce/coalesce neighbor submits — immediate on manual transitions.
-    private var pendingNeighborSubmitJob: Job? = null
-
     // R11 (review §2.8): PARTIAL wake lock for the student probing phase — a
     // 25 s BLE discovery window plus device-to-device ultrasonic handshakes
     // can run while a pocketed phone has dozed the CPU, where scan callbacks
@@ -476,12 +409,11 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
 
     init {
         SessionManager.default.init(application.applicationContext)
-        com.college.core.network.ServerConfigManager.default.init(application.applicationContext)
         currentRollNumber = SessionManager.default.currentUser?.rollNumber
             ?: prefs.getString("roll_number", defaultLocalId)
             ?: defaultLocalId
         // Server endpoint is hardcoded in core/network; dynamic URL switching removed.
-        hydrateSessionFromPrefs()
+        hydrateSessionFromLegacyPrefs()
         if (isTeacherMode) {
             loadCourses()
         }
@@ -494,43 +426,7 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
-    /**
-     * One-time legacy migration (R8-B): very old builds persisted the JWT in
-     * this plaintext prefs file. The encrypted SessionManager store is the only
-     * legitimate token persistence now — a found legacy token is migrated into
-     * the session EXACTLY once, then its plaintext copy is destroyed. If the
-     * Keystore is unavailable, startSession keeps the token RAM-only for this
-     * process (fail-closed persistence, SessionManager R8) — the plaintext
-     * copy is still gone either way. The migrated user record is only partially
-     * faithful (email/id are best-effort from legacy prefs); the next fresh
-     * login replaces it with the real backend profile.
-     */
-    private fun hydrateSessionFromPrefs() {
-        // Always purge legacy plaintext token if it still exists.
-        val legacyToken = prefs.getString("auth_token", null)
-        if (SessionManager.default.isLoggedIn) {
-            SessionManager.default.currentUser?.rollNumber?.let { currentRollNumber = it }
-            if (legacyToken != null) {
-                prefs.edit().remove("auth_token").apply()
-            }
-            return
-        }
-        if (legacyToken == null) return
-        val role = Role.fromBackendName(prefs.getString("user_role", null)) ?: Role.STUDENT
-        val roll = prefs.getString("roll_number", null)
-        SessionManager.default.startSession(
-            user = User(
-                id = roll ?: "legacy-user",
-                name = prefs.getString("user_name", "User") ?: "User",
-                email = "",
-                roles = setOf(role),
-                rollNumber = roll
-            ),
-            token = legacyToken
-        )
-        // Destroy the plaintext copy immediately after the one-time migration
-        prefs.edit().remove("auth_token").apply()
-    }
+    // Legacy plaintext JWT token migration is implemented in AttendanceAccountExtensions.kt.
 
     // Clear previous audit results or cancel active session to start fresh
     fun resetSession() {
@@ -587,215 +483,23 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
-    fun login(email: String, pass: String, onOtpRequired: (String) -> Unit = {}, onComplete: (Boolean) -> Unit = {}) {
-        isAuthLoading = true
-        authErrorText = null
-        viewModelScope.launch(Dispatchers.IO) {
-            val result = authRepo.login(email, pass)
-            withContext(Dispatchers.Main) {
-                isAuthLoading = false
-                when (result) {
-                    is NetworkResult.Success -> {
-                        val body = result.data
-                        val token = body.accessToken
-                        val user = body.user
-                        if (body.requiresOtp) {
-                            onOtpRequired(body.email)
-                            onComplete(true)
-                        } else if (token != null && user != null) {
-                            syncLocalSession(user.rollNumber, user.name, user.role)
-                            if (isTeacherMode) {
-                                loadCourses()
-                            }
-                            onComplete(true)
-                        } else {
-                            onComplete(true)
-                        }
-                    }
-                    is NetworkResult.Error -> {
-                        authErrorText = "Login failed: ${result.message}"
-                        onComplete(false)
-                    }
-                    is NetworkResult.Exception -> {
-                        authErrorText = "Network error: ${result.throwable.localizedMessage ?: "Cannot reach server"}"
-                        onComplete(false)
-                    }
-                }
-            }
-        }
-    }
+    fun login(email: String, pass: String, onOtpRequired: (String) -> Unit = {}, onComplete: (Boolean) -> Unit = {}) =
+        performLogin(email, pass, onOtpRequired, onComplete)
 
-    fun verifyLoginOtp(email: String, otpCode: String, onComplete: (Boolean) -> Unit = {}) {
-        isAuthLoading = true
-        authErrorText = null
-        viewModelScope.launch(Dispatchers.IO) {
-            val result = authRepo.verifyLoginOtp(email, otpCode)
-            withContext(Dispatchers.Main) {
-                isAuthLoading = false
-                when (result) {
-                    is NetworkResult.Success -> {
-                        val user = result.data.user
-                        syncLocalSession(user.rollNumber, user.name, user.role)
-                        if (isTeacherMode) {
-                            loadCourses()
-                        }
-                        onComplete(true)
-                    }
-                    is NetworkResult.Error -> {
-                        authErrorText = "Verification failed: ${result.message}"
-                        onComplete(false)
-                    }
-                    is NetworkResult.Exception -> {
-                        authErrorText = "Network error: ${result.throwable.localizedMessage ?: "Cannot reach server"}"
-                        onComplete(false)
-                    }
-                }
-            }
-        }
-    }
+    fun verifyLoginOtp(email: String, otpCode: String, onComplete: (Boolean) -> Unit = {}) =
+        performVerifyLoginOtp(email, otpCode, onComplete)
 
-    private fun syncLocalSession(roll: String?, name: String, role: String) {
-        // R8-B (found during chunk 8): this used to ALSO write the JWT into
-        // this plaintext prefs file — every real login shadow-copied the
-        // bearer token to disk beside the encrypted store (which
-        // AuthRepository.applyAuthenticatedSession had already populated),
-        // keeping an unencrypted token copy alive until logout. Plaintext
-        // prefs keep only display metadata from now on; the encrypted
-        // SessionManager store is the only token persistence.
-        roll?.let { currentRollNumber = it }
-        prefs.edit()
-            .putString("user_name", name)
-            .putString("user_role", role)
-            .putString("roll_number", currentRollNumber)
-            .apply()
-    }
+    fun register(req: RegisterRequest, onOtpRequired: (String) -> Unit = {}, onComplete: (Boolean) -> Unit = {}) =
+        performRegister(req, onOtpRequired, onComplete)
 
-    fun register(req: RegisterRequest, onOtpRequired: (String) -> Unit = {}, onComplete: (Boolean) -> Unit = {}) {
-        isAuthLoading = true
-        authErrorText = null
-        viewModelScope.launch(Dispatchers.IO) {
-            val result = authRepo.register(req)
-            withContext(Dispatchers.Main) {
-                isAuthLoading = false
-                when (result) {
-                    is NetworkResult.Success -> {
-                        onOtpRequired(result.data.email)
-                        onComplete(true)
-                    }
-                    is NetworkResult.Error -> {
-                        authErrorText = "Registration failed: ${result.message}"
-                        onComplete(false)
-                    }
-                    is NetworkResult.Exception -> {
-                        authErrorText = "Network error: ${result.throwable.localizedMessage ?: "Cannot reach server"}"
-                        onComplete(false)
-                    }
-                }
-            }
-        }
-    }
+    fun verifyRegisterOtp(email: String, otpCode: String, onComplete: (Boolean) -> Unit = {}) =
+        performVerifyRegisterOtp(email, otpCode, onComplete)
 
-    fun verifyRegisterOtp(email: String, otpCode: String, onComplete: (Boolean) -> Unit = {}) {
-        isAuthLoading = true
-        authErrorText = null
-        viewModelScope.launch(Dispatchers.IO) {
-            val result = authRepo.verifyRegisterOtp(email, otpCode)
-            withContext(Dispatchers.Main) {
-                isAuthLoading = false
-                when (result) {
-                    is NetworkResult.Success -> {
-                        val user = result.data.user
-                        syncLocalSession(user.rollNumber, user.name, user.role)
-                        if (isTeacherMode) {
-                            loadCourses()
-                        }
-                        onComplete(true)
-                    }
-                    is NetworkResult.Error -> {
-                        authErrorText = "Verification failed: ${result.message}"
-                        onComplete(false)
-                    }
-                    is NetworkResult.Exception -> {
-                        authErrorText = "Network error: ${result.throwable.localizedMessage ?: "Cannot reach server"}"
-                        onComplete(false)
-                    }
-                }
-            }
-        }
-    }
+    fun resendOtp(email: String, purpose: String = "LOGIN", onComplete: (Boolean) -> Unit = {}) =
+        performResendOtp(email, purpose, onComplete)
 
-    fun resendOtp(email: String, purpose: String = "LOGIN", onComplete: (Boolean) -> Unit = {}) {
-        isAuthLoading = true
-        authErrorText = null
-        viewModelScope.launch(Dispatchers.IO) {
-            val result = authRepo.resendOtp(email, purpose)
-            withContext(Dispatchers.Main) {
-                isAuthLoading = false
-                when (result) {
-                    is NetworkResult.Success -> onComplete(true)
-                    is NetworkResult.Error -> {
-                        authErrorText = "Resend failed: ${result.message}"
-                        onComplete(false)
-                    }
-                    is NetworkResult.Exception -> {
-                        authErrorText = "Network error: ${result.throwable.localizedMessage ?: "Cannot reach server"}"
-                        onComplete(false)
-                    }
-                }
-            }
-        }
-    }
-
-    fun logout(notifyServer: Boolean = true) {
-        // R8: fire-and-forget server-side revocation (chunk 7's route) BEFORE
-        // the local teardown. The token is passed into the request explicitly —
-        // AuthInterceptor reads SessionManager lazily at request time, and
-        // endSession() below clears it before a coroutine would fire, which
-        // would otherwise silently send the logout unauthenticated. Best-effort:
-        // local logout must never depend on network availability, and the
-        // 401-expiry path skips this (the server already revoked that token —
-        // that is why the 401 happened).
-        if (notifyServer) {
-            val token = SessionManager.default.activeToken
-            val hasRealJwt = token != null && token.contains(".") && !token.contains("mock")
-            if (hasRealJwt) {
-                // Audit review (Low): revocation must survive VM teardown —
-                // logout can clear the ViewModel while the HTTP call is still
-                // in flight. NonCancellable lets the request finish even if
-                // viewModelScope is cancelled right after logout() returns.
-                viewModelScope.launch {
-                    withContext(NonCancellable + Dispatchers.IO) {
-                        try {
-                            AttendanceApiClient.service.logout("Bearer $token")
-                        } catch (_: Exception) {
-                            // Server unreachable or token already revoked — local
-                            // logout proceeds either way
-                        }
-                    }
-                }
-            }
-        }
-        SessionManager.default.endSession()
-        stopTeacherSession()
-        backendSessionId = null
-        finalizedRecords = emptyList()
-        finalizedSession = null
-        studentHeatmap = null
-        isLoadingHeatmap = false
-        heatmapError = null
-        heatmapFetchJob?.cancel()
-        heatmapFetchJob = null
-        authErrorText = null
-        availableCourses = emptyList()
-        selectedCourse = null
-        currentRollNumber = defaultLocalId
-        prefs.edit()
-            .remove("auth_token")
-            .remove("user_name")
-            .remove("user_role")
-            .remove("roll_number")
-            .apply()
-    }
+    fun logout(notifyServer: Boolean = true) =
+        performLogout(notifyServer)
 
     // Handles 401 Unauthorized from backend gracefully (AuthInterceptor has
     // already cleared the shared session; this surfaces the messaging).
@@ -814,145 +518,24 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     // Fetch courses taught by teacher or college syllabus catalogue
-    fun loadCourses() {
-        isLoadingCourses = true
-        viewModelScope.launch(Dispatchers.IO) {
-            try {
-                val res = api.listCourses()
-                withContext(Dispatchers.Main) {
-                    isLoadingCourses = false
-                    if (res.code() == 401) {
-                        handleAuthExpired()
-                    } else if (res.isSuccessful && res.body() != null) {
-                        val fetched = res.body()!!
-                        availableCourses = fetched
-                        if (selectedCourse == null && fetched.isNotEmpty()) {
-                            selectedCourse = fetched.first()
-                        }
-                    }
-                }
-            } catch (_: Exception) {
-                withContext(Dispatchers.Main) { isLoadingCourses = false }
-            }
-        }
-    }
+    fun loadCourses() = fetchCourses()
 
     // Create a new course for the current teacher
-    fun createCourse(courseCode: String, courseName: String, onComplete: (Boolean) -> Unit = {}) {
-        if (!SessionManager.default.isLoggedIn) return
-        viewModelScope.launch(Dispatchers.IO) {
-            try {
-                val res = api.createCourse(
-                    CourseCreateRequest(courseCode.trim().uppercase(), courseName.trim())
-                )
-                withContext(Dispatchers.Main) {
-                    if (res.code() == 401) {
-                        handleAuthExpired()
-                        onComplete(false)
-                    } else if (res.isSuccessful && res.body() != null) {
-                        val created = res.body()!!
-                        availableCourses = availableCourses + created
-                        selectedCourse = created
-                        onComplete(true)
-                    } else {
-                        onComplete(false)
-                    }
-                }
-            } catch (_: Exception) {
-                withContext(Dispatchers.Main) { onComplete(false) }
-            }
-        }
-    }
+    fun createCourse(courseCode: String, courseName: String, onComplete: (Boolean) -> Unit = {}) =
+        submitCreateCourse(courseCode, courseName, onComplete)
 
     // Format attendance records and session details as CSV for export
-    fun generateCsvReport(): String {
-        val activeSession = selectedSessionForDetails
-        val code = activeSession?.courseCode ?: selectedCourse?.courseCode ?: "N/A"
-        val name = activeSession?.courseName ?: selectedCourse?.courseName ?: "N/A"
-        val sid = activeSession?.sessionToken ?: sessionId
-        val recordsToExport = activeSession?.records ?: finalizedRecords
-
-        val sb = StringBuilder()
-
-        // Session Details
-        sb.append("Session Details\n")
-
-        val courseProg = activeSession?.courseProgram?.takeIf { it.isNotBlank() }
-            ?: activeSession?.eligibilityProgram?.takeIf { it.isNotBlank() }
-            ?: selectedCourse?.program
-            ?: "N/A"
-        val branch = activeSession?.branch?.takeIf { it.isNotBlank() }
-            ?: activeSession?.eligibilityDepartment?.takeIf { it.isNotBlank() }
-            ?: selectedCourse?.department
-            ?: "N/A"
-        val sem = activeSession?.semester?.takeIf { it.isNotBlank() }
-            ?: activeSession?.eligibilitySemester?.let { "Semester $it" }
-            ?: Regex("Semester\\s*\\d", RegexOption.IGNORE_CASE).find(code)?.value
-            ?: Regex("Sem\\s*\\d", RegexOption.IGNORE_CASE).find(code)?.value
-            ?: selectedClassSemester()?.let { "Semester $it" }
-            ?: "N/A"
-        val subject = activeSession?.subjectName?.takeIf { it.isNotBlank() }
-            ?: com.college.feature.attendance.extractSubjectName(name, code)
-        val remainder = if (name.contains("•")) name.substringAfter("•").trim() else name
-        val clsType = activeSession?.classType?.takeIf { it.isNotBlank() } ?: selectedClassType.ifBlank {
-            when {
-                remainder.contains("Extra", ignoreCase = true) -> "Extra"
-                remainder.contains("Adjustment", ignoreCase = true) -> "Adjustment"
-                else -> "Regular"
-            }
-        }
-        val batch = activeSession?.batchType?.takeIf { it.isNotBlank() } ?: selectedBatchType.ifBlank {
-            when {
-                remainder.contains("Lab", ignoreCase = true) -> "Lab"
-                remainder.contains("Tutorial", ignoreCase = true) -> "Tutorial"
-                else -> "Lecture"
-            }
-        }
-        val unit = activeSession?.unit?.takeIf { it.isNotBlank() }
-            ?: Regex("Unit\\s*\\d", RegexOption.IGNORE_CASE).find(remainder)?.value
-            ?: selectedUnit?.takeIf { it.isNotBlank() }
-            ?: "N/A"
-        val topic = activeSession?.topicCovered?.takeIf { it.isNotBlank() }
-            ?: if (remainder.contains("(") && remainder.contains(")")) {
-                val inside = remainder.substringAfter("(").substringBefore(")")
-                if (inside.contains("•")) inside.substringAfter("•").trim() else inside.trim()
-            } else {
-                selectedTopicCovered?.takeIf { it.isNotBlank() } ?: "N/A"
-            }
-
-        sb.append("Course,$courseProg\n")
-        if (courseProg != "BCA") {
-            sb.append("Branch,$branch\n")
-        }
-        sb.append("Semester,$sem\n")
-        sb.append("Subject Name,\"$subject\"\n")
-        sb.append("Class Type,$clsType\n")
-        sb.append("Batch,$batch\n")
-        sb.append("Unit,$unit\n")
-        sb.append("Topic Covered,\"$topic\"\n")
-        val timestamp = activeSession?.startedAt ?: java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.getDefault()).format(java.util.Date())
-        sb.append("Date,$timestamp\n")
-        sb.append("Session Code,$sid\n\n")
-
-        // Attendance Roster
-        sb.append("Roll Number,Student Name,Status\n")
-        val sortedList = recordsToExport.sortedWith { r1, r2 ->
-            val roll1 = r1.rollNumber?.takeIf { it.isNotBlank() } ?: r1.bleDeviceId.removePrefix("BLE-")
-            val roll2 = r2.rollNumber?.takeIf { it.isNotBlank() } ?: r2.bleDeviceId.removePrefix("BLE-")
-            val d1 = roll1.filter { it.isDigit() }.toIntOrNull() ?: 0
-            val d2 = roll2.filter { it.isDigit() }.toIntOrNull() ?: 0
-            if (d1 != d2) d1.compareTo(d2) else roll1.compareTo(roll2)
-        }
-
-        for (rec in sortedList) {
-            val roll = rec.rollNumber?.takeIf { it.isNotBlank() } ?: rec.bleDeviceId.removePrefix("BLE-")
-            val studentName = com.college.feature.attendance.getDisplayStudentName(rec)
-            val isPresent = com.college.feature.attendance.isRecordPresent(rec)
-            val status = if (isPresent) "Present" else "Absent"
-            sb.append("$roll,\"$studentName\",$status\n")
-        }
-        return sb.toString()
-    }
+    fun generateCsvReport(): String = AttendanceCsvExporter.buildCsvReport(
+        activeSession = selectedSessionForDetails,
+        selectedCourse = selectedCourse,
+        fallbackSessionId = sessionId,
+        fallbackRecords = finalizedRecords,
+        selectedClassType = selectedClassType,
+        selectedBatchType = selectedBatchType,
+        selectedUnit = selectedUnit,
+        selectedTopicCovered = selectedTopicCovered,
+        selectedClassSemester = selectedClassSemester()
+    )
 
     // One-shot upload after game (60s timeline). Returns true on accepted submit.
     private suspend fun submitNeighborsOnceAwaitingVerdict(): Boolean {
@@ -1017,34 +600,8 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
-    // Legacy/manual submit entrypoint kept for UI compatibility; routes to one-shot flow.
-    fun submitMyNeighborsToCloud(keepRadioActive: Boolean = false) {
-        if (keepRadioActive) return
-        pendingNeighborSubmitJob?.cancel()
-        pendingNeighborSubmitJob = null
-        submitMyNeighborsToCloudNow()
-    }
-
-    private fun submitMyNeighborsToCloudNow() {
-        viewModelScope.launch(Dispatchers.IO) {
-            val ok = submitNeighborsOnceAwaitingVerdict()
-            withContext(Dispatchers.Main) {
-                val sessId = detectedSessionId.takeIf { it != "----" } ?: backendSessionId
-                if (!ok) {
-                    studentStatusMessage = studentStatusMessage ?: "Upload pending — retrying"
-                    onSwitchScanLatency?.invoke(false)
-                    onStartScanning?.invoke()
-                }
-                if (sessId != null && studentPhase != StudentPhase.STANDBY) {
-                    startPollingForAudit(sessId)
-                }
-                onStopBroadcasting?.invoke()
-            }
-        }
-    }
-
     // Start teacher session and initialize backend record (60s timeline)
-    fun startTeacherSession(durationSeconds: Int = TEACHER_SESSION_SECONDS_DEFAULT, courseId: String? = null) {
+    fun startTeacherSession(courseId: String? = null) {
         val targetCourseId = courseId ?: selectedCourse?.id
         backendSessionId = null
         sessionId = UUID.randomUUID().toString().replace("-", "").take(4).uppercase()
@@ -1260,7 +817,7 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     private fun recordSessionToHistory(records: List<AttendanceRecordItem>) {
-        val timestamp = java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", java.util.Locale.getDefault()).format(java.util.Date())
+        val timestamp = AttendanceExportDateFormats.formatHistoryTimestampNow()
         val synced = finalizedSession
         val completedSession = AttendanceSessionResponse(
             id = synced?.id ?: backendSessionId ?: sessionId,
@@ -1318,103 +875,12 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
-    fun selectSessionForDetails(session: AttendanceSessionResponse) {
-        detailFetchJob?.cancel()
-        detailFetchJob = null
-        selectedSessionForDetails = session
-        if (session.records != null || !SessionManager.default.isLoggedIn) {
-            isLoadingSessionDetails = false
-            return
-        }
-        isLoadingSessionDetails = true
-        detailFetchJob = viewModelScope.launch(Dispatchers.IO) {
-            try {
-                val res = api.getSessionDetails(session.id)
-                withContext(Dispatchers.Main) {
-                    isLoadingSessionDetails = false
-                    if (res.isSuccessful && res.body() != null) {
-                        val detailed = res.body()!!.let { body ->
-                            body.copy(
-                                courseCode = body.courseCode ?: session.courseCode,
-                                courseName = body.courseName ?: session.courseName,
-                                classType = body.classType ?: session.classType,
-                                courseProgram = body.courseProgram ?: session.courseProgram,
-                                branch = body.branch ?: session.branch,
-                                semester = body.semester ?: session.semester,
-                                batchType = body.batchType ?: session.batchType,
-                                unit = body.unit ?: session.unit,
-                                topicCovered = body.topicCovered ?: session.topicCovered,
-                                subjectName = body.subjectName ?: session.subjectName,
-                                eligibilityProgram = body.eligibilityProgram ?: session.eligibilityProgram,
-                                eligibilityDepartment = body.eligibilityDepartment ?: session.eligibilityDepartment,
-                                eligibilitySemester = body.eligibilitySemester ?: session.eligibilitySemester
-                            )
-                        }
-                        if (selectedSessionForDetails?.id == session.id) {
-                            selectedSessionForDetails = detailed
-                        }
-                        pastSessions = pastSessions.map { if (it.id == detailed.id) detailed else it }
-                    }
-                }
-            } catch (_: Exception) {
-                withContext(Dispatchers.Main) {
-                    isLoadingSessionDetails = false
-                }
-            }
-        }
-    }
+    fun selectSessionForDetails(session: AttendanceSessionResponse) = fetchSessionDetails(session)
 
-    fun loadSessionHistory() {
-        if (!SessionManager.default.isLoggedIn) return
-        isLoadingHistory = true
-        viewModelScope.launch(Dispatchers.IO) {
-            try {
-                val res = api.getSessionHistory()
-                withContext(Dispatchers.Main) {
-                    isLoadingHistory = false
-                    if (res.isSuccessful && !res.body().isNullOrEmpty()) {
-                        pastSessions = res.body()!!
-                    }
-                }
-            } catch (_: Exception) {
-                withContext(Dispatchers.Main) {
-                    isLoadingHistory = false
-                }
-            }
-        }
-    }
+    fun loadSessionHistory() = fetchSessionHistory()
 
     // Loads finalized attendance heatmap data for the authenticated student.
-    fun loadStudentHeatmap(days: Int = 180) {
-        if (!SessionManager.default.isLoggedIn) return
-        heatmapFetchJob?.cancel()
-        isLoadingHeatmap = true
-        heatmapError = null
-        val tz = java.util.TimeZone.getDefault()
-        val offsetMinutes = tz.getOffset(System.currentTimeMillis()) / 60_000
-        heatmapFetchJob = viewModelScope.launch(Dispatchers.IO) {
-            try {
-                val res = api.getStudentHeatmap(days = days, tz = tz.id, tzOffsetMinutes = offsetMinutes)
-                withContext(Dispatchers.Main) {
-                    isLoadingHeatmap = false
-                    when {
-                        res.code() == 401 -> handleAuthExpired()
-                        res.isSuccessful && res.body() != null -> {
-                            studentHeatmap = res.body()
-                            heatmapError = null
-                        }
-                        else -> heatmapError = "Could not load attendance history (${res.code()})"
-                    }
-                }
-            } catch (e: Exception) {
-                if (e is kotlinx.coroutines.CancellationException) throw e
-                withContext(Dispatchers.Main) {
-                    isLoadingHeatmap = false
-                    heatmapError = "Could not connect to server"
-                }
-            }
-        }
-    }
+    fun loadStudentHeatmap(days: Int = 180) = fetchStudentHeatmap(days)
 
     // Realistic dummy sessions for reviewing historical attendance records
     fun stopTeacherSession() {
@@ -1483,8 +949,6 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
     // Student scanning stop
     fun stopStudentScanning() {
         stopStudentScheduleJobs()
-        pendingNeighborSubmitJob?.cancel()
-        pendingNeighborSubmitJob = null
         releaseProbingWakeLock()
         studentTimer?.cancel()
         studentTimer = null
@@ -1500,8 +964,6 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
     // Reset student attendance session back to standby
     fun resetStudentSession() {
         stopStudentScheduleJobs()
-        pendingNeighborSubmitJob?.cancel()
-        pendingNeighborSubmitJob = null
         releaseProbingWakeLock()
         studentTimer?.cancel()
         studentTimer = null
@@ -1655,14 +1117,8 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
-    private fun parseIsoToEpochMs(iso: String?): Long? {
-        if (iso.isNullOrBlank()) return null
-        return try {
-            java.time.Instant.parse(iso).toEpochMilli()
-        } catch (_: Exception) {
-            try { java.time.OffsetDateTime.parse(iso).toInstant().toEpochMilli() } catch (_: Exception) { null }
-        }
-    }
+    private fun parseIsoToEpochMs(iso: String?): Long? =
+        AttendanceBleProtocol.parseIsoToEpochMs(iso)
 
     private fun resolveBeaconLatch(epoch: Int) {
         if (epoch != latchEpoch || studentPhase != StudentPhase.LISTENING_FOR_TEACHER) return
@@ -1725,17 +1181,19 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
                 // (game starts at session start + 10s; 60 + 300 - 10 = 350)
                 teardownJob?.cancel()
                 teardownJob = viewModelScope.launch {
-                    val gs = gameStartsMs() ?: return@launch
-                    val delayMs = (gs + 350_000L - serverNowMs()).coerceAtLeast(0L)
-                    delay(delayMs)
-                    withContext(Dispatchers.Main) {
-                        // Verdict/waiting screens persist until the user backs out or
-                        // closes the app; teardown only ends radio-era phases.
-                        if (studentPhase == StudentPhase.PROBING_NEIGHBORS ||
-                            studentPhase == StudentPhase.DISCOVERY_COMPLETE
-                        ) {
-                            stopStudentScanning()
-                            studentStatusMessage = studentStatusMessage ?: "Session ended"
+                    val gs = gameStartsMs()
+                    if (gs != null) {
+                        val delayMs = (gs + 350_000L - serverNowMs()).coerceAtLeast(0L)
+                        delay(delayMs)
+                        withContext(Dispatchers.Main) {
+                            // Verdict/waiting screens persist until the user backs out or
+                            // closes the app; teardown only ends radio-era phases.
+                            if (studentPhase == StudentPhase.PROBING_NEIGHBORS ||
+                                studentPhase == StudentPhase.DISCOVERY_COMPLETE
+                            ) {
+                                stopStudentScanning()
+                                studentStatusMessage = studentStatusMessage ?: "Session ended"
+                            }
                         }
                     }
                 }
@@ -1831,134 +1289,62 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
         // Any received packet proves the scan is alive (watchdog silence check)
         lastBlePacketHeardElapsedMs = android.os.SystemClock.elapsedRealtime()
 
-        // Teacher beacon latch: "/" + token(4) + wireSalt(4) [+ semester(1)]
-        if (cleanMsg.startsWith("/") && cleanMsg.length >= 9 && studentPhase == StudentPhase.LISTENING_FOR_TEACHER) {
-            val token = cleanMsg.substring(1, 5)
-            val salt = cleanMsg.substring(5, 9)
-            if (token.all { it.isLetterOrDigit() } && salt.all { it.isLetterOrDigit() }) {
-                collectBeaconCandidate(token.uppercase(), salt.uppercase(), rssi)
-            }
-            return
-        }
-
-        // Process teacher air verdict packets with offline/online gating
-        // H5: '\'+targetId (compact), legacy V:<id>:OK
-        if (cleanMsg.startsWith("\\") || cleanMsg.startsWith("V:")) {
-            val targetId = if (cleanMsg.startsWith("\\")) {
-                cleanMsg.substring(1).trim()
-            } else {
-                val parts = cleanMsg.split(":")
-                if (parts.size >= 3 && parts[2] == "OK") parts[1].trim() else ""
-            }
-            if (targetId.isNotEmpty()) {
-                val isMatch = targetId.equals(studentShortId, ignoreCase = true) ||
-                        targetId.equals(currentRollNumber, ignoreCase = true) ||
-                        (targetId.isNotEmpty() && currentRollNumber.endsWith(targetId, ignoreCase = true))
-                if (isMatch) {
-                    val isPollingOnline = auditPollingJob?.isActive == true
-                    if (!isPollingOnline) {
-                        applyOrDeferStudentPhase(
-                            StudentPhase.VERIFIED_PRESENT,
-                            "Attendance Confirmed",
-                            stopScan = true,
-                            stopBcast = true
-                        )
-                    } else {
-                        studentStatusMessage = "Air verdict detected; confirming with server"
-                    }
-                    return
+        // Process teacher air verdict packets with offline/online gating (H5 '\'+targetId or legacy V:<id>:OK)
+        val verdictTarget = AttendanceBleProtocol.parseVerdictTarget(cleanMsg)
+        if (verdictTarget != null) {
+            if (AttendanceBleProtocol.matchesVerdictTarget(verdictTarget, studentShortId, currentRollNumber)) {
+                val isPollingOnline = auditPollingJob?.isActive == true
+                if (!isPollingOnline) {
+                    applyOrDeferStudentPhase(
+                        StudentPhase.VERIFIED_PRESENT,
+                        "Attendance Confirmed",
+                        stopScan = true,
+                        stopBcast = true
+                    )
+                } else {
+                    studentStatusMessage = "Air verdict detected; confirming with server"
                 }
+                return
             }
             if (cleanMsg.startsWith("\\")) return
+        } else if (cleanMsg.startsWith("\\")) {
+            return
         }
 
         // Teacher beacon: H5 '/'+token(4)+wireSalt(4)+[semester], legacy S:/SESSION:
-        val isBeacon = cleanMsg.startsWith("/") || cleanMsg.startsWith("S:") || cleanMsg.startsWith("SESSION:")
-        if (isBeacon && studentPhase == StudentPhase.LISTENING_FOR_TEACHER) {
-            var bToken = ""
-            var bSalt = ""
-            var bSem: Int? = null
-            if (cleanMsg.startsWith("/") && cleanMsg.length >= 9) {
-                bToken = cleanMsg.substring(1, 5)
-                bSalt = cleanMsg.substring(5, 9)
-                bSem = if (cleanMsg.length >= 10) cleanMsg.substring(9, 10).toIntOrNull() else null
-            } else {
-                val parts = cleanMsg.split(":")
-                if (parts.size >= 2) {
-                    bToken = parts[1]
-                    bSalt = if (parts.size >= 3) parts[2] else ""
-                    bSem = parts.getOrNull(3)?.toIntOrNull()
-                }
+        val beacon = AttendanceBleProtocol.parseTeacherBeacon(cleanMsg)
+        if (beacon != null && studentPhase == StudentPhase.LISTENING_FOR_TEACHER) {
+            // Local class pre-filter (UX only — server gate is authoritative)
+            val profileSemester = SessionManager.default.currentUser?.semester
+            if (beacon.semester != null && profileSemester != null && beacon.semester != profileSemester) {
+                studentStatusMessage = "Nearby class is Semester ${beacon.semester} — your profile says Semester $profileSemester"
+                return
             }
-            if (bToken.isNotEmpty()) {
-                // Local class pre-filter (UX only — server gate is authoritative):
-                val profileSemester = SessionManager.default.currentUser?.semester
-                if (bSem != null && profileSemester != null && bSem != profileSemester) {
-                    studentStatusMessage = "Nearby class is Semester $bSem — your profile says Semester $profileSemester"
-                    // if (BuildConfig.DEBUG) android.util.Log.i("AttendanceViewModel", "Beacon rejected by semester pre-filter: bSem=$bSem profile=$profileSemester")
-                    return
-                }
-                // Synchronized game start estimate: (now + k) on the monotonic
-                // clock; the minimum across all receptions converges to the
-                // teacher's target regardless of BLE delivery jitter. Beacon
-                // suffix is anchored ($ = end), so salt tokens containing G/digits
-                // can never produce a false countdown.
-                // G<k> countdown suffix removed in 60s timeline (ignored if seen)
-                collectBeaconCandidate(bToken, bSalt, rssi)
-            }
+            collectBeaconCandidate(beacon.token, beacon.salt, rssi)
             return
         }
 
-        // Check for student peer discovery packet. Wire contract is EXACT:
-        // "<latched session token (4 chars)><peer short id (6 chars)>". Anything
-        // else — foreign advertisers sharing our service UUID, stray app
-        // instances, garbled fragments — must never fabricate a classmate.
-        // Ingest peer probes only during active probing phase to keep submitted snapshot stable
-        val canReceiveProbe = studentPhase == StudentPhase.PROBING_NEIGHBORS
-        val sessionLen = detectedSessionId.length
-        val isPeerProbe = cleanMsg.length == sessionLen + 6 &&
-                cleanMsg.startsWith(detectedSessionId) &&
-                !cleanMsg.startsWith("S:") && !cleanMsg.startsWith("SESSION:") &&
-                !cleanMsg.startsWith("/") && !cleanMsg.startsWith("\\")
-
-        if (isPeerProbe && canReceiveProbe && detectedSessionId != "----") {
-            val peerId = cleanMsg.substring(sessionLen).uppercase()
-            if (peerId != studentShortId && peerIdPattern.matches(peerId)) {
-                val existing = rawDiscoveredPeers[peerId]
-                val updatedPeer = if (existing != null) {
-                    existing.withSample(rssi)
-                } else {
-                    PeerData(peerId).withSample(rssi)
-                }
-                rawDiscoveredPeers[peerId] = updatedPeer
-
-                // Layer 4 Ultrasonic Proximity Evaluation:
-                // Close proximity (RSSI >= -68 dBm) activates the ultrasonic acoustic distance handshake.
-                // Neither radio nor ultrasonic alone can flag a student: both must independently agree.
-                // [ULTRASONIC-DISABLED 2026-11] Layer 4 turned off: field testing showed the
-                // reciprocal handshake never fires (0% efficacy), and phase-locked chimp-game
-                // rounds make dual-phone play impossible anyway. To restore: uncomment this
-                // trigger, the handler functions below, the state flags, the proximityManager,
-                // and the audio/* sources (kept intact, unreferenced).
-                // val isClosePeer = rssi >= -68 || updatedPeer.medianRssi >= -68
-                // if (isClosePeer && !testedUltrasonicPeers.contains(peerId)) {
-                //     testedUltrasonicPeers.add(peerId)
-                //     triggerUltrasonicProximityHandshake(peerId)
-                // }
-                return
+        // Student peer discovery packet: "<latched session token (4 chars)><peer short id (6 chars)>"
+        val peerId = if (studentPhase == StudentPhase.PROBING_NEIGHBORS) {
+            AttendanceBleProtocol.parsePeerProbe(cleanMsg, detectedSessionId, studentShortId)
+        } else null
+        if (peerId != null) {
+            val existing = rawDiscoveredPeers[peerId]
+            val updatedPeer = if (existing != null) {
+                existing.withSample(rssi)
+            } else {
+                PeerData(peerId).withSample(rssi)
             }
-            // Shaped-but-invalid probe (own echo / malformed id) falls through to
-            // the throttled neglect log below, with full packet text
+            rawDiscoveredPeers[peerId] = updatedPeer
+
+            // [ULTRASONIC-DISABLED 2026-11] Layer 4 kept intact in audio/* sources (unreferenced).
+            return
         }
 
-        // Anything reaching the scanner that matched nothing we speak — verdicts
-        // for other students, foreign-class beacons, unclassified shapes — gets
-        // one throttled diagnostic line per 2s: enough to identify phantom
-        // emitters from logcat, without flooding the log
+        // Throttled diagnostic point for unrecognized/ignored packets
         val nowMs = android.os.SystemClock.elapsedRealtime()
         if (nowMs - lastNeglectedPacketLogMs > 2000) {
             lastNeglectedPacketLogMs = nowMs
-            // if (BuildConfig.DEBUG) android.util.Log.i("AttendanceViewModel", "BLE packet not ingested: '$cleanMsg' (rssi=$rssi phase=$studentPhase session=$detectedSessionId)")
         }
     }
 /* [ULTRASONIC-DISABLED 2026-11] whole function off (see trigger call site).

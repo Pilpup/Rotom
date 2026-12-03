@@ -3,6 +3,7 @@ package com.college.feature.library
 import android.content.res.Configuration
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -12,6 +13,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -75,6 +77,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.TextStyle
@@ -86,11 +89,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.college.core.model.User
 import com.college.core.ui.components.AppCardGroup
 import com.college.core.ui.components.GlassDivider
 import com.college.core.ui.components.GlassGlowButton
 import com.college.core.ui.components.GlassSurface
+import com.college.core.ui.components.OneUiPressSpring
 import com.college.core.ui.components.glassButtonTransition
 import com.college.core.ui.components.profileAccentColor
 import com.college.core.ui.components.AppDivider
@@ -110,7 +113,6 @@ import com.college.feature.library.viewmodel.LibraryViewModel
 // Library explorer supporting catalogue browsing, staff inventory, and developer maintenance
 @Composable
 fun LibraryScreen(
-    @Suppress("UNUSED_PARAMETER") user: User,
     onBack: () -> Unit
 ) {
     val viewModel: LibraryViewModel = viewModel()
@@ -318,27 +320,52 @@ fun LibraryScreen(
                    ) {
                        tabsEnabled.forEach { tab ->
                            val isSelected = activeTab == tab
-                           Surface(
-                               onClick = { currentTab = tab },
-                               shape = RoundedCornerShape(18.dp),
-                               color = if (isSelected) AppTheme.colors.primaryPurple else Color.Transparent,
-                               modifier = Modifier.weight(1f)
-                           ) {
-                               Box(
-                                   modifier = Modifier.padding(vertical = 10.dp),
-                                   contentAlignment = Alignment.Center
-                               ) {
-                                   Text(
-                                       text = when (tab) {
-                                           LibraryTab.CATALOGUE -> "Catalogue"
-                                           LibraryTab.STAFF_INVENTORY -> "Inventory"
-                                           LibraryTab.DEV_MAINTENANCE -> "Maintenance"
-                                       },
-                                       fontSize = 13.sp,
-                                       fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                                       color = if (isSelected) Color.White else AppTheme.colors.textSecondary
+                           val tabShape = RoundedCornerShape(18.dp)
+                           val tabInteraction = remember { MutableInteractionSource() }
+                           val tabPressed by tabInteraction.collectIsPressedAsState()
+                           val tabOuterScale by animateFloatAsState(
+                               targetValue = if (tabPressed) 0.97f else 1f,
+                               animationSpec = OneUiPressSpring,
+                               label = "lib_tab_outer_scale"
+                           )
+                           val tabLabelScale by animateFloatAsState(
+                               targetValue = if (tabPressed) 1.06f else 1f,
+                               animationSpec = OneUiPressSpring,
+                               label = "lib_tab_label_scale"
+                           )
+                           Box(
+                               modifier = Modifier
+                                   .weight(1f)
+                                   .graphicsLayer {
+                                       scaleX = tabOuterScale
+                                       scaleY = tabOuterScale
+                                   }
+                                   .clip(tabShape)
+                                   .background(
+                                       color = if (isSelected) AppTheme.colors.primaryPurple else Color.Transparent,
+                                       shape = tabShape
                                    )
-                               }
+                                   .clickable(
+                                       interactionSource = tabInteraction,
+                                       indication = null
+                                   ) { currentTab = tab }
+                                   .padding(vertical = 10.dp),
+                               contentAlignment = Alignment.Center
+                           ) {
+                               Text(
+                                   text = when (tab) {
+                                       LibraryTab.CATALOGUE -> "Catalogue"
+                                       LibraryTab.STAFF_INVENTORY -> "Inventory"
+                                       LibraryTab.DEV_MAINTENANCE -> "Maintenance"
+                                   },
+                                   fontSize = 13.sp,
+                                   fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                   color = if (isSelected) Color.White else AppTheme.colors.textSecondary,
+                                   modifier = Modifier.graphicsLayer {
+                                       scaleX = tabLabelScale
+                                       scaleY = tabLabelScale
+                                   }
+                               )
                            }
                        }
                    }
@@ -482,7 +509,7 @@ private fun CatalogueTabContent(
                 ) {
                     Column(modifier = Modifier.fillMaxWidth()) {
                         if (index > 0) {
-                            GlassDivider()
+                            AppDivider(glass = true, startIndent = 68.dp)
                         }
                         BookRow(
                             book = book,
@@ -564,7 +591,7 @@ private fun StaffInventoryTabContent(
                 ) {
                     Column(modifier = Modifier.fillMaxWidth()) {
                         if (index > 0) {
-                            GlassDivider()
+                            AppDivider(glass = true, startIndent = 68.dp)
                         }
                         BookRow(
                             book = book,

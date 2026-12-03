@@ -89,9 +89,6 @@ import com.college.feature.attendance.viewmodel.TeacherViewMode
 import com.college.core.ui.components.AppSearchPill
 import com.college.core.ui.components.AppTextField
 import com.college.core.ui.components.appTextFieldColors
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 
 // Determines if a student record is marked Present (via BLE consensus or manual teacher verification)
 internal fun isRecordPresent(rec: AttendanceRecordItem): Boolean {
@@ -187,13 +184,11 @@ internal fun TeacherSection(
     onResetSession: () -> Unit,
     onVerifyStudent: (AttendanceRecordItem) -> Unit,
     teacherViewMode: TeacherViewMode,
-    onSetTeacherViewMode: (TeacherViewMode) -> Unit,
     pastSessions: List<AttendanceSessionResponse>,
     isLoadingHistory: Boolean,
     selectedSessionForDetails: AttendanceSessionResponse? = null,
     isLoadingSessionDetails: Boolean = false,
     onSelectSessionForDetails: (AttendanceSessionResponse) -> Unit = {},
-    selectedCourse: CourseResponse? = null,
     onExportAttendance: () -> Unit = {},
     availableCourses: List<CourseResponse> = emptyList(),
     onRefreshCourses: () -> Unit = {},
@@ -587,10 +582,9 @@ internal fun TeacherSection(
                         }
                 )
 
-                // Frosted Crystal Glass center dial preserving original timer geometry
+                // Clear Dew Liquid Glass center dial preserving original timer geometry
                 GlassSurface(
                     shape = CircleShape,
-                    frosted = true,
                     modifier = Modifier.size(184.dp)
                 ) {
                     Box(

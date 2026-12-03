@@ -140,7 +140,6 @@ fun AppNavigation(
                 destination = Destination.HOME
             }
             LibraryScreen(
-                user = user,
                 onBack = { destination = Destination.HOME }
             )
         } else {

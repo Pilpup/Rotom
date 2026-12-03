@@ -76,6 +76,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.college.core.model.UtcIsoDateFormat
+import com.college.core.ui.components.AppDivider
 import com.college.core.ui.components.GlassDivider
 import com.college.core.ui.components.GlassGlowButton
 import com.college.core.ui.components.GlassSurface
@@ -121,14 +123,7 @@ internal data class HeatmapSelectionState(
     val sessionsByDate: Map<String, List<StudentHeatmapSessionItem>>
 )
 
-private val HEATMAP_UTC: TimeZone = TimeZone.getTimeZone("UTC")
-private val HEATMAP_ISO_DATE = object : ThreadLocal<SimpleDateFormat>() {
-    override fun initialValue(): SimpleDateFormat =
-        SimpleDateFormat("yyyy-MM-dd", Locale.US).apply {
-            isLenient = false
-            timeZone = HEATMAP_UTC
-        }
-}
+private val HEATMAP_UTC: TimeZone = UtcIsoDateFormat.UTC_ZONE
 private val HEATMAP_MONTH_SHORT = object : ThreadLocal<SimpleDateFormat>() {
     override fun initialValue(): SimpleDateFormat =
         SimpleDateFormat("MMM", Locale.US).apply { timeZone = HEATMAP_UTC }
@@ -140,10 +135,9 @@ private val HEATMAP_PRETTY_DAY = object : ThreadLocal<SimpleDateFormat>() {
 
 // Builds discrete month-separated Mon-Sun week blocks over [startDate..endDate] without java.time (minSdk 24).
 internal fun buildHeatmapMonthBlocks(startDate: String, endDate: String): List<HeatmapMonthBlock> {
-    val iso = HEATMAP_ISO_DATE.get() ?: return emptyList()
     val monthFmt = HEATMAP_MONTH_SHORT.get() ?: return emptyList()
-    val startParsed = try { iso.parse(startDate) } catch (_: Exception) { null } ?: return emptyList()
-    val endParsed = try { iso.parse(endDate) } catch (_: Exception) { null } ?: return emptyList()
+    val startParsed = UtcIsoDateFormat.parseDate(startDate) ?: return emptyList()
+    val endParsed = UtcIsoDateFormat.parseDate(endDate) ?: return emptyList()
     if (startParsed.after(endParsed)) return emptyList()
 
     val monthCursor = Calendar.getInstance(HEATMAP_UTC, Locale.US).apply {
@@ -178,7 +172,7 @@ internal fun buildHeatmapMonthBlocks(startDate: String, endDate: String): List<H
                 if (d.before(effectiveStart) || d.after(effectiveEnd)) {
                     weekDays.add(null)
                 } else {
-                    weekDays.add(iso.format(d))
+                    weekDays.add(UtcIsoDateFormat.formatDate(d))
                 }
                 weekCursor.add(Calendar.DAY_OF_MONTH, 1)
             }
@@ -264,9 +258,8 @@ internal fun resolveHeatmapSelection(
 }
 
 internal fun formatPrettyDayHeader(dateStr: String): String {
-    val iso = HEATMAP_ISO_DATE.get() ?: return dateStr
     val out = HEATMAP_PRETTY_DAY.get() ?: return dateStr
-    val parsed = try { iso.parse(dateStr) } catch (_: Exception) { null } ?: return dateStr
+    val parsed = UtcIsoDateFormat.parseDate(dateStr) ?: return dateStr
     return out.format(parsed)
 }
 
@@ -1038,7 +1031,7 @@ private fun HeatmapSessionRow(
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
             if (index > 0) {
-                GlassDivider()
+                AppDivider(glass = true, startIndent = 18.dp)
             }
             Row(
                 modifier = Modifier

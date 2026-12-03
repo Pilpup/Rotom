@@ -78,7 +78,6 @@ fun AttendanceScreen(
             )
         }
         StudentSection(
-            user = user,
             studentPhase = viewModel.studentPhase,
             detectedSessionId = viewModel.detectedSessionId,
             sessionSalt = viewModel.detectedSessionSalt,
@@ -87,10 +86,6 @@ fun AttendanceScreen(
             chimpStartDelayMs = viewModel.chimpStartDelayMs,
             gameStartsAtMs = viewModel.gameStartsAtMsValue(),
             serverTimeOffsetMs = viewModel.currentServerTimeOffsetMs(),
-            capturedFacePayload = viewModel.capturedFaceBase64,
-            auditedRecord = viewModel.auditedRecord,
-            onRefreshAudit = { viewModel.refreshAuditStatus() },
-            isRefreshingAudit = viewModel.isRefreshingAudit,
             onChimpScore = { viewModel.recordChimpChallengeScore(it) },
             onChimpChallengeActive = { viewModel.updateChimpChallengeActive(it) },
             onFaceCaptured = { b64, bytes -> viewModel.recordFaceCapture(b64, bytes) },
@@ -229,13 +224,11 @@ fun AttendanceScreen(
                         onResetSession = callbacks.onResetSession,
                         onVerifyStudent = { rec -> viewModel.markStudentVerified(rec.id ?: rec.bleDeviceId) },
                         teacherViewMode = viewModel.teacherViewMode,
-                        onSetTeacherViewMode = { viewModel.teacherViewMode = it },
                         pastSessions = viewModel.pastSessions,
                         isLoadingHistory = viewModel.isLoadingHistory,
                         selectedSessionForDetails = viewModel.selectedSessionForDetails,
                         isLoadingSessionDetails = viewModel.isLoadingSessionDetails,
                         onSelectSessionForDetails = { viewModel.selectSessionForDetails(it) },
-                        selectedCourse = viewModel.selectedCourse,
                         onExportAttendance = callbacks.onShareAttendance,
                         availableCourses = viewModel.availableCourses,
                         onRefreshCourses = { viewModel.loadCourses() },
@@ -251,7 +244,6 @@ fun AttendanceScreen(
                 }
 
                 user.hasRole(Role.STUDENT) -> StudentSection(
-                    user = user,
                     studentPhase = viewModel.studentPhase,
                     detectedSessionId = viewModel.detectedSessionId,
                     sessionSalt = viewModel.detectedSessionSalt,
@@ -260,10 +252,6 @@ fun AttendanceScreen(
                     chimpStartDelayMs = viewModel.chimpStartDelayMs,
                     gameStartsAtMs = viewModel.gameStartsAtMsValue(),
                     serverTimeOffsetMs = viewModel.currentServerTimeOffsetMs(),
-                    capturedFacePayload = viewModel.capturedFaceBase64,
-                    auditedRecord = viewModel.auditedRecord,
-                    onRefreshAudit = { viewModel.refreshAuditStatus() },
-                    isRefreshingAudit = viewModel.isRefreshingAudit,
                     onChimpScore = { viewModel.recordChimpChallengeScore(it) },
                     onChimpChallengeActive = { viewModel.updateChimpChallengeActive(it) },
                     onFaceCaptured = { b64, bytes -> viewModel.recordFaceCapture(b64, bytes) },

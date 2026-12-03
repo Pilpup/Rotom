@@ -77,9 +77,8 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         WindowCompat.setDecorFitsSystemWindows(window, false)
 
-        // Initialize persistent session manager and server configuration
+        // Initialize persistent session manager
         com.college.core.network.SessionManager.default.init(applicationContext)
-        com.college.core.network.ServerConfigManager.default.init(applicationContext)
 
 
 

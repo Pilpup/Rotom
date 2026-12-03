@@ -23,4 +23,6 @@ dependencies {
 
     // Avatar loading: one shared loader, small decode, authenticated fetch.
     implementation("io.coil-kt:coil-compose:2.6.0")
+
+    testImplementation("junit:junit:4.13.2")
 }

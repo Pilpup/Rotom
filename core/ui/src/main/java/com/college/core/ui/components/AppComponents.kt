@@ -1,6 +1,8 @@
 package com.college.core.ui.components
 
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
@@ -9,6 +11,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -68,6 +71,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalConfiguration
@@ -512,18 +516,69 @@ fun AppCardItem(
     subtitle: String? = null,
     trailing: (@Composable () -> Unit)? = null
 ) {
+    val colors = AppTheme.colors
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val density = LocalDensity.current
+    val chevronTargetShiftPx = with(density) { 4.dp.toPx() }
+
+    val rowScale by animateFloatAsState(
+        targetValue = if (isPressed) 0.980f else 1f,
+        animationSpec = OneUiPressSpring,
+        label = "card_row_scale"
+    )
+    val badgeScale by animateFloatAsState(
+        targetValue = if (isPressed) 1.14f else 1f,
+        animationSpec = OneUiPressSpring,
+        label = "card_badge_scale"
+    )
+    val innerScale by animateFloatAsState(
+        targetValue = if (isPressed) 1.032f else 1f,
+        animationSpec = OneUiPressSpring,
+        label = "card_inner_scale"
+    )
+    val chevronShiftPx by animateFloatAsState(
+        targetValue = if (isPressed) chevronTargetShiftPx else 0f,
+        animationSpec = OneUiPressSpring,
+        label = "card_chevron_shift"
+    )
+    val pressTintAlpha by animateFloatAsState(
+        targetValue = if (isPressed) 1f else 0f,
+        animationSpec = tween(durationMillis = if (isPressed) 80 else 180, easing = LiquidEaseOut),
+        label = "card_press_tint"
+    )
+
     Row(
         modifier = modifier
             .fillMaxWidth()
+            .graphicsLayer {
+                scaleX = rowScale
+                scaleY = rowScale
+            }
             .clip(RoundedCornerShape(18.dp))
-            .clickable(onClick = onClick)
+            .drawWithContent {
+                drawContent()
+                if (pressTintAlpha > 0.005f) {
+                    val wash = if (colors.isDark) Color.White else Color.Black
+                    drawRect(color = wash.copy(alpha = 0.055f * pressTintAlpha))
+                }
+            }
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick
+            )
             .padding(horizontal = 16.dp, vertical = if (subtitle != null) 12.dp else 13.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        // Icon badge with tinted background
+        // Icon badge scaling up cleanly on hold
         Box(
             modifier = Modifier
                 .size(36.dp)
+                .graphicsLayer {
+                    scaleX = badgeScale
+                    scaleY = badgeScale
+                }
                 .background(iconBg, CircleShape),
             contentAlignment = Alignment.Center
         ) {
@@ -537,33 +592,53 @@ fun AppCardItem(
 
         Spacer(modifier = Modifier.width(14.dp))
 
-        // Title and optional subtitle
-        Column(modifier = Modifier.weight(1f)) {
+        // Title and optional subtitle scaling gently inward/up under touch
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .graphicsLayer {
+                    scaleX = innerScale
+                    scaleY = innerScale
+                }
+        ) {
             Text(
                 text = title,
                 fontSize = 16.5.sp,
                 fontWeight = FontWeight.SemiBold,
-                color = AppTheme.colors.textPrimary
+                color = colors.textPrimary
             )
             if (subtitle != null) {
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
                     text = subtitle,
                     fontSize = 12.sp,
-                    color = AppTheme.colors.textSecondary
+                    color = colors.textSecondary
                 )
             }
         }
 
         // Trailing content or arrow chevron
         if (trailing != null) {
-            trailing()
+            Box(
+                modifier = Modifier.graphicsLayer {
+                    scaleX = innerScale
+                    scaleY = innerScale
+                }
+            ) {
+                trailing()
+            }
         } else {
             Icon(
                 imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
                 contentDescription = null,
-                tint = AppTheme.colors.textMuted.copy(alpha = 0.6f),
-                modifier = Modifier.size(18.dp)
+                tint = colors.textMuted.copy(alpha = 0.6f),
+                modifier = Modifier
+                    .size(18.dp)
+                    .graphicsLayer {
+                        scaleX = innerScale
+                        scaleY = innerScale
+                        translationX = chevronShiftPx
+                    }
             )
         }
     }
@@ -573,7 +648,8 @@ fun AppCardItem(
 @Composable
 fun AppDivider(
     modifier: Modifier = Modifier,
-    glass: Boolean = false
+    glass: Boolean = false,
+    startIndent: Dp = 66.dp
 ) {
     val colors = AppTheme.colors
     val palette = LocalProfilePalette.current
@@ -583,7 +659,7 @@ fun AppDivider(
     HorizontalDivider(
         color = dividerColor.copy(alpha = if (glass) 0.55f else 0.40f),
         thickness = 1.dp,
-        modifier = modifier.padding(start = 66.dp, end = 0.dp)
+        modifier = modifier.padding(start = startIndent, end = 0.dp)
     )
 }
 

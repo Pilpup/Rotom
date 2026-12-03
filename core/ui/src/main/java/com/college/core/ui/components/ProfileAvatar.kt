@@ -116,6 +116,7 @@ fun ProfilePhotoPreviewDialog(
 }
 
 // Called on sign-out so a private avatar never lingers in memory/disk cache.
+@OptIn(coil.annotation.ExperimentalCoilApi::class)
 fun clearAvatarCache() {
     sharedAvatarLoader?.memoryCache?.clear()
     sharedAvatarLoader?.diskCache?.clear()

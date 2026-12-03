@@ -58,7 +58,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
@@ -84,12 +83,9 @@ import com.college.feature.attendance.viewmodel.TeacherViewMode
 import com.college.core.ui.components.AppSearchPill
 import com.college.core.ui.components.AppTextField
 import com.college.core.ui.components.appTextFieldColors
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 
 @Composable
-internal fun AppDropdownField(
+internal fun GlassDropdownField(
     label: String,
     selectedValue: String,
     options: List<String>,
@@ -100,17 +96,13 @@ internal fun AppDropdownField(
 ) {
     var expanded by remember { mutableStateOf(false) }
     var anchorWidthPx by remember { mutableIntStateOf(0) }
-    var anchorHeightPx by remember { mutableIntStateOf(0) }
-    val anchorCoordsHolder = remember { arrayOfNulls<LayoutCoordinates>(1) }
 
     val accent = profileAccentColor()
     val shape = RoundedCornerShape(10.dp)
 
     Box(
         modifier = modifier.onGloballyPositioned { coordinates ->
-            anchorCoordsHolder[0] = coordinates
             if (coordinates.size.width != anchorWidthPx) anchorWidthPx = coordinates.size.width
-            if (coordinates.size.height != anchorHeightPx) anchorHeightPx = coordinates.size.height
         }
     ) {
         // Compact rounded island container without orange press/hold highlight
@@ -190,20 +182,10 @@ internal fun AppDropdownField(
                 )
             ) {
                 val anchorWidthDp = with(density) { anchorWidthPx.toDp() }
-                val popupOrigin = remember(expanded) {
-                    val coords = anchorCoordsHolder[0]
-                    if (coords != null && coords.isAttached) {
-                        val pos = coords.localToRoot(Offset.Zero)
-                        Offset(pos.x, pos.y + anchorHeightPx + offsetDownPx)
-                    } else {
-                        null
-                    }
-                }
                 GlassSurface(
                     shape = RoundedCornerShape(12.dp),
                     border = BorderStroke(1.dp, accent.copy(alpha = 0.55f)),
                     frosted = true,
-                    viewportOrigin = popupOrigin,
                     modifier = Modifier.width(if (anchorWidthDp > 0.dp) anchorWidthDp else 280.dp)
                 ) {
                     val columnModifier = if (scrollable) {
@@ -403,7 +385,7 @@ internal fun TakeAttendanceSelectionView(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            AppDropdownField(
+            GlassDropdownField(
                 label = "Class Type",
                 selectedValue = classType,
                 options = listOf("Regular", "Extra", "Adjustment"),
@@ -412,7 +394,7 @@ internal fun TakeAttendanceSelectionView(
                 modifier = Modifier.weight(1f),
                 scrollable = false
             )
-            AppDropdownField(
+            GlassDropdownField(
                 label = "Program",
                 selectedValue = courseProgram,
                 options = programOptions,
@@ -427,7 +409,7 @@ internal fun TakeAttendanceSelectionView(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            AppDropdownField(
+            GlassDropdownField(
                 label = "Branch",
                 selectedValue = branch,
                 options = branchOptions,
@@ -436,7 +418,7 @@ internal fun TakeAttendanceSelectionView(
                 modifier = Modifier.weight(1f),
                 scrollable = false
             )
-            AppDropdownField(
+            GlassDropdownField(
                 label = "Semester",
                 selectedValue = semester,
                 options = semesterOptions,
@@ -451,7 +433,7 @@ internal fun TakeAttendanceSelectionView(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            AppDropdownField(
+            GlassDropdownField(
                 label = "Batch",
                 selectedValue = batchType,
                 options = batchOptions,
@@ -460,7 +442,7 @@ internal fun TakeAttendanceSelectionView(
                 modifier = Modifier.weight(1f),
                 scrollable = false
             )
-            AppDropdownField(
+            GlassDropdownField(
                 label = "Unit",
                 selectedValue = selectedUnit,
                 options = unitOptions,
@@ -471,7 +453,7 @@ internal fun TakeAttendanceSelectionView(
             )
         }
 
-        AppDropdownField(
+        GlassDropdownField(
             label = "Subject Name",
             selectedValue = subjectName,
             options = currentSubjects,
@@ -481,7 +463,7 @@ internal fun TakeAttendanceSelectionView(
             scrollable = true
         )
 
-        AppDropdownField(
+        GlassDropdownField(
             label = "Topic Covered",
             selectedValue = topicCovered,
             options = availableTopics,
