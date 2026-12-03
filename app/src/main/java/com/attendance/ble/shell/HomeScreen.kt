@@ -45,6 +45,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.EventNote
 import androidx.compose.material.icons.automirrored.filled.FactCheck
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.Approval
 import androidx.compose.material.icons.filled.CalendarMonth
@@ -75,8 +76,10 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -96,13 +99,16 @@ import com.college.core.model.User
 import com.college.core.network.NetworkResult
 import com.college.core.network.SessionManager
 import com.college.core.network.repository.AuthRepository
-import com.college.core.ui.components.AppCardGroup
-import com.college.core.ui.components.AppCardItem
 import com.college.core.ui.components.AppDivider
 import com.college.core.ui.components.AppProfileCard
 import com.college.core.ui.components.AppSearchPill
+import com.college.core.ui.components.GlassSurface
+import com.college.core.ui.components.OneUiPressSpring
 import com.college.core.ui.components.clearAvatarCache
 import com.college.core.ui.components.clearGlassCache
+import com.college.core.ui.components.connectedCardSliceShape
+import com.college.core.ui.components.connectedSliceEdge
+import com.college.core.ui.components.rememberLatchedPressedState
 import com.college.core.ui.components.ProfilePhotoPreviewDialog
 import com.college.core.ui.components.PokemonTrainerCard
 import com.college.core.ui.components.GlassDivider
@@ -140,20 +146,20 @@ fun HomeScreen(
     val featureItems = remember(user, colors) {
         buildList {
             add(
-                FeatureItem("Attendance", Icons.AutoMirrored.Filled.FactCheck, colors.accentOrange) {
+                FeatureItem("Attendance", Icons.AutoMirrored.Filled.FactCheck, colors.featureAttendance) {
                     if (user != null) onNavigate(AttendanceDashboardCard.NAV_ROUTE) else onNavigate("auth")
                 }
             )
             if (user?.hasRole(Role.STUDENT) == true) {
                 add(
-                    FeatureItem("My Attendance", Icons.Default.CalendarMonth, colors.primaryPurple) {
+                    FeatureItem("My Attendance", Icons.Default.CalendarMonth, colors.featureMyAttendance) {
                         onNavigate(AttendanceDashboardCard.MY_ATTENDANCE_ROUTE)
                     }
                 )
             }
             if (user?.canTakeAttendance() == true) {
                 add(
-                    FeatureItem("Older Sessions", Icons.Default.History, colors.primaryPurple) {
+                    FeatureItem("Older Sessions", Icons.Default.History, colors.featureOlderSessions) {
                         onNavigate("${AttendanceDashboardCard.NAV_ROUTE}/older")
                     }
                 )
@@ -162,7 +168,7 @@ fun HomeScreen(
                 // so teachers landing here only ever saw an error banner.
                 if (user.hasRole(Role.HOD)) {
                     add(
-                        FeatureItem("Leave Approvals", Icons.Default.Approval, colors.accentOrange) {
+                        FeatureItem("Leave Approvals", Icons.Default.Approval, colors.featureLeaveApprovals) {
                             onNavigate("leave_approvals")
                         }
                     )
@@ -170,18 +176,18 @@ fun HomeScreen(
             }
             if (user?.hasRole(Role.STUDENT) == true) {
                 add(
-                    FeatureItem("Leave Application", Icons.AutoMirrored.Filled.EventNote, colors.successGreen) {
+                    FeatureItem("Leave Application", Icons.AutoMirrored.Filled.EventNote, colors.featureLeaveApplication) {
                         onNavigate("leave_application")
                     }
                 )
             }
             add(
-                FeatureItem("Library", Icons.AutoMirrored.Filled.MenuBook, colors.primaryPurple) {
+                FeatureItem("Library", Icons.AutoMirrored.Filled.MenuBook, colors.featureLibrary) {
                     if (user != null) onNavigate(LibraryDashboardCard.NAV_ROUTE) else onNavigate("auth")
                 }
             )
             add(
-                FeatureItem("Account", Icons.Default.Person, colors.warningAmber) {
+                FeatureItem("Account", Icons.Default.Person, colors.featureAccount) {
                     if (user != null) {
                         showAccountDialog = true
                     } else {
@@ -273,31 +279,101 @@ fun HomeScreen(
                 }
             )
 
-            // Campus features card group (filters directly inside this island)
-            AppCardGroup(glass = true) {
+            // Campus features card group rendered as connected slices so pressing/holding
+            // any item shrinks that slice horizontally inside the island (matching Older Sessions).
+            Column(modifier = Modifier.fillMaxWidth()) {
                 if (visibleFeatures.isEmpty()) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 14.dp),
-                        contentAlignment = Alignment.Center
+                    GlassSurface(
+                        shape = RoundedCornerShape(22.dp),
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text(
-                            text = "No matching features",
-                            fontSize = 14.sp,
-                            color = AppTheme.colors.textSecondary
-                        )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 14.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "No matching features",
+                                fontSize = 14.sp,
+                                color = AppTheme.colors.textSecondary
+                            )
+                        }
                     }
                 } else {
                     visibleFeatures.forEachIndexed { index, item ->
-                        if (index > 0) AppDivider(glass = true)
-                        AppCardItem(
-                            icon = item.icon,
-                            iconTint = Color.White,
-                            iconBg = item.iconBg,
-                            title = item.title,
-                            onClick = item.onClick
+                        val rowInteraction = remember { MutableInteractionSource() }
+                        val rowPressed by rememberLatchedPressedState(rowInteraction)
+                        val iconBadgeScale by animateFloatAsState(
+                            targetValue = if (rowPressed) 1.12f else 1f,
+                            animationSpec = OneUiPressSpring,
+                            label = "home_feature_badge_scale"
                         )
+                        GlassSurface(
+                            shape = connectedCardSliceShape(index, visibleFeatures.size, 22.dp),
+                            sliceEdge = connectedSliceEdge(index, visibleFeatures.size),
+                            sliceCornerRadius = 22.dp,
+                            interactionSource = rowInteraction,
+                            onClick = item.onClick,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                if (index > 0) AppDivider(glass = true)
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp, vertical = 13.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    GlassSurface(
+                                        shape = CircleShape,
+                                        nested = true,
+                                        modifier = Modifier
+                                            .size(36.dp)
+                                            .graphicsLayer {
+                                                scaleX = iconBadgeScale
+                                                scaleY = iconBadgeScale
+                                            }
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .drawBehind {
+                                                    drawCircle(color = Color.White.copy(alpha = if (colors.isDark) 0.05f else 0.34f))
+                                                    drawCircle(
+                                                        brush = Brush.verticalGradient(
+                                                            0.0f to Color.White.copy(alpha = if (colors.isDark) 0.16f else 0.38f),
+                                                            0.48f to Color.Transparent
+                                                        )
+                                                    )
+                                                },
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = item.icon,
+                                                contentDescription = item.title,
+                                                tint = item.iconBg,
+                                                modifier = Modifier.size(19.dp)
+                                            )
+                                        }
+                                    }
+                                    Spacer(modifier = Modifier.width(14.dp))
+                                    Text(
+                                        text = item.title,
+                                        fontSize = 16.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = colors.textPrimary,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                        contentDescription = null,
+                                        tint = colors.textSecondary,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -308,49 +384,106 @@ fun HomeScreen(
                 animationSpec = tween(durationMillis = 150),
                 label = "about_chevron_rotation"
             )
+            val aboutInteraction = remember { MutableInteractionSource() }
+            val aboutPressed by rememberLatchedPressedState(aboutInteraction)
+            val aboutBadgeScale by animateFloatAsState(
+                targetValue = if (aboutPressed) 1.12f else 1f,
+                animationSpec = OneUiPressSpring,
+                label = "home_about_badge_scale"
+            )
 
-            AppCardGroup(
-                modifier = Modifier.animateContentSize(animationSpec = tween(durationMillis = 150)),
-                glass = true
+            GlassSurface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .animateContentSize(animationSpec = tween(durationMillis = 150)),
+                shape = RoundedCornerShape(22.dp),
+                interactionSource = aboutInteraction,
+                onClick = { isAboutExpanded = !isAboutExpanded }
             ) {
-                AppCardItem(
-                    icon = Icons.Default.Info,
-                    iconTint = Color.White,
-                    iconBg = Color(0xFF64748B),
-                    title = "About",
-                    subtitle = "v1.0",
-                    onClick = { isAboutExpanded = !isAboutExpanded },
-                    trailing = {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        GlassSurface(
+                            shape = CircleShape,
+                            nested = true,
+                            modifier = Modifier
+                                .size(36.dp)
+                                .graphicsLayer {
+                                    scaleX = aboutBadgeScale
+                                    scaleY = aboutBadgeScale
+                                }
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .drawBehind {
+                                        drawCircle(color = Color.White.copy(alpha = if (colors.isDark) 0.05f else 0.34f))
+                                        drawCircle(
+                                            brush = Brush.verticalGradient(
+                                                0.0f to Color.White.copy(alpha = if (colors.isDark) 0.16f else 0.38f),
+                                                0.48f to Color.Transparent
+                                            )
+                                        )
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Info,
+                                    contentDescription = "About",
+                                    tint = colors.featureAbout,
+                                    modifier = Modifier.size(19.dp)
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.width(14.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "About",
+                                fontSize = 16.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = colors.textPrimary
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = "v1.0",
+                                fontSize = 12.sp,
+                                color = colors.textSecondary
+                            )
+                        }
                         Icon(
                             imageVector = Icons.Default.KeyboardArrowDown,
                             contentDescription = if (isAboutExpanded) "Collapse" else "Expand",
-                            tint = AppTheme.colors.textSecondary,
+                            tint = colors.textSecondary,
                             modifier = Modifier
                                 .size(22.dp)
                                 .rotate(aboutChevronRotation)
                         )
                     }
-                )
 
-                AnimatedVisibility(
-                    visible = isAboutExpanded,
-                    enter = expandVertically(animationSpec = tween(durationMillis = 150)) + fadeIn(animationSpec = tween(durationMillis = 150)),
-                    exit = shrinkVertically(animationSpec = tween(durationMillis = 150)) + fadeOut(animationSpec = tween(durationMillis = 150))
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(start = 16.dp, end = 16.dp, bottom = 16.dp, top = 2.dp)
+                    AnimatedVisibility(
+                        visible = isAboutExpanded,
+                        enter = expandVertically(animationSpec = tween(durationMillis = 150)) + fadeIn(animationSpec = tween(durationMillis = 150)),
+                        exit = shrinkVertically(animationSpec = tween(durationMillis = 150)) + fadeOut(animationSpec = tween(durationMillis = 150))
                     ) {
-                        GlassDivider(modifier = Modifier.padding(bottom = 12.dp))
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 16.dp, end = 16.dp, bottom = 16.dp, top = 2.dp)
+                        ) {
+                            GlassDivider(modifier = Modifier.padding(bottom = 12.dp))
 
-                        // Gratitude message
-                        Text(
-                            text = "Thank you for using our app",
-                            fontSize = 14.5.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = AppTheme.colors.textSecondary
-                        )
+                            // Gratitude message
+                            Text(
+                                text = "Thank you for using our app",
+                                fontSize = 14.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = AppTheme.colors.textSecondary
+                            )
+                        }
                     }
                 }
             }

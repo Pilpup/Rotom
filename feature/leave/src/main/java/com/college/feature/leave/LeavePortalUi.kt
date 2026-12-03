@@ -357,7 +357,7 @@ fun LeaveApplicationForm(
                     fillMaxWidth = true,
                     minHeight = 46.dp,
                     shape = RoundedCornerShape(12.dp),
-                    glowColor = if (isSubmitting) AppTheme.colors.accentOrange else profileAccentColor(),
+                    glowColor = if (isSubmitting) AppTheme.colors.accentOrange else AppTheme.colors.featureLeaveApplication,
                     glowActive = canSubmit || isSubmitting
                 ) {
                     AnimatedContent(

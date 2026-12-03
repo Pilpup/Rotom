@@ -1,9 +1,11 @@
 package com.college.feature.attendance
 
+import com.college.core.ui.components.AppDivider
 import com.college.core.ui.components.GlassDivider
 import com.college.core.ui.components.GlassGlowButton
 import com.college.core.ui.components.GlassSurface
 import com.college.core.ui.components.glassButtonTransition
+import com.college.core.ui.components.oneUiSpringClickable
 import com.college.core.ui.components.profileAccentColor
 import com.college.core.ui.theme.AppTheme
 import androidx.compose.animation.AnimatedContent
@@ -233,7 +235,7 @@ internal fun TeacherSection(
             ) {
                 GlassSurface(
                     modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(12.dp)
+                    shape = RoundedCornerShape(22.dp)
                 ) {
                     Row(
                         modifier = Modifier
@@ -260,7 +262,7 @@ internal fun TeacherSection(
 
                 GlassSurface(
                     modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(12.dp)
+                    shape = RoundedCornerShape(22.dp)
                 ) {
                     Row(
                         modifier = Modifier
@@ -288,7 +290,7 @@ internal fun TeacherSection(
 
             // Unified attendee roster container
             GlassSurface(
-                shape = RoundedCornerShape(14.dp),
+                shape = RoundedCornerShape(22.dp),
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f)
@@ -313,8 +315,8 @@ internal fun TeacherSection(
 
                         Box(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .clickable { onExportAttendance() }
+                                .clip(RoundedCornerShape(12.dp))
+                                .oneUiSpringClickable(pressScale = 0.93f) { onExportAttendance() }
                                 .padding(horizontal = 8.dp, vertical = 4.dp),
                             contentAlignment = Alignment.Center
                         ) {
@@ -327,7 +329,7 @@ internal fun TeacherSection(
                         }
                     }
 
-                    GlassDivider()
+                    AppDivider(glass = true, startIndent = 16.dp)
 
                     LazyColumn(
                         modifier = Modifier
@@ -339,7 +341,7 @@ internal fun TeacherSection(
                             key = { _, rec -> rec.id ?: rec.bleDeviceId }
                         ) { index, rec ->
                             if (index > 0) {
-                                GlassDivider()
+                                AppDivider(glass = true)
                             }
 
                         val status = getRecordAuditStatus(rec)
@@ -354,7 +356,7 @@ internal fun TeacherSection(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .animateItemPlacement()
-                                .clickable(enabled = isUnverified) { onVerifyStudent(rec) }
+                                .oneUiSpringClickable(enabled = isUnverified, pressScale = 0.98f) { onVerifyStudent(rec) }
                                 .padding(horizontal = 14.dp, vertical = 12.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
@@ -423,7 +425,7 @@ internal fun TeacherSection(
                                     GlassGlowButton(
                                         onClick = { onVerifyStudent(rec) },
                                         minHeight = 32.dp,
-                                        shape = RoundedCornerShape(8.dp),
+                                        shape = RoundedCornerShape(14.dp),
                                         glowColor = AppTheme.colors.accentOrange,
                                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 5.dp)
                                     ) {
@@ -498,7 +500,7 @@ internal fun TeacherSection(
                 )
 
                 val colors = AppTheme.colors
-                val crystalAccent = profileAccentColor()
+                val crystalAccent = AppTheme.colors.featureAttendance
                 val progressState = animateFloatAsState(
                     targetValue = (remainingSeconds.coerceIn(0, 60) / 60f),
                     animationSpec = tween(durationMillis = 900, easing = LinearEasing),
@@ -633,7 +635,7 @@ internal fun TeacherSection(
                 enabled = !isCancelling,
                 fillMaxWidth = true,
                 minHeight = 52.dp,
-                shape = RoundedCornerShape(14.dp),
+                shape = RoundedCornerShape(22.dp),
                 glowColor = AppTheme.colors.accentOrange,
                 glowActive = true
             ) {

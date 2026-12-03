@@ -219,9 +219,12 @@ BEGIN
     CREATE INDEX IF NOT EXISTS ix_leave_apps_dept_status ON leave_applications(department, status);
     CREATE INDEX IF NOT EXISTS ix_leave_apps_student_created ON leave_applications(student_id, created_at);
 
-    -- Cancelled applications are removed from the database (not retained as a
-    -- status). Purge any legacy rows, then tighten the status guard.
+    -- Cancelled applications & attendance sessions are removed from DB (purge legacy rows).
     DELETE FROM leave_applications WHERE status = 'CANCELLED';
+    DELETE FROM attendance_records WHERE session_id IN (
+        SELECT id FROM attendance_sessions WHERE status IN ('CANCELLED', 'EXPIRED')
+    );
+    DELETE FROM attendance_sessions WHERE status IN ('CANCELLED', 'EXPIRED');
     ALTER TABLE leave_applications DROP CONSTRAINT IF EXISTS ck_leave_apps_status;
     ALTER TABLE leave_applications ADD CONSTRAINT ck_leave_apps_status
         CHECK (status IN ('PENDING', 'APPROVED', 'REJECTED'));

@@ -5314,3 +5314,91 @@ async def test_session_academic_metadata_persisted_and_hydrated():
     finally:
         app.dependency_overrides.pop(get_db, None)
         await test_engine.dispose()
+
+
+@pytest.mark.anyio
+async def test_cancel_session_deletes_from_db_and_excludes_from_history():
+    import uuid
+    from datetime import datetime, timezone
+    from httpx import ASGITransport, AsyncClient
+    from sqlalchemy import select
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+
+    from app.database import get_db
+    from app.models.attendance import AttendanceSession, Base, SessionSubmission, User
+
+    test_engine = create_async_engine("sqlite+aiosqlite:///:memory:", echo=False)
+    async with test_engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    db_fac = async_sessionmaker(test_engine, class_=AsyncSession, expire_on_commit=False)
+
+    async def override_get_db():
+        async with db_fac() as s:
+            yield s
+
+    app.dependency_overrides[get_db] = override_get_db
+    try:
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            tok_t = await _register_test_teacher(client, db_fac, "Prof. Cancel", "cancel.t@univ.edu")
+            c_res = await client.post(
+                "/api/v1/attendance/courses",
+                headers={"Authorization": f"Bearer {tok_t}"},
+                json={"course_code": "CAN101", "course_name": "Cancel Test"},
+            )
+            assert c_res.status_code == 201, c_res.text
+            course_id = c_res.json()["id"]
+
+            # Active session that gets cancelled explicitly via /cancel
+            s_cancel = await client.post(
+                "/api/v1/attendance/sessions",
+                headers={"Authorization": f"Bearer {tok_t}"},
+                json={"course_id": course_id, "session_token": "CN01", "total_enrolled": 10},
+            )
+            assert s_cancel.status_code == 201, s_cancel.text
+            cancel_sid = uuid.UUID(s_cancel.json()["id"])
+
+            async with db_fac() as s:
+                s.add(SessionSubmission(session_id=cancel_sid, device_key="AABB01", reported_neighbors=[]))
+                t_row = (await s.execute(select(User).where(User.email == "cancel.t@univ.edu"))).scalars().first()
+                # Also seed a COMPLETED and a legacy EXPIRED row
+                s.add(AttendanceSession(
+                    id=uuid.uuid4(), course_id=uuid.UUID(course_id), teacher_id=t_row.id,
+                    session_token="OK01", session_salt="deadbeef" * 4,
+                    status="COMPLETED", started_at=datetime.now(timezone.utc),
+                ))
+                s.add(AttendanceSession(
+                    id=uuid.uuid4(), course_id=uuid.UUID(course_id), teacher_id=t_row.id,
+                    session_token="EX01", session_salt="deadbeef" * 4,
+                    status="EXPIRED", started_at=datetime.now(timezone.utc),
+                ))
+                await s.commit()
+
+            cancel_res = await client.post(
+                f"/api/v1/attendance/sessions/{cancel_sid}/cancel",
+                headers={"Authorization": f"Bearer {tok_t}"},
+            )
+            assert cancel_res.status_code == 200, cancel_res.text
+            assert cancel_res.json()["status"] == "CANCELLED"
+
+            # Cancelled session and its submissions must be deleted from DB
+            async with db_fac() as s:
+                rem_sess = (await s.execute(select(AttendanceSession).where(AttendanceSession.id == cancel_sid))).scalars().first()
+                rem_sub = (await s.execute(select(SessionSubmission).where(SessionSubmission.session_id == cancel_sid))).scalars().first()
+                assert rem_sess is None
+                assert rem_sub is None
+
+            # Both /sessions/history and /courses/{id}/sessions must only surface non-cancelled/non-expired sessions
+            hist = await client.get("/api/v1/attendance/sessions/history", headers={"Authorization": f"Bearer {tok_t}"})
+            assert hist.status_code == 200, hist.text
+            assert [it["session_token"] for it in hist.json()] == ["OK01"]
+
+            course_hist = await client.get(
+                f"/api/v1/attendance/courses/{course_id}/sessions",
+                headers={"Authorization": f"Bearer {tok_t}"},
+            )
+            assert course_hist.status_code == 200, course_hist.text
+            assert [it["session_token"] for it in course_hist.json()] == ["OK01"]
+    finally:
+        app.dependency_overrides.pop(get_db, None)
+        await test_engine.dispose()

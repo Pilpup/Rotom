@@ -307,7 +307,7 @@ fun StudentAttendanceHeatmapScreen(
     }
 
     val colors = AppTheme.colors
-    val accent = profileAccentColor()
+    val accent = colors.featureMyAttendance
 
     Column(
         modifier = Modifier
@@ -707,7 +707,7 @@ private fun HeatmapCourseFilterDialog(
                     val isSel = pendingCourse == course.courseCode
                     Surface(
                         shape = RoundedCornerShape(12.dp),
-                        color = if (isSel) colors.primaryPurple else colors.background,
+                        color = if (isSel) colors.featureMyAttendance else colors.background,
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(12.dp))
@@ -752,7 +752,7 @@ private fun HeatmapCourseFilterDialog(
                     onApply(pendingCourse)
                     onDismiss()
                 },
-                colors = ButtonDefaults.buttonColors(containerColor = colors.primaryPurple)
+                colors = ButtonDefaults.buttonColors(containerColor = colors.featureMyAttendance)
             ) {
                 Text("Apply", color = Color.White, fontWeight = FontWeight.Bold)
             }

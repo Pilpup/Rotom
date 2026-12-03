@@ -749,7 +749,10 @@ async def list_course_sessions(
 
     result = await db.execute(
         select(AttendanceSession)
-        .where(AttendanceSession.course_id == course_id)
+        .where(
+            AttendanceSession.course_id == course_id,
+            AttendanceSession.status.notin_(("CANCELLED", "EXPIRED")),
+        )
         .order_by(AttendanceSession.started_at.desc())
         .offset(offset)
         .limit(limit)
@@ -785,7 +788,10 @@ async def list_teacher_sessions_history(
 
     query = (
         select(AttendanceSession)
-        .where(AttendanceSession.teacher_id == current_user.id)
+        .where(
+            AttendanceSession.teacher_id == current_user.id,
+            AttendanceSession.status.notin_(("CANCELLED", "EXPIRED")),
+        )
         .order_by(AttendanceSession.started_at.desc())
         .offset(offset)
         .limit(limit)
@@ -1083,30 +1089,32 @@ async def cancel_attendance_session(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Cannot cancel an attendance session that has already been finalized/completed",
         )
-    if session_obj.status == "CANCELLED":
-        # Idempotent: re-cancel of an already-cancelled session is a no-op success
-        await db.refresh(session_obj)
-        set_committed_value(session_obj, "records", [])
-        return _attach_wire_salt(session_obj)
-
-    # Cancel session and remove ephemeral submissions
+    # Build cancelled response snapshot before removing the session and child rows from DB
+    await _populate_course_metadata(session_obj, db)
     session_obj.status = "CANCELLED"
     session_obj.ended_at = datetime.now(timezone.utc)
+    set_committed_value(session_obj, "records", [])
+    response_payload = AttendanceSessionResponse.model_validate(_attach_wire_salt(session_obj))
+
+    # Permanently delete cancelled session along with its submissions and any records from DB
     await db.execute(
         delete(SessionSubmission).where(SessionSubmission.session_id == session_obj.id)
     )
+    await db.execute(
+        delete(AttendanceRecord).where(AttendanceRecord.session_id == session_obj.id)
+    )
+    await db.execute(
+        delete(AttendanceSession).where(AttendanceSession.id == session_obj.id)
+    )
     await db.commit()
-    await db.refresh(session_obj)
-    set_committed_value(session_obj, "records", [])
 
     # Discard volatile in-RAM state so a cancelled session leaves nothing behind
-    await submission_buffer.clear_session(str(session_obj.id))
-    face_registry.clear_session(str(session_obj.id))
-    await unregister_session_schedule(str(session_obj.id))
+    await submission_buffer.clear_session(str(session_id))
+    face_registry.clear_session(str(session_id))
+    await unregister_session_schedule(str(session_id))
 
-    await _populate_course_metadata(session_obj, db)
-    logger.info(f"[Session Cancelled] Session: {session_obj.id}")
-    return _attach_wire_salt(session_obj)
+    logger.info(f"[Session Cancelled & Deleted] Session: {session_id}")
+    return response_payload
 
 
 # Finalize attendance session (idempotent wrapper; engine runs server-side at t=45/lock)

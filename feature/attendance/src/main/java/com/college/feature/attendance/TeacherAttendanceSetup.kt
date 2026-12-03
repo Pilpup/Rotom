@@ -3,6 +3,7 @@ package com.college.feature.attendance
 import com.college.core.ui.components.GlassGlowButton
 import com.college.core.ui.components.GlassSurface
 import com.college.core.ui.components.glassButtonTransition
+import com.college.core.ui.components.oneUiSpringClickable
 import com.college.core.ui.components.profileAccentColor
 import com.college.core.ui.theme.AppTheme
 import androidx.compose.animation.AnimatedContent
@@ -97,15 +98,14 @@ internal fun GlassDropdownField(
     var expanded by remember { mutableStateOf(false) }
     var anchorWidthPx by remember { mutableIntStateOf(0) }
 
-    val accent = profileAccentColor()
-    val shape = RoundedCornerShape(10.dp)
+    val accent = AppTheme.colors.featureAttendance
+    val shape = RoundedCornerShape(22.dp)
 
     Box(
         modifier = modifier.onGloballyPositioned { coordinates ->
             if (coordinates.size.width != anchorWidthPx) anchorWidthPx = coordinates.size.width
         }
     ) {
-        // Compact rounded island container without orange press/hold highlight
         GlassSurface(
             shape = shape,
             onClick = { expanded = !expanded },
@@ -114,8 +114,8 @@ internal fun GlassDropdownField(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 6.dp)
-                    .defaultMinSize(minHeight = 30.dp),
+                    .padding(horizontal = 16.dp, vertical = 10.dp)
+                    .defaultMinSize(minHeight = 32.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
@@ -155,7 +155,7 @@ internal fun GlassDropdownField(
 
         if (expanded) {
             val density = LocalDensity.current
-            val offsetDownPx = with(density) { 4.dp.roundToPx() }
+            val offsetDownPx = with(density) { 6.dp.roundToPx() }
             val positionProvider = remember(density) {
                 object : PopupPositionProvider {
                     override fun calculatePosition(
@@ -164,10 +164,13 @@ internal fun GlassDropdownField(
                         layoutDirection: LayoutDirection,
                         popupContentSize: IntSize
                     ): IntOffset {
-                        return IntOffset(
-                            x = anchorBounds.left,
-                            y = anchorBounds.bottom + offsetDownPx
-                        )
+                        val spaceBelow = windowSize.height - (anchorBounds.bottom + offsetDownPx)
+                        val y = if (spaceBelow >= popupContentSize.height || anchorBounds.top < popupContentSize.height) {
+                            anchorBounds.bottom + offsetDownPx
+                        } else {
+                            (anchorBounds.top - offsetDownPx - popupContentSize.height).coerceAtLeast(0)
+                        }
+                        return IntOffset(x = anchorBounds.left, y = y)
                     }
                 }
             }
@@ -183,9 +186,10 @@ internal fun GlassDropdownField(
             ) {
                 val anchorWidthDp = with(density) { anchorWidthPx.toDp() }
                 GlassSurface(
-                    shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, accent.copy(alpha = 0.55f)),
+                    shape = RoundedCornerShape(22.dp),
+                    border = BorderStroke(1.dp, accent.copy(alpha = 0.48f)),
                     frosted = true,
+                    backdropBlur = true,
                     modifier = Modifier.width(if (anchorWidthDp > 0.dp) anchorWidthDp else 280.dp)
                 ) {
                     val columnModifier = if (scrollable) {
@@ -193,11 +197,11 @@ internal fun GlassDropdownField(
                             .fillMaxWidth()
                             .heightIn(max = 240.dp)
                             .verticalScroll(rememberScrollState())
-                            .padding(vertical = 4.dp)
+                            .padding(vertical = 6.dp)
                     } else {
                         Modifier
                             .fillMaxWidth()
-                            .padding(vertical = 4.dp)
+                            .padding(vertical = 6.dp)
                     }
 
                     Column(
@@ -208,17 +212,17 @@ internal fun GlassDropdownField(
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .background(if (isSelected) accent.copy(alpha = 0.22f) else Color.Transparent)
-                                    .clickable {
+                                    .oneUiSpringClickable(pressScale = 0.96f) {
                                         onSelect(option)
                                         expanded = false
                                     }
+                                    .background(if (isSelected) accent.copy(alpha = 0.22f) else Color.Transparent)
                                     .padding(horizontal = 16.dp, vertical = 12.dp)
                             ) {
                                 Text(
                                     text = option,
-                                    fontSize = 14.sp,
-                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                                    fontSize = 14.5.sp,
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
                                     color = AppTheme.colors.textPrimary
                                 )
                             }
@@ -477,10 +481,10 @@ internal fun TakeAttendanceSelectionView(
         if (cloudStatusMessage != null || isCloudSyncing) {
             GlassSurface(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(12.dp)
+                shape = RoundedCornerShape(22.dp)
             ) {
                 Row(
-                    modifier = Modifier.padding(12.dp),
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
@@ -499,7 +503,7 @@ internal fun TakeAttendanceSelectionView(
 
         Spacer(modifier = Modifier.height(6.dp))
 
-        // Start Attendance Button in Electric Purple
+        // Start Attendance Button matching rounded island styling
         val canStart = selectedCourseObj != null &&
             subjectName != "NONE" &&
             selectedUnit != "NONE" &&
@@ -509,8 +513,8 @@ internal fun TakeAttendanceSelectionView(
             enabled = canStart,
             fillMaxWidth = true,
             minHeight = 52.dp,
-            shape = RoundedCornerShape(14.dp),
-            glowColor = profileAccentColor(),
+            shape = RoundedCornerShape(22.dp),
+            glowColor = AppTheme.colors.featureAttendance,
             glowActive = canStart
         ) {
             AnimatedContent(

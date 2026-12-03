@@ -2,7 +2,6 @@ package com.college.core.ui.components
 
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
@@ -11,13 +10,13 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -60,6 +59,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.focus.FocusRequester
@@ -67,6 +67,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
@@ -514,11 +515,12 @@ fun AppCardItem(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     subtitle: String? = null,
+    glassIcon: Boolean = false,
     trailing: (@Composable () -> Unit)? = null
 ) {
     val colors = AppTheme.colors
     val interactionSource = remember { MutableInteractionSource() }
-    val isPressed by interactionSource.collectIsPressedAsState()
+    val isPressed by rememberLatchedPressedState(interactionSource)
     val density = LocalDensity.current
     val chevronTargetShiftPx = with(density) { 4.dp.toPx() }
 
@@ -542,11 +544,6 @@ fun AppCardItem(
         animationSpec = OneUiPressSpring,
         label = "card_chevron_shift"
     )
-    val pressTintAlpha by animateFloatAsState(
-        targetValue = if (isPressed) 1f else 0f,
-        animationSpec = tween(durationMillis = if (isPressed) 80 else 180, easing = LiquidEaseOut),
-        label = "card_press_tint"
-    )
 
     Row(
         modifier = modifier
@@ -556,13 +553,6 @@ fun AppCardItem(
                 scaleY = rowScale
             }
             .clip(RoundedCornerShape(18.dp))
-            .drawWithContent {
-                drawContent()
-                if (pressTintAlpha > 0.005f) {
-                    val wash = if (colors.isDark) Color.White else Color.Black
-                    drawRect(color = wash.copy(alpha = 0.055f * pressTintAlpha))
-                }
-            }
             .clickable(
                 interactionSource = interactionSource,
                 indication = null,
@@ -571,23 +561,58 @@ fun AppCardItem(
             .padding(horizontal = 16.dp, vertical = if (subtitle != null) 12.dp else 13.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        // Icon badge scaling up cleanly on hold
-        Box(
-            modifier = Modifier
-                .size(36.dp)
-                .graphicsLayer {
-                    scaleX = badgeScale
-                    scaleY = badgeScale
+        // Icon badge scaling up cleanly on tap & hold
+        if (glassIcon) {
+            GlassSurface(
+                shape = CircleShape,
+                nested = true,
+                modifier = Modifier
+                    .size(36.dp)
+                    .graphicsLayer {
+                        scaleX = badgeScale
+                        scaleY = badgeScale
+                    }
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .drawBehind {
+                            drawCircle(color = Color.White.copy(alpha = if (colors.isDark) 0.05f else 0.34f))
+                            drawCircle(
+                                brush = Brush.verticalGradient(
+                                    0.0f to Color.White.copy(alpha = if (colors.isDark) 0.16f else 0.38f),
+                                    0.48f to Color.Transparent
+                                )
+                            )
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = title,
+                        tint = iconBg,
+                        modifier = Modifier.size(19.dp)
+                    )
                 }
-                .background(iconBg, CircleShape),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = title,
-                tint = iconTint,
-                modifier = Modifier.size(19.dp)
-            )
+            }
+        } else {
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .graphicsLayer {
+                        scaleX = badgeScale
+                        scaleY = badgeScale
+                    }
+                    .background(iconBg, CircleShape),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = title,
+                    tint = iconTint,
+                    modifier = Modifier.size(19.dp)
+                )
+            }
         }
 
         Spacer(modifier = Modifier.width(14.dp))
@@ -770,12 +795,34 @@ fun AppSearchPill(
     }
 
     if (glass) {
+        val isDark = AppTheme.colors.isDark
         GlassSurface(
             modifier = pillModifier,
             shape = RoundedCornerShape(24.dp),
-            frosted = true,
             nested = true
-        ) { Content() }
+        ) {
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .drawBehind {
+                        drawRect(
+                            color = if (isDark) Color(0xFF0A0E1B).copy(alpha = 0.84f)
+                            else Color(0xFFF7F9FC).copy(alpha = 0.88f)
+                        )
+                        drawRect(
+                            brush = GlassStaticAssets.bgNoiseBrush,
+                            alpha = if (isDark) 0.06f else 0.035f
+                        )
+                        drawRect(
+                            brush = Brush.verticalGradient(
+                                0f to Color.White.copy(alpha = if (isDark) 0.08f else 0.24f),
+                                0.55f to Color.Transparent
+                            )
+                        )
+                    }
+            )
+            Content()
+        }
     } else {
         Surface(
             shape = RoundedCornerShape(24.dp),
@@ -943,8 +990,9 @@ fun AppDropdownField(
                 }
                 if (glass) {
                     GlassSurface(
-                        shape = RoundedCornerShape(12.dp),
+                        shape = RoundedCornerShape(20.dp),
                         frosted = true,
+                        backdropBlur = true,
                         modifier = menuModifier
                     ) {
                         menuContent()

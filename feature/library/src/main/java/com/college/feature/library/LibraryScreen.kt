@@ -13,7 +13,6 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -73,8 +72,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
@@ -96,6 +97,7 @@ import com.college.core.ui.components.GlassSurface
 import com.college.core.ui.components.OneUiPressSpring
 import com.college.core.ui.components.glassButtonTransition
 import com.college.core.ui.components.profileAccentColor
+import com.college.core.ui.components.rememberLatchedPressedState
 import com.college.core.ui.components.AppDivider
 import com.college.core.ui.components.AppHeader
 import com.college.core.ui.components.AppSearchPill
@@ -322,7 +324,7 @@ fun LibraryScreen(
                            val isSelected = activeTab == tab
                            val tabShape = RoundedCornerShape(18.dp)
                            val tabInteraction = remember { MutableInteractionSource() }
-                           val tabPressed by tabInteraction.collectIsPressedAsState()
+                           val tabPressed by rememberLatchedPressedState(tabInteraction)
                            val tabOuterScale by animateFloatAsState(
                                targetValue = if (tabPressed) 0.97f else 1f,
                                animationSpec = OneUiPressSpring,
@@ -342,7 +344,7 @@ fun LibraryScreen(
                                    }
                                    .clip(tabShape)
                                    .background(
-                                       color = if (isSelected) AppTheme.colors.primaryPurple else Color.Transparent,
+                                       color = if (isSelected) AppTheme.colors.featureLibrary else Color.Transparent,
                                        shape = tabShape
                                    )
                                    .clickable(
@@ -405,30 +407,31 @@ fun LibraryScreen(
 
         // Floating "Add Book" Pill pinned at bottom center in Staff Inventory
         if (viewModel.canUseStaffTools && activeTab == LibraryTab.STAFF_INVENTORY) {
-            Surface(
+            GlassGlowButton(
                 onClick = { showAddBookDialog = true },
-                shape = RoundedCornerShape(22.dp),
-                color = AppTheme.colors.primaryPurple,
-                shadowElevation = if (AppTheme.colors.isDark) 0.dp else 4.dp,
+                shape = CircleShape,
+                minHeight = 46.dp,
+                glowColor = AppTheme.colors.featureLibrary,
+                glowActive = true,
+                contentPadding = PaddingValues(horizontal = 22.dp, vertical = 12.dp),
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .padding(bottom = 16.dp)
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 22.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.Center
                 ) {
                     Icon(
                         imageVector = Icons.Default.Add,
                         contentDescription = "Add Book",
-                        tint = Color.White,
+                        tint = AppTheme.colors.featureLibrary,
                         modifier = Modifier.size(20.dp)
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
                         text = "Add Book",
-                        color = Color.White,
+                        color = AppTheme.colors.textPrimary,
                         fontSize = 15.sp,
                         fontWeight = FontWeight.SemiBold
                     )
@@ -501,24 +504,14 @@ private fun CatalogueTabContent(
                 items = books,
                 key = { _, book -> book.id }
             ) { index, book ->
-                GlassSurface(
-                    shape = connectedCardSliceShape(index, books.size),
-                    sliceEdge = connectedSliceEdge(index, books.size),
-                    sliceCornerRadius = 22.dp,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(modifier = Modifier.fillMaxWidth()) {
-                        if (index > 0) {
-                            AppDivider(glass = true, startIndent = 68.dp)
-                        }
-                        BookRow(
-                            book = book,
-                            staffControls = false,
-                            isReserving = viewModel.isReserving(book.id),
-                            onReserve = { viewModel.reserveBook(book.id) }
-                        )
-                    }
-                }
+                BookSliceItem(
+                    book = book,
+                    index = index,
+                    totalCount = books.size,
+                    staffControls = false,
+                    isReserving = viewModel.isReserving(book.id),
+                    onReserve = { viewModel.reserveBook(book.id) }
+                )
             }
         }
     }
@@ -583,26 +576,16 @@ private fun StaffInventoryTabContent(
                 items = books,
                 key = { _, book -> book.id }
             ) { index, book ->
-                GlassSurface(
-                    shape = connectedCardSliceShape(index, books.size),
-                    sliceEdge = connectedSliceEdge(index, books.size),
-                    sliceCornerRadius = 22.dp,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(modifier = Modifier.fillMaxWidth()) {
-                        if (index > 0) {
-                            AppDivider(glass = true, startIndent = 68.dp)
-                        }
-                        BookRow(
-                            book = book,
-                            staffControls = true,
-                            isReserving = viewModel.isReserving(book.id),
-                            onReserve = { viewModel.reserveBook(book.id) },
-                            onEdit = onEdit,
-                            onDelete = { viewModel.removeBook(book.id) }
-                        )
-                    }
-                }
+                BookSliceItem(
+                    book = book,
+                    index = index,
+                    totalCount = books.size,
+                    staffControls = true,
+                    isReserving = viewModel.isReserving(book.id),
+                    onReserve = { viewModel.reserveBook(book.id) },
+                    onEdit = onEdit,
+                    onDelete = { viewModel.removeBook(book.id) }
+                )
             }
         }
     }
@@ -672,7 +655,7 @@ private fun DevMaintenanceTabContent(viewModel: LibraryViewModel) {
                         fillMaxWidth = true,
                         minHeight = 42.dp,
                         shape = RoundedCornerShape(14.dp),
-                        glowColor = profileAccentColor(),
+                        glowColor = AppTheme.colors.featureLibrary,
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                         modifier = Modifier.weight(1f)
                     ) {
@@ -780,50 +763,114 @@ private fun DiagnosticItem(
     }
 }
 
+// Connected glass slice wrapper for library books matching HomeScreen & Older Sessions press shrink
+@Composable
+private fun BookSliceItem(
+    book: Book,
+    index: Int,
+    totalCount: Int,
+    staffControls: Boolean,
+    isReserving: Boolean,
+    onReserve: () -> Unit,
+    onEdit: (Book) -> Unit = {},
+    onDelete: (Book) -> Unit = {}
+) {
+    var expanded by remember(book.id) { mutableStateOf(false) }
+    val rowInteraction = remember { MutableInteractionSource() }
+    val rowPressed by rememberLatchedPressedState(rowInteraction)
+    val badgeScale by animateFloatAsState(
+        targetValue = if (rowPressed) 1.12f else 1f,
+        animationSpec = OneUiPressSpring,
+        label = "book_badge_scale"
+    )
+
+    GlassSurface(
+        shape = connectedCardSliceShape(index, totalCount, 22.dp),
+        sliceEdge = connectedSliceEdge(index, totalCount),
+        sliceCornerRadius = 22.dp,
+        interactionSource = rowInteraction,
+        onClick = { expanded = !expanded },
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            if (index > 0) {
+                AppDivider(glass = true, startIndent = 68.dp)
+            }
+            BookRow(
+                book = book,
+                expanded = expanded,
+                badgeScale = badgeScale,
+                staffControls = staffControls,
+                isReserving = isReserving,
+                onReserve = onReserve,
+                onEdit = onEdit,
+                onDelete = onDelete
+            )
+        }
+    }
+}
+
 // Single book row displaying availability badge, details, and action controls
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun BookRow(
     book: Book,
+    expanded: Boolean,
+    badgeScale: Float,
     staffControls: Boolean = false,
     isReserving: Boolean = false,
     onReserve: () -> Unit,
     onEdit: (Book) -> Unit = {},
     onDelete: (Book) -> Unit = {}
 ) {
-    var expanded by remember { mutableStateOf(false) }
+    val colors = AppTheme.colors
+    val badgeAccent = if (book.availableCopies > 0) colors.featureLibrary else colors.accentOrange
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable { expanded = !expanded }
             .padding(16.dp)
     ) {
-        // Top Row: Available copies badge on left, Title & Author in middle, Chevron on right
+        // Top Row: Glassy copies badge on left, dynamic full Title & Author in middle, Chevron on right
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // Book copies badge: purple if available, orange if 0 copies
-            Box(
+            GlassSurface(
+                shape = CircleShape,
+                nested = true,
                 modifier = Modifier
                     .size(40.dp)
-                    .background(
-                        color = if (book.availableCopies > 0) AppTheme.colors.primaryPurple else AppTheme.colors.accentOrange,
-                        shape = CircleShape
-                    ),
-                contentAlignment = Alignment.Center
+                    .graphicsLayer {
+                        scaleX = badgeScale
+                        scaleY = badgeScale
+                    }
             ) {
-                Text(
-                    text = "${book.availableCopies}",
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = Color.White
-                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .drawBehind {
+                            drawCircle(color = Color.White.copy(alpha = if (colors.isDark) 0.05f else 0.34f))
+                            drawCircle(
+                                brush = Brush.verticalGradient(
+                                    0.0f to Color.White.copy(alpha = if (colors.isDark) 0.16f else 0.38f),
+                                    0.48f to Color.Transparent
+                                )
+                            )
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "${book.availableCopies}",
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = badgeAccent
+                    )
+                }
             }
 
-            // Title & Author (fills remaining space)
+            // Title & Author (dynamic height fitting full name and author cleanly)
             Column(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(2.dp)
@@ -832,16 +879,12 @@ private fun BookRow(
                     text = book.title,
                     fontSize = 15.5.sp,
                     fontWeight = FontWeight.SemiBold,
-                    color = AppTheme.colors.textPrimary,
-                    maxLines = if (expanded) Int.MAX_VALUE else 2,
-                    overflow = TextOverflow.Ellipsis
+                    color = colors.textPrimary
                 )
                 Text(
                     text = book.author,
                     fontSize = 12.5.sp,
-                    color = AppTheme.colors.textSecondary,
-                    maxLines = if (expanded) Int.MAX_VALUE else 1,
-                    overflow = TextOverflow.Ellipsis
+                    color = colors.textSecondary
                 )
             }
 
@@ -849,7 +892,7 @@ private fun BookRow(
             Icon(
                 imageVector = if (expanded) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown,
                 contentDescription = if (expanded) "Collapse details" else "Expand details",
-                tint = AppTheme.colors.textSecondary,
+                tint = colors.textSecondary,
                 modifier = Modifier.size(20.dp)
             )
         }
@@ -1075,7 +1118,7 @@ private fun BookRow(
                             minWidth = 126.dp,
                             minHeight = 38.dp,
                             shape = RoundedCornerShape(12.dp),
-                            glowColor = if (isReserving) AppTheme.colors.accentOrange else profileAccentColor(),
+                            glowColor = if (isReserving) AppTheme.colors.accentOrange else AppTheme.colors.featureLibrary,
                             glowActive = true,
                             contentPadding = PaddingValues(horizontal = 18.dp, vertical = 8.dp)
                         ) {
@@ -1237,7 +1280,7 @@ private fun AddEditBookDialog(
                         Text(
                             text = "Scan Barcode",
                             fontWeight = FontWeight.Bold,
-                            color = AppTheme.colors.primaryPurple,
+                            color = AppTheme.colors.featureLibrary,
                             fontSize = 13.sp
                         )
                     }
@@ -1437,7 +1480,7 @@ private fun AddEditBookDialog(
                 enabled = inputsValid,
                 minHeight = 40.dp,
                 shape = RoundedCornerShape(12.dp),
-                glowColor = profileAccentColor(),
+                glowColor = AppTheme.colors.featureLibrary,
                 glowActive = inputsValid,
                 contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp)
             ) {

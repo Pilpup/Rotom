@@ -430,12 +430,17 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
 
     // Clear previous audit results or cancel active session to start fresh
     fun resetSession() {
-        // Prevent double-taps and overlapping cancel/finalize requests
-        if (isCancelling || isCloudSyncing) return
+        // Prevent double-taps and overlapping cancel requests
+        if (isCancelling) return
         val sessId = backendSessionId
+        val tokenId = sessionId
         val wasSessionActive = isSessionActive
+        pendingFinalizeAfterSync = false
         stopTeacherSession()
         stopAirVerdicts()
+        pastSessions = pastSessions.filter {
+            (sessId == null || it.id != sessId) && (tokenId == "----" || it.sessionToken != tokenId)
+        }
 
         if (wasSessionActive && SessionManager.default.isLoggedIn && sessId != null) {
             isCancelling = true
@@ -645,9 +650,16 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
                 withContext(Dispatchers.Main) {
                     isCloudSyncing = false
                     // Late create/retry completion: the teacher may have stopped
-                    // or backed out while the request was in flight — never
-                    // resurrect the beacon for a dead session.
-                    if (!isSessionActive) return@withContext
+                    // or backed out while the request was in flight — cancel it on the server cleanly.
+                    if (!isSessionActive) {
+                        val createdId = (result as? NetworkResult.Success)?.data?.id
+                        if (createdId != null) {
+                            viewModelScope.launch(Dispatchers.IO) {
+                                safeApiCall { api.cancelSession(createdId) }
+                            }
+                        }
+                        return@withContext
+                    }
                     when (result) {
                         is NetworkResult.Success -> {
                             val body = result.data

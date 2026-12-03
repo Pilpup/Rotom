@@ -1,6 +1,15 @@
 package com.college.core.ui.components
 
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import android.graphics.Bitmap
+import android.graphics.Rect as AndroidRect
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import android.view.PixelCopy
 import androidx.compose.animation.AnimatedContentTransitionScope
 import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.animateColorAsState
@@ -14,10 +23,13 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.InteractionSource
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.PaddingValues
@@ -31,13 +43,31 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
+import androidx.compose.ui.draw.BlurredEdgeTreatment
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import kotlin.math.roundToInt
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
@@ -151,8 +181,10 @@ fun GlassSurface(
     shape: Shape = RoundedCornerShape(20.dp),
     border: BorderStroke? = null,
     onClick: (() -> Unit)? = null,
+    interactionSource: MutableInteractionSource? = null,
     enabled: Boolean = true,
     frosted: Boolean = false,
+    backdropBlur: Boolean = false,
     nested: Boolean = false,
     sliceEdge: GlassSliceEdge = GlassSliceEdge.STANDALONE,
     sliceCornerRadius: Dp = 22.dp,
@@ -190,14 +222,60 @@ fun GlassSurface(
     }
 
     // Floating dialogs/menus keep a dark/frosted veil for legibility; standard islands stay 100% clear.
-    val frostedTint = remember(colors.isDark, nested, frosted, useMesh) {
-        if (!frosted && useMesh) {
+    val frostedTint = remember(colors.isDark, nested, frosted, backdropBlur, useMesh) {
+        if (backdropBlur) {
+            Color.Transparent
+        } else if (!frosted && useMesh) {
             Color.Transparent
         } else if (colors.isDark) {
-            val base = if (nested) Color(0xFF1A2033) else Color(0xFF080A12)
+            val base = when {
+                frosted -> Color(0xFF0B0F1A)
+                nested -> Color(0xFF1A2033)
+                else -> Color(0xFF080A12)
+            }
             base.copy(alpha = if (frosted) 0.78f else if (nested) 0.72f else 0.62f)
         } else {
-            Color.White.copy(alpha = if (frosted) 0.86f else if (nested) 0.82f else 0.72f)
+            val base = if (frosted) Color(0xFFF7F9FC) else Color.White
+            base.copy(alpha = if (frosted) 0.86f else if (nested) 0.82f else 0.72f)
+        }
+    }
+
+    val context = LocalContext.current
+    val popupView = LocalView.current
+    var captureSrcRect by remember { mutableStateOf<AndroidRect?>(null) }
+    var capturedBackdrop by remember { mutableStateOf<ImageBitmap?>(null) }
+
+    if (backdropBlur && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        LaunchedEffect(captureSrcRect) {
+            val rect = captureSrcRect ?: return@LaunchedEffect
+            val activity = context.findActivity() ?: return@LaunchedEffect
+            val window = activity.window ?: return@LaunchedEffect
+            val scaleDown = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) 3 else 6
+            val bmpW = (rect.width() / scaleDown).coerceAtLeast(16)
+            val bmpH = (rect.height() / scaleDown).coerceAtLeast(16)
+            val destBitmap = Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888)
+            try {
+                PixelCopy.request(
+                    window,
+                    rect,
+                    destBitmap,
+                    { result ->
+                        if (result == PixelCopy.SUCCESS) {
+                            val finalBmp = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                destBitmap
+                            } else {
+                                boxBlurBitmap(destBitmap, passes = 2)
+                            }
+                            capturedBackdrop = finalBmp.asImageBitmap()
+                        } else {
+                            destBitmap.recycle()
+                        }
+                    },
+                    Handler(Looper.getMainLooper())
+                )
+            } catch (_: Exception) {
+                destBitmap.recycle()
+            }
         }
     }
 
@@ -208,12 +286,17 @@ fun GlassSurface(
         else -> BorderStroke(1.dp, rimBrush)
     }
 
-    val pressInteraction = if (onClick != null) remember { MutableInteractionSource() } else null
-    val isPressed = pressInteraction?.collectIsPressedAsState()?.value ?: false
-    val pressOuterScale by animateFloatAsState(
-        targetValue = if (isPressed && enabled) 0.976f else 1f,
+    val pressInteraction = if (onClick != null) interactionSource ?: remember { MutableInteractionSource() } else null
+    val isPressed = pressInteraction?.let { rememberLatchedPressedState(it).value } ?: false
+    val pressOuterScaleX by animateFloatAsState(
+        targetValue = if (isPressed && enabled) 0.968f else 1f,
         animationSpec = OneUiPressSpring,
-        label = "glass_press_outer"
+        label = "glass_press_outer_x"
+    )
+    val pressOuterScaleY by animateFloatAsState(
+        targetValue = if (isPressed && enabled) 0.980f else 1f,
+        animationSpec = OneUiPressSpring,
+        label = "glass_press_outer_y"
     )
     val pressInnerScale by animateFloatAsState(
         targetValue = if (isPressed && enabled) 1.032f else 1f,
@@ -229,10 +312,37 @@ fun GlassSurface(
     Box(
         modifier = modifier
             .then(
+                if (backdropBlur) {
+                    Modifier.onGloballyPositioned { coords ->
+                        val decor = context.findActivity()?.window?.decorView ?: return@onGloballyPositioned
+                        val decorW = decor.width
+                        val decorH = decor.height
+                        if (decorW <= 0 || decorH <= 0 || coords.size.width <= 0 || coords.size.height <= 0) {
+                            return@onGloballyPositioned
+                        }
+                        val popupLoc = IntArray(2)
+                        val decorLoc = IntArray(2)
+                        popupView.getLocationOnScreen(popupLoc)
+                        decor.getLocationOnScreen(decorLoc)
+                        val pos = coords.positionInWindow()
+                        val left = (popupLoc[0] + pos.x.roundToInt() - decorLoc[0]).coerceIn(0, decorW - 1)
+                        val top = (popupLoc[1] + pos.y.roundToInt() - decorLoc[1]).coerceIn(0, decorH - 1)
+                        val right = (left + coords.size.width).coerceIn(left + 1, decorW)
+                        val bottom = (top + coords.size.height).coerceIn(top + 1, decorH)
+                        val nextRect = AndroidRect(left, top, right, bottom)
+                        if (captureSrcRect != nextRect) {
+                            captureSrcRect = nextRect
+                        }
+                    }
+                } else {
+                    Modifier
+                }
+            )
+            .then(
                 if (onClick != null) {
                     Modifier.graphicsLayer {
-                        scaleX = pressOuterScale
-                        scaleY = pressOuterScale
+                        scaleX = pressOuterScaleX
+                        scaleY = pressOuterScaleY
                     }
                 } else {
                     Modifier
@@ -246,9 +356,9 @@ fun GlassSurface(
 
                 drawContent()
 
-                if (pressTintAlpha > 0.005f) {
+                if (pressTintAlpha > 0.005f && sliceEdge == GlassSliceEdge.STANDALONE) {
                     val washColor = if (colors.isDark) Color.White else Color.Black
-                    drawRect(color = washColor.copy(alpha = 0.055f * pressTintAlpha))
+                    drawRect(color = washColor.copy(alpha = 0.035f * pressTintAlpha))
                 }
 
                 if (usesShaderCap && capShader != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -297,6 +407,35 @@ fun GlassSurface(
                 }
             )
     ) {
+        if (backdropBlur) {
+            val tintOverlay = if (colors.isDark) {
+                Color(0xFF0A0E1A).copy(alpha = if (capturedBackdrop != null) 0.44f else 0.70f)
+            } else {
+                Color(0xFFF7F9FC).copy(alpha = if (capturedBackdrop != null) 0.52f else 0.76f)
+            }
+            val backdrop = capturedBackdrop
+            if (backdrop != null) {
+                Image(
+                    bitmap = backdrop,
+                    contentDescription = null,
+                    contentScale = ContentScale.FillBounds,
+                    modifier = Modifier
+                        .matchParentSize()
+                        .then(
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                Modifier.blur(20.dp, edgeTreatment = BlurredEdgeTreatment.Rectangle)
+                            } else {
+                                Modifier
+                            }
+                        )
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .background(tintOverlay)
+            )
+        }
         if (onClick != null) {
             Box(
                 propagateMinConstraints = true,
@@ -376,6 +515,117 @@ val OneUiPressSpring = spring<Float>(
     dampingRatio = 0.62f,
     stiffness = 480f
 )
+
+/**
+ * Latches brief taps open long enough (~100 ms) so quick presses still compress and
+ * bounce with [OneUiPressSpring] instead of aborting within a couple of frames.
+ */
+@Composable
+fun rememberLatchedPressedState(
+    interactionSource: InteractionSource,
+    minPressMs: Long = 100L
+): State<Boolean> {
+    val latchedPressed = remember(interactionSource) { mutableStateOf(false) }
+    LaunchedEffect(interactionSource, minPressMs) {
+        var pressStartMs = 0L
+        var releaseJob: Job? = null
+        interactionSource.interactions.collect { interaction ->
+            when (interaction) {
+                is PressInteraction.Press -> {
+                    releaseJob?.cancel()
+                    pressStartMs = SystemClock.uptimeMillis()
+                    latchedPressed.value = true
+                }
+                is PressInteraction.Release,
+                is PressInteraction.Cancel -> {
+                    val elapsed = SystemClock.uptimeMillis() - pressStartMs
+                    val remaining = (minPressMs - elapsed).coerceAtLeast(0L)
+                    if (remaining == 0L) {
+                        latchedPressed.value = false
+                    } else {
+                        releaseJob?.cancel()
+                        releaseJob = launch {
+                            delay(remaining)
+                            latchedPressed.value = false
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return latchedPressed
+}
+
+fun Modifier.oneUiSpringClickable(
+    enabled: Boolean = true,
+    pressScale: Float = 0.96f,
+    onClick: () -> Unit
+): Modifier = composed {
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by rememberLatchedPressedState(interactionSource)
+    val scale by animateFloatAsState(
+        targetValue = if (isPressed && enabled) pressScale else 1f,
+        animationSpec = OneUiPressSpring,
+        label = "one_ui_spring_click"
+    )
+    this
+        .graphicsLayer {
+            scaleX = scale
+            scaleY = scale
+        }
+        .clickable(
+            interactionSource = interactionSource,
+            indication = null,
+            enabled = enabled,
+            onClick = onClick
+        )
+}
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
+}
+
+// Lightweight multi-pass 3x3 box blur for pre-Android 12 downsampled popup backdrops.
+private fun boxBlurBitmap(src: Bitmap, passes: Int): Bitmap {
+    val w = src.width
+    val h = src.height
+    if (w < 3 || h < 3) return src
+    var pixels = IntArray(w * h)
+    src.getPixels(pixels, 0, w, 0, 0, w, h)
+    var next = IntArray(w * h)
+    repeat(passes) {
+        for (y in 0 until h) {
+            val yPrev = (y - 1).coerceAtLeast(0) * w
+            val yCur = y * w
+            val yNext = (y + 1).coerceAtMost(h - 1) * w
+            for (x in 0 until w) {
+                val xPrev = (x - 1).coerceAtLeast(0)
+                val xNext = (x + 1).coerceAtMost(w - 1)
+                var r = 0
+                var g = 0
+                var b = 0
+                val samples = intArrayOf(
+                    pixels[yPrev + xPrev], pixels[yPrev + x], pixels[yPrev + xNext],
+                    pixels[yCur + xPrev], pixels[yCur + x], pixels[yCur + xNext],
+                    pixels[yNext + xPrev], pixels[yNext + x], pixels[yNext + xNext]
+                )
+                for (c in samples) {
+                    r += (c ushr 16) and 0xFF
+                    g += (c ushr 8) and 0xFF
+                    b += c and 0xFF
+                }
+                next[yCur + x] = (0xFF shl 24) or ((r / 9) shl 16) or ((g / 9) shl 8) or (b / 9)
+            }
+        }
+        val tmp = pixels
+        pixels = next
+        next = tmp
+    }
+    src.setPixels(pixels, 0, w, 0, 0, w, h)
+    return src
+}
 
 // Shared morph transition for Crystal glow button labels and loading states.
 fun <S> glassButtonTransition(): AnimatedContentTransitionScope<S>.() -> ContentTransform = {

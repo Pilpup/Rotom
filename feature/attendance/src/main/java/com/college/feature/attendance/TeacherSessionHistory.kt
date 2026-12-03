@@ -2,9 +2,11 @@ package com.college.feature.attendance
 
 import com.college.core.ui.components.AppDivider
 import com.college.core.ui.components.GlassDivider
+import com.college.core.ui.components.GlassGlowButton
 import com.college.core.ui.components.GlassSurface
 import com.college.core.ui.components.connectedCardSliceShape
 import com.college.core.ui.components.connectedSliceEdge
+import com.college.core.ui.components.oneUiSpringClickable
 import com.college.core.ui.components.profileAccentColor
 import com.college.core.ui.theme.AppTheme
 import androidx.compose.animation.core.FastOutLinearInEasing
@@ -65,6 +67,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -75,6 +78,9 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.PopupProperties
@@ -145,16 +151,15 @@ internal fun AppDetailIsland(
     value: String,
     modifier: Modifier = Modifier
 ) {
-    val shape = RoundedCornerShape(10.dp)
     GlassSurface(
         modifier = modifier,
-        shape = shape
+        shape = RoundedCornerShape(22.dp)
     ) {
         Column(
             modifier = Modifier
-                .padding(horizontal = 12.dp, vertical = 6.dp)
+                .padding(horizontal = 16.dp, vertical = 10.dp)
                 .fillMaxWidth()
-                .defaultMinSize(minHeight = 30.dp),
+                .defaultMinSize(minHeight = 32.dp),
             verticalArrangement = Arrangement.Center
         ) {
             Text(
@@ -189,149 +194,217 @@ internal fun OlderSessionsFilterDialog(
     var classType by remember { mutableStateOf(selectedClassType) }
     var semester by remember { mutableStateOf(selectedSemester) }
 
-    AlertDialog(
+    val accent = AppTheme.colors.featureOlderSessions
+
+    Dialog(
         onDismissRequest = onDismiss,
-        containerColor = AppTheme.colors.surface,
-        titleContentColor = AppTheme.colors.textPrimary,
-        textContentColor = AppTheme.colors.textPrimary,
-        shape = RoundedCornerShape(24.dp),
-        title = {
-            Text(
-                text = "Filter Sessions",
-                fontWeight = FontWeight.Bold,
-                fontSize = 18.sp,
-                color = AppTheme.colors.textPrimary
-            )
-        },
-        text = {
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        val window = (LocalView.current.parent as? DialogWindowProvider)?.window
+        SideEffect {
+            window?.setDimAmount(0.28f)
+        }
+
+        GlassSurface(
+            shape = RoundedCornerShape(26.dp),
+            frosted = true,
+            backdropBlur = true,
+            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.20f)),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+        ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
+                    .padding(horizontal = 20.dp, vertical = 20.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
-                // Program filter section
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(
-                        text = "Course Program",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = AppTheme.colors.textSecondary
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        listOf("B-Tech", "BCA").forEach { prog ->
-                            val isSel = course == prog
-                            Surface(
-                                shape = RoundedCornerShape(12.dp),
-                                color = if (isSel) AppTheme.colors.primaryPurple else AppTheme.colors.surface,
-                                border = null,
-                                modifier = Modifier.clickable { course = if (isSel) null else prog }
-                            ) {
-                                Text(
-                                    text = prog,
-                                    fontSize = 12.sp,
-                                    fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
-                                    color = if (isSel) Color.White else AppTheme.colors.textPrimary,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                                )
+                Text(
+                    text = "Filter Sessions",
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 19.sp,
+                    color = AppTheme.colors.textPrimary
+                )
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 360.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    // Program filter section
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = "Course Program",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = AppTheme.colors.textSecondary
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            listOf("B-Tech", "BCA").forEach { prog ->
+                                val isSel = course == prog
+                                GlassSurface(
+                                    shape = RoundedCornerShape(16.dp),
+                                    nested = true,
+                                    onClick = { course = if (isSel) null else prog },
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (isSel) accent.copy(alpha = 0.78f) else Color.White.copy(alpha = 0.14f)
+                                    )
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .then(
+                                                if (isSel) Modifier.background(accent.copy(alpha = 0.28f))
+                                                else Modifier
+                                            )
+                                            .padding(horizontal = 14.dp, vertical = 8.dp)
+                                    ) {
+                                        Text(
+                                            text = prog,
+                                            fontSize = 12.5.sp,
+                                            fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
+                                            color = AppTheme.colors.textPrimary
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Class type filter section
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = "Class Type",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = AppTheme.colors.textSecondary
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            listOf("Regular", "Extra", "Adjustment").forEach { cls ->
+                                val isSel = classType == cls
+                                GlassSurface(
+                                    shape = RoundedCornerShape(16.dp),
+                                    nested = true,
+                                    onClick = { classType = if (isSel) null else cls },
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (isSel) accent.copy(alpha = 0.78f) else Color.White.copy(alpha = 0.14f)
+                                    )
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .then(
+                                                if (isSel) Modifier.background(accent.copy(alpha = 0.28f))
+                                                else Modifier
+                                            )
+                                            .padding(horizontal = 14.dp, vertical = 8.dp)
+                                    ) {
+                                        Text(
+                                            text = cls,
+                                            fontSize = 12.5.sp,
+                                            fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
+                                            color = AppTheme.colors.textPrimary
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Academic semester filter section
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = "Semester",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = AppTheme.colors.textSecondary
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            (1..8).map { "Semester $it" }.forEach { sem ->
+                                val isSel = semester == sem
+                                GlassSurface(
+                                    shape = RoundedCornerShape(16.dp),
+                                    nested = true,
+                                    onClick = { semester = if (isSel) null else sem },
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (isSel) accent.copy(alpha = 0.78f) else Color.White.copy(alpha = 0.14f)
+                                    )
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .then(
+                                                if (isSel) Modifier.background(accent.copy(alpha = 0.28f))
+                                                else Modifier
+                                            )
+                                            .padding(horizontal = 12.dp, vertical = 8.dp)
+                                    ) {
+                                        Text(
+                                            text = sem,
+                                            fontSize = 12.5.sp,
+                                            fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
+                                            color = AppTheme.colors.textPrimary
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
                 }
 
-                // Class type filter section
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(
-                        text = "Class Type",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = AppTheme.colors.textSecondary
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        listOf("Regular", "Extra", "Adjustment").forEach { cls ->
-                            val isSel = classType == cls
-                            Surface(
-                                shape = RoundedCornerShape(12.dp),
-                                color = if (isSel) AppTheme.colors.primaryPurple else AppTheme.colors.surface,
-                                border = null,
-                                modifier = Modifier.clickable { classType = if (isSel) null else cls }
-                            ) {
-                                Text(
-                                    text = cls,
-                                    fontSize = 12.sp,
-                                    fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
-                                    color = if (isSel) Color.White else AppTheme.colors.textPrimary,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                                )
-                            }
-                        }
-                    }
-                }
+                GlassDivider()
 
-                // Academic semester filter section
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(
-                        text = "Semester",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = AppTheme.colors.textSecondary
-                    )
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    TextButton(onClick = {
+                        course = null
+                        classType = null
+                        semester = null
+                        onApply(null, null, null)
+                        onDismiss()
+                    }) {
+                        Text("Reset", color = AppTheme.colors.textSecondary, fontWeight = FontWeight.Medium)
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    GlassGlowButton(
+                        onClick = {
+                            onApply(course, classType, semester)
+                            onDismiss()
+                        },
+                        minHeight = 40.dp,
+                        shape = CircleShape,
+                        glowColor = accent,
+                        glowActive = true,
+                        contentPadding = PaddingValues(horizontal = 22.dp, vertical = 9.dp)
                     ) {
-                        (1..8).map { "Semester $it" }.forEach { sem ->
-                            val isSel = semester == sem
-                            Surface(
-                                shape = RoundedCornerShape(12.dp),
-                                color = if (isSel) AppTheme.colors.primaryPurple else AppTheme.colors.surface,
-                                border = null,
-                                modifier = Modifier.clickable { semester = if (isSel) null else sem }
-                            ) {
-                                Text(
-                                    text = sem,
-                                    fontSize = 12.sp,
-                                    fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
-                                    color = if (isSel) Color.White else AppTheme.colors.textPrimary,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                                )
-                            }
-                        }
+                        Text(
+                            text = "Apply",
+                            color = AppTheme.colors.textPrimary,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold
+                        )
                     }
                 }
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = {
-                course = null
-                classType = null
-                semester = null
-                onApply(null, null, null)
-                onDismiss()
-            }) {
-                Text("Reset", color = AppTheme.colors.textSecondary)
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = {
-                    onApply(course, classType, semester)
-                    onDismiss()
-                },
-                colors = ButtonDefaults.buttonColors(containerColor = AppTheme.colors.primaryPurple)
-            ) {
-                Text("Apply", color = Color.White, fontWeight = FontWeight.Bold)
             }
         }
-    )
+    }
 }
 
 // Past attendance session list sorted by latest first with top filters and bottom search
@@ -342,7 +415,12 @@ internal fun OlderSessionsView(
     onSelectSession: (AttendanceSessionResponse) -> Unit
 ) {
     val sortedSessions = remember(pastSessions) {
-        pastSessions.sortedByDescending { it.startedAt ?: "" }
+        pastSessions
+            .filter {
+                !it.status.equals("CANCELLED", ignoreCase = true) &&
+                    !it.status.equals("EXPIRED", ignoreCase = true)
+            }
+            .sortedByDescending { it.startedAt ?: "" }
     }
 
     var showFilterDialog by remember { mutableStateOf(false) }
@@ -404,7 +482,7 @@ internal fun OlderSessionsView(
             ) {
                 // Filter bar at the top with Filter button and All option
                 item(key = "filter_bar") {
-                    val accent = profileAccentColor()
+                    val accent = AppTheme.colors.featureOlderSessions
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -414,7 +492,7 @@ internal fun OlderSessionsView(
                     ) {
                         // Filter dialog button
                         GlassSurface(
-                            shape = RoundedCornerShape(14.dp),
+                            shape = RoundedCornerShape(20.dp),
                             onClick = { showFilterDialog = true },
                             border = if (activeFilterCount > 0) BorderStroke(1.dp, accent.copy(alpha = 0.55f)) else null
                         ) {
@@ -446,7 +524,7 @@ internal fun OlderSessionsView(
                         // All chip to display all sessions or reset active filters
                         val isAllSelected = activeFilterCount == 0 && searchQuery.isBlank()
                         GlassSurface(
-                            shape = RoundedCornerShape(14.dp),
+                            shape = RoundedCornerShape(20.dp),
                             onClick = {
                                 filterCourse = null
                                 filterClassType = null
@@ -504,7 +582,7 @@ internal fun OlderSessionsView(
                 if (filteredSessions.isEmpty()) {
                     item(key = "sessions_empty") {
                         GlassSurface(
-                            shape = RoundedCornerShape(20.dp),
+                            shape = RoundedCornerShape(22.dp),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Box(
@@ -545,9 +623,9 @@ internal fun OlderSessionsView(
                         key = { _, session -> session.id }
                     ) { index, session ->
                         GlassSurface(
-                            shape = connectedCardSliceShape(index, filteredSessions.size, 20.dp),
+                            shape = connectedCardSliceShape(index, filteredSessions.size, 22.dp),
                             sliceEdge = connectedSliceEdge(index, filteredSessions.size),
-                            sliceCornerRadius = 20.dp,
+                            sliceCornerRadius = 22.dp,
                             onClick = { onSelectSession(session) },
                             modifier = Modifier.fillMaxWidth()
                         ) {
@@ -722,8 +800,8 @@ internal fun SessionDetailScreen(
                     fontWeight = FontWeight.Medium,
                     color = AppTheme.colors.textSecondary,
                     modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
-                        .clickable { onExportAttendance() }
+                        .clip(RoundedCornerShape(12.dp))
+                        .oneUiSpringClickable(pressScale = 0.93f) { onExportAttendance() }
                         .padding(horizontal = 8.dp, vertical = 4.dp)
                 )
             }
@@ -742,7 +820,7 @@ internal fun SessionDetailScreen(
         } else if (sortedRecords.isEmpty()) {
             item(key = "roster_empty") {
                 GlassSurface(
-                    shape = RoundedCornerShape(16.dp),
+                    shape = RoundedCornerShape(22.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Box(
@@ -765,9 +843,9 @@ internal fun SessionDetailScreen(
                 key = { _, rec -> rec.id ?: rec.bleDeviceId }
             ) { index, rec ->
                 GlassSurface(
-                    shape = connectedCardSliceShape(index, sortedRecords.size, 16.dp),
+                    shape = connectedCardSliceShape(index, sortedRecords.size, 22.dp),
                     sliceEdge = connectedSliceEdge(index, sortedRecords.size),
-                    sliceCornerRadius = 16.dp,
+                    sliceCornerRadius = 22.dp,
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(modifier = Modifier.fillMaxWidth()) {
@@ -870,9 +948,9 @@ private fun SessionHistorySkeletonRow(
         else -> 0.62f
     }
     GlassSurface(
-        shape = connectedCardSliceShape(index, totalCount, 20.dp),
+        shape = connectedCardSliceShape(index, totalCount, 22.dp),
         sliceEdge = connectedSliceEdge(index, totalCount),
-        sliceCornerRadius = 20.dp,
+        sliceCornerRadius = 22.dp,
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
@@ -922,9 +1000,9 @@ private fun SessionRosterSkeletonRow(
         else -> 0.62f
     }
     GlassSurface(
-        shape = connectedCardSliceShape(index, totalCount, 16.dp),
+        shape = connectedCardSliceShape(index, totalCount, 22.dp),
         sliceEdge = connectedSliceEdge(index, totalCount),
-        sliceCornerRadius = 16.dp,
+        sliceCornerRadius = 22.dp,
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {

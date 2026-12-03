@@ -181,7 +181,7 @@ private fun DepartmentLeaveCard(
     isReviewing: Boolean,
     onOpenReview: () -> Unit
 ) {
-    val accent = profileAccentColor()
+    val accent = AppTheme.colors.featureLeaveApprovals
     val isPending = app.status.equals("PENDING", ignoreCase = true)
 
     GlassSurface(
