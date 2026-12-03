@@ -98,7 +98,7 @@ internal fun GlassDropdownField(
     var expanded by remember { mutableStateOf(false) }
     var anchorWidthPx by remember { mutableIntStateOf(0) }
 
-    val accent = AppTheme.colors.featureAttendance
+    val accent = profileAccentColor()
     val shape = RoundedCornerShape(22.dp)
 
     Box(
@@ -514,7 +514,7 @@ internal fun TakeAttendanceSelectionView(
             fillMaxWidth = true,
             minHeight = 52.dp,
             shape = RoundedCornerShape(22.dp),
-            glowColor = AppTheme.colors.featureAttendance,
+            glowColor = profileAccentColor(),
             glowActive = canStart
         ) {
             AnimatedContent(

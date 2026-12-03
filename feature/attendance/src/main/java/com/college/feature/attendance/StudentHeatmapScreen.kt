@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
@@ -40,16 +41,13 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.FilterList
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -66,6 +64,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.PlatformTextStyle
@@ -76,6 +75,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
 import com.college.core.model.UtcIsoDateFormat
 import com.college.core.ui.components.AppDivider
 import com.college.core.ui.components.GlassDivider
@@ -618,7 +620,7 @@ private fun HeatmapFilterBar(
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         GlassSurface(
-            shape = RoundedCornerShape(14.dp),
+            shape = RoundedCornerShape(20.dp),
             onClick = onOpenFilter,
             border = if (hasActiveFilter) BorderStroke(1.dp, accent.copy(alpha = 0.55f)) else null
         ) {
@@ -649,7 +651,7 @@ private fun HeatmapFilterBar(
 
         val isAllSelected = !hasActiveFilter
         GlassSurface(
-            shape = RoundedCornerShape(14.dp),
+            shape = RoundedCornerShape(20.dp),
             onClick = onSelectAll,
             border = if (isAllSelected) BorderStroke(1.dp, accent.copy(alpha = 0.55f)) else null
         ) {
@@ -681,83 +683,115 @@ private fun HeatmapCourseFilterDialog(
 ) {
     var pendingCourse by remember { mutableStateOf(selectedCourseCode) }
     val colors = AppTheme.colors
+    val accent = colors.featureMyAttendance
 
-    AlertDialog(
+    Dialog(
         onDismissRequest = onDismiss,
-        containerColor = colors.surface,
-        titleContentColor = colors.textPrimary,
-        textContentColor = colors.textPrimary,
-        shape = RoundedCornerShape(24.dp),
-        title = {
-            Text(
-                text = "Filter Subject",
-                fontWeight = FontWeight.Bold,
-                fontSize = 18.sp,
-                color = colors.textPrimary
-            )
-        },
-        text = {
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        val window = (LocalView.current.parent as? DialogWindowProvider)?.window
+        SideEffect {
+            window?.setDimAmount(0.28f)
+        }
+
+        GlassSurface(
+            shape = RoundedCornerShape(26.dp),
+            frosted = true,
+            backdropBlur = true,
+            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.20f)),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+        ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                    .padding(horizontal = 20.dp, vertical = 20.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
-                courses.forEach { course ->
-                    val isSel = pendingCourse == course.courseCode
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = if (isSel) colors.featureMyAttendance else colors.background,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .clickable {
-                                pendingCourse = if (isSel) null else course.courseCode
-                            }
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                Text(
+                    text = "Filter",
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 19.sp,
+                    color = colors.textPrimary
+                )
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 340.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    courses.forEach { course ->
+                        val isSel = pendingCourse == course.courseCode
+                        GlassSurface(
+                            shape = RoundedCornerShape(16.dp),
+                            nested = true,
+                            onClick = { pendingCourse = if (isSel) null else course.courseCode },
+                            border = BorderStroke(
+                                1.dp,
+                                if (isSel) accent.copy(alpha = 0.78f) else Color.White.copy(alpha = 0.14f)
+                            ),
+                            modifier = Modifier.fillMaxWidth()
                         ) {
-                            Text(
-                                text = course.courseCode,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = if (isSel) Color.White else colors.textPrimary
-                            )
-                            Text(
-                                text = course.courseName,
-                                fontSize = 11.5.sp,
-                                color = if (isSel) Color.White.copy(alpha = 0.85f) else colors.textSecondary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .then(
+                                        if (isSel) Modifier.background(accent.copy(alpha = 0.28f))
+                                        else Modifier
+                                    )
+                                    .padding(horizontal = 14.dp, vertical = 12.dp)
+                            ) {
+                                Text(
+                                    text = course.courseName,
+                                    fontSize = 14.sp,
+                                    fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
+                                    color = colors.textPrimary
+                                )
+                            }
                         }
                     }
                 }
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = {
-                pendingCourse = null
-                onApply(null)
-                onDismiss()
-            }) {
-                Text("Reset", color = colors.textSecondary)
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = {
-                    onApply(pendingCourse)
-                    onDismiss()
-                },
-                colors = ButtonDefaults.buttonColors(containerColor = colors.featureMyAttendance)
-            ) {
-                Text("Apply", color = Color.White, fontWeight = FontWeight.Bold)
+
+                GlassDivider()
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    TextButton(onClick = {
+                        pendingCourse = null
+                        onApply(null)
+                        onDismiss()
+                    }) {
+                        Text("Reset", color = colors.textSecondary, fontWeight = FontWeight.Medium)
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    GlassGlowButton(
+                        onClick = {
+                            onApply(pendingCourse)
+                            onDismiss()
+                        },
+                        minHeight = 40.dp,
+                        shape = CircleShape,
+                        glowColor = profileAccentColor(),
+                        glowActive = true,
+                        contentPadding = PaddingValues(horizontal = 22.dp, vertical = 9.dp)
+                    ) {
+                        Text(
+                            text = "Apply",
+                            color = colors.textPrimary,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
             }
         }
-    )
+    }
 }
 
 @Composable

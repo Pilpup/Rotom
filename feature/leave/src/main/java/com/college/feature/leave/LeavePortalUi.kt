@@ -32,30 +32,35 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DatePicker
-import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.SelectableDates
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
-import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -71,21 +76,29 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogWindowProvider
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupPositionProvider
+import androidx.compose.ui.window.PopupProperties
 import com.college.core.model.UtcIsoDateFormat
 import com.college.core.ui.components.GlassDivider
 import com.college.core.ui.components.GlassGlowButton
 import com.college.core.ui.components.GlassSurface
 import com.college.core.ui.components.glassButtonTransition
+import com.college.core.ui.components.oneUiSpringClickable
 import com.college.core.ui.components.profileAccentColor
 import com.college.core.ui.theme.AppTheme
 import com.college.feature.leave.network.LeaveApplicationResponse
@@ -128,12 +141,41 @@ private val PRETTY_LEAVE_TS_FORMAT = object : ThreadLocal<SimpleDateFormat>() {
 }
 private val LEAVE_MILLI_REGEX = Regex("\\.(\\d{3})\\d*")
 
-private const val MS_PER_DAY = 86_400_000L
-
-// Today's UTC-midnight millis — the lower bound for selectable leave dates.
+// Today's local calendar date projected to UTC-midnight millis — lower bound for selectable leave dates.
 fun todayUtcMidnightMillis(): Long {
-    val now = System.currentTimeMillis()
-    return now - (now % MS_PER_DAY)
+    val local = Calendar.getInstance()
+    return Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply {
+        clear()
+        set(local.get(Calendar.YEAR), local.get(Calendar.MONTH), local.get(Calendar.DAY_OF_MONTH), 0, 0, 0)
+    }.timeInMillis
+}
+
+// Builds 7-day calendar weeks for (year, monthZeroBased), hiding all dates before minDateUtcMillis
+// and trimming empty leading weeks so the first visible date matches minDateUtcMillis or month start.
+internal fun buildCalendarWeeksForMonth(
+    year: Int,
+    monthZeroBased: Int,
+    minDateUtcMillis: Long
+): List<List<Long?>> {
+    val utc = TimeZone.getTimeZone("UTC")
+    val cal = Calendar.getInstance(utc).apply {
+        clear()
+        set(year, monthZeroBased, 1, 0, 0, 0)
+    }
+    val daysInMonth = cal.getActualMaximum(Calendar.DAY_OF_MONTH)
+    val leadingBlanks = (cal.get(Calendar.DAY_OF_WEEK) - Calendar.SUNDAY).coerceIn(0, 6)
+    val slots = ArrayList<Long?>(leadingBlanks + daysInMonth + 6)
+    repeat(leadingBlanks) { slots.add(null) }
+    for (day in 1..daysInMonth) {
+        cal.set(year, monthZeroBased, day, 0, 0, 0)
+        cal.set(Calendar.MILLISECOND, 0)
+        val millis = cal.timeInMillis
+        slots.add(if (millis >= minDateUtcMillis) millis else null)
+    }
+    while (slots.size % 7 != 0) {
+        slots.add(null)
+    }
+    return slots.chunked(7).filter { week -> week.any { it != null } }
 }
 
 // Parses a wire date ("YYYY-MM-DD") into UTC-midnight millis, or null when
@@ -236,7 +278,7 @@ fun LeaveApplicationForm(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         GlassSurface(
-            shape = RoundedCornerShape(16.dp),
+            shape = RoundedCornerShape(22.dp),
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(
@@ -244,22 +286,69 @@ fun LeaveApplicationForm(
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 // --- Date range (From / To) -------------------------------------
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    LeaveDateChip(
-                        label = "From",
-                        text = if (fromMillis == null) "" else prettyLeaveDate(fromText),
-                        onClick = { showFromPicker = true },
-                        modifier = Modifier.weight(1f)
-                    )
-                    // The To chip stays locked until a From date exists — its
-                    // picker's earliest selectable date IS the From date.
-                    LeaveDateChip(
-                        label = "To",
-                        text = if (toMillis == null) "" else prettyLeaveDate(toText),
-                        enabled = fromMillis != null,
-                        onClick = { showToPicker = true },
-                        modifier = Modifier.weight(1f)
-                    )
+                var dateRowWidthPx by remember { mutableIntStateOf(0) }
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .onGloballyPositioned { dateRowWidthPx = it.size.width }
+                ) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        LeaveDateChip(
+                            label = "From",
+                            text = if (fromMillis == null) "" else prettyLeaveDate(fromText),
+                            onClick = {
+                                showToPicker = false
+                                showFromPicker = true
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                        // The To chip stays locked until a From date exists — its
+                        // picker's earliest selectable date IS the From date.
+                        LeaveDateChip(
+                            label = "To",
+                            text = if (toMillis == null) "" else prettyLeaveDate(toText),
+                            enabled = fromMillis != null,
+                            onClick = {
+                                showFromPicker = false
+                                showToPicker = true
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+
+                    // Minimal glassy calendar pickers anchored directly underneath From/To
+                    // so they cover Reason and Submit without hiding the selected From/To chips.
+                    if (showFromPicker) {
+                        val today = todayUtcMidnightMillis()
+                        MinimalGlassDatePickerPopup(
+                            anchorWidthPx = dateRowWidthPx,
+                            minDateUtcMillis = today,
+                            todayUtcMillis = today,
+                            selectedDateUtcMillis = fromMillis,
+                            onSelectDate = { picked ->
+                                fromMillis = picked
+                                if (toMillis != null && toMillis!! < picked) toMillis = picked
+                                showFromPicker = false
+                            },
+                            onDismiss = { showFromPicker = false }
+                        )
+                    }
+
+                    if (showToPicker) {
+                        val today = todayUtcMidnightMillis()
+                        val minDate = maxOf(today, fromMillis ?: today)
+                        MinimalGlassDatePickerPopup(
+                            anchorWidthPx = dateRowWidthPx,
+                            minDateUtcMillis = minDate,
+                            todayUtcMillis = today,
+                            selectedDateUtcMillis = toMillis,
+                            onSelectDate = { picked ->
+                                toMillis = picked
+                                showToPicker = false
+                            },
+                            onDismiss = { showToPicker = false }
+                        )
+                    }
                 }
 
                 // --- Inline overlap error ---------------------------------------
@@ -276,7 +365,7 @@ fun LeaveApplicationForm(
 
                 // --- Applicant reason (required) ---------------------------------
                 GlassSurface(
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(22.dp),
                     border = if (reasonError != null) {
                         BorderStroke(1.dp, AppTheme.colors.dangerRed.copy(alpha = 0.7f))
                     } else null,
@@ -285,7 +374,9 @@ fun LeaveApplicationForm(
                     TextField(
                         value = reason,
                         onValueChange = { if (it.length <= MAX_REASON_LENGTH) reason = it },
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 160.dp),
                         placeholder = {
                             Text(
                                 text = "Reason",
@@ -293,8 +384,8 @@ fun LeaveApplicationForm(
                             )
                         },
                         isError = reasonError != null,
-                        minLines = 3,
-                        maxLines = 6,
+                        minLines = 6,
+                        maxLines = 12,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text),
                         colors = TextFieldDefaults.colors(
                             focusedTextColor = AppTheme.colors.textPrimary,
@@ -325,7 +416,7 @@ fun LeaveApplicationForm(
                 // --- Submission error banner -------------------------------------
                 if (!message.isNullOrBlank()) {
                     Surface(
-                        shape = RoundedCornerShape(10.dp),
+                        shape = RoundedCornerShape(18.dp),
                         color = AppTheme.colors.dangerRedBg,
                         border = BorderStroke(
                             1.dp,
@@ -356,8 +447,8 @@ fun LeaveApplicationForm(
                     enabled = canSubmit,
                     fillMaxWidth = true,
                     minHeight = 46.dp,
-                    shape = RoundedCornerShape(12.dp),
-                    glowColor = if (isSubmitting) AppTheme.colors.accentOrange else AppTheme.colors.featureLeaveApplication,
+                    shape = RoundedCornerShape(22.dp),
+                    glowColor = if (isSubmitting) AppTheme.colors.accentOrange else profileAccentColor(),
                     glowActive = canSubmit || isSubmitting
                 ) {
                     AnimatedContent(
@@ -375,75 +466,230 @@ fun LeaveApplicationForm(
             }
         }
     }
+}
 
-    // From picker: only current and future dates (no previous months/years)
-    if (showFromPicker) {
-        val today = todayUtcMidnightMillis()
-        val currentYear = Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply {
-            timeInMillis = today
-        }.get(Calendar.YEAR)
-        val state = rememberDatePickerState(
-            initialSelectedDateMillis = fromMillis ?: today,
-            initialDisplayedMonthMillis = today,
-            yearRange = currentYear..2100,
-            selectableDates = object : SelectableDates {
-                override fun isSelectableDate(utcTimeMillis: Long): Boolean = utcTimeMillis >= today
-                override fun isSelectableYear(year: Int): Boolean = year >= currentYear
+private val MONTH_YEAR_FORMAT = object : ThreadLocal<SimpleDateFormat>() {
+    override fun initialValue(): SimpleDateFormat = SimpleDateFormat("MMMM yyyy", Locale.US).apply {
+        timeZone = TimeZone.getTimeZone("UTC")
+    }
+}
+
+private val DAY_NUMBER_FORMAT = object : ThreadLocal<SimpleDateFormat>() {
+    override fun initialValue(): SimpleDateFormat = SimpleDateFormat("d", Locale.US).apply {
+        timeZone = TimeZone.getTimeZone("UTC")
+    }
+}
+
+private val WEEKDAY_HEADERS = listOf("S", "M", "T", "W", "T", "F", "S")
+
+// Minimal translucent glass date picker anchored below From/To covering Reason + Submit.
+@Composable
+private fun MinimalGlassDatePickerPopup(
+    anchorWidthPx: Int,
+    minDateUtcMillis: Long,
+    todayUtcMillis: Long,
+    selectedDateUtcMillis: Long?,
+    onSelectDate: (Long) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val utc = remember { TimeZone.getTimeZone("UTC") }
+    val minCal = remember(minDateUtcMillis) {
+        Calendar.getInstance(utc).apply { timeInMillis = minDateUtcMillis }
+    }
+    val minYear = minCal.get(Calendar.YEAR)
+    val minMonth = minCal.get(Calendar.MONTH)
+
+    val initialCal = remember(selectedDateUtcMillis, minDateUtcMillis) {
+        val target = selectedDateUtcMillis?.takeIf { it >= minDateUtcMillis } ?: minDateUtcMillis
+        Calendar.getInstance(utc).apply { timeInMillis = target }
+    }
+    var displayYear by remember(minDateUtcMillis) { mutableIntStateOf(initialCal.get(Calendar.YEAR)) }
+    var displayMonth by remember(minDateUtcMillis) { mutableIntStateOf(initialCal.get(Calendar.MONTH)) }
+
+    val canGoPrev = displayYear > minYear || (displayYear == minYear && displayMonth > minMonth)
+    val monthHeader = remember(displayYear, displayMonth) {
+        val c = Calendar.getInstance(utc).apply {
+            clear()
+            set(displayYear, displayMonth, 1, 0, 0, 0)
+        }
+        MONTH_YEAR_FORMAT.get()?.format(c.time).orEmpty()
+    }
+    val weeks = remember(displayYear, displayMonth, minDateUtcMillis) {
+        buildCalendarWeeksForMonth(displayYear, displayMonth, minDateUtcMillis)
+    }
+    val accent = profileAccentColor()
+    val colors = AppTheme.colors
+    val density = LocalDensity.current
+    val positionProvider = remember(density) {
+        object : PopupPositionProvider {
+            override fun calculatePosition(
+                anchorBounds: IntRect,
+                windowSize: IntSize,
+                layoutDirection: LayoutDirection,
+                popupContentSize: IntSize
+            ): IntOffset {
+                val offsetDownPx = with(density) { 12.dp.roundToPx() }
+                val maxY = (windowSize.height - popupContentSize.height).coerceAtLeast(0)
+                return IntOffset(
+                    x = anchorBounds.left,
+                    y = (anchorBounds.bottom + offsetDownPx).coerceIn(0, maxY)
+                )
             }
-        )
-        DatePickerDialog(
-            onDismissRequest = { showFromPicker = false },
-            confirmButton = {
-                TextButton(onClick = {
-                    val picked = state.selectedDateMillis
-                    if (picked != null) {
-                        fromMillis = picked
-                        // Clamp To forward so to_date >= from_date always holds.
-                        if (toMillis != null && toMillis!! < picked) toMillis = picked
-                    }
-                    showFromPicker = false
-                }) { Text("OK") }
-            },
-            dismissButton = {
-                TextButton(
-                    onClick = { showFromPicker = false },
-                    colors = ButtonDefaults.textButtonColors(contentColor = AppTheme.colors.accentOrange)
-                ) { Text("Cancel") }
-            }
-        ) { DatePicker(state = state) }
+        }
     }
 
-    // To picker: earliest selectable date is the later of today and From
-    if (showToPicker) {
-        val today = todayUtcMidnightMillis()
-        val minDate = maxOf(today, fromMillis ?: today)
-        val currentYear = Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply {
-            timeInMillis = today
-        }.get(Calendar.YEAR)
-        val state = rememberDatePickerState(
-            initialSelectedDateMillis = toMillis ?: minDate,
-            initialDisplayedMonthMillis = minDate,
-            yearRange = currentYear..2100,
-            selectableDates = object : SelectableDates {
-                override fun isSelectableDate(utcTimeMillis: Long): Boolean = utcTimeMillis >= minDate
-                override fun isSelectableYear(year: Int): Boolean = year >= currentYear
-            }
+    Popup(
+        popupPositionProvider = positionProvider,
+        onDismissRequest = onDismiss,
+        properties = PopupProperties(
+            focusable = true,
+            dismissOnBackPress = true,
+            dismissOnClickOutside = true
         )
-        DatePickerDialog(
-            onDismissRequest = { showToPicker = false },
-            confirmButton = {
-                TextButton(onClick = {
-                    state.selectedDateMillis?.let { toMillis = it }
-                    showToPicker = false
-                }) { Text("OK") }
-            },
-            dismissButton = {
-                TextButton(
-                    onClick = { showToPicker = false },
-                    colors = ButtonDefaults.textButtonColors(contentColor = AppTheme.colors.accentOrange)
-                ) { Text("Cancel") }
+    ) {
+        val anchorWidthDp = with(density) { anchorWidthPx.toDp() }
+        GlassSurface(
+            shape = RoundedCornerShape(22.dp),
+            frosted = true,
+            backdropBlur = true,
+            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.20f)),
+            modifier = Modifier.width(if (anchorWidthDp > 0.dp) anchorWidthDp else 300.dp)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 18.dp, vertical = 18.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                // Month + navigation arrows (no top title or pencil bar)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = monthHeader,
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = colors.textPrimary,
+                        modifier = Modifier.padding(start = 6.dp)
+                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(CircleShape)
+                                .oneUiSpringClickable(enabled = canGoPrev, pressScale = 0.88f) {
+                                    if (displayMonth == 0) {
+                                        displayYear -= 1
+                                        displayMonth = 11
+                                    } else {
+                                        displayMonth -= 1
+                                    }
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+                                contentDescription = "Previous month",
+                                tint = if (canGoPrev) colors.textPrimary else colors.textMuted.copy(alpha = 0.35f),
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(CircleShape)
+                                .oneUiSpringClickable(pressScale = 0.88f) {
+                                    if (displayMonth == 11) {
+                                        displayYear += 1
+                                        displayMonth = 0
+                                    } else {
+                                        displayMonth += 1
+                                    }
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                contentDescription = "Next month",
+                                tint = colors.textPrimary,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                    }
+                }
+
+                // Weekday initials aligned to the 7-column grid
+                Row(modifier = Modifier.fillMaxWidth()) {
+                    WEEKDAY_HEADERS.forEach { dayInitial ->
+                        Box(
+                            modifier = Modifier.weight(1f),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = dayInitial,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = colors.textSecondary
+                            )
+                        }
+                    }
+                }
+
+                // Calendar rows starting at today / minDate (earlier dates hidden cleanly)
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    weeks.forEach { week ->
+                        Row(modifier = Modifier.fillMaxWidth()) {
+                            week.forEach { dayMillis ->
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(40.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    if (dayMillis != null) {
+                                        val isSelected = selectedDateUtcMillis != null && dayMillis == selectedDateUtcMillis
+                                        val isToday = dayMillis == todayUtcMillis
+                                        val dayLabel = DAY_NUMBER_FORMAT.get()?.format(Date(dayMillis)).orEmpty()
+
+                                        Box(
+                                            modifier = Modifier
+                                                .size(38.dp)
+                                                .clip(CircleShape)
+                                                .oneUiSpringClickable(pressScale = 0.88f) {
+                                                    onSelectDate(dayMillis)
+                                                }
+                                                .then(
+                                                    when {
+                                                        isSelected -> Modifier
+                                                            .background(accent.copy(alpha = 0.32f), CircleShape)
+                                                            .border(1.dp, accent.copy(alpha = 0.85f), CircleShape)
+                                                        isToday -> Modifier
+                                                            .border(1.dp, Color.White.copy(alpha = 0.34f), CircleShape)
+                                                        else -> Modifier
+                                                    }
+                                                ),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text(
+                                                text = dayLabel,
+                                                fontSize = 14.sp,
+                                                fontWeight = if (isSelected || isToday) FontWeight.Bold else FontWeight.Medium,
+                                                color = colors.textPrimary
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
-        ) { DatePicker(state = state) }
+        }
     }
 }
 
@@ -459,7 +705,7 @@ private fun LeaveDateChip(
     GlassSurface(
         onClick = onClick,
         enabled = enabled,
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(22.dp),
         modifier = modifier
     ) {
         Box(
@@ -672,107 +918,129 @@ private fun LeaveHistoryCard(
 @Composable
 internal fun LeaveHistoryCardContent(
     app: LeaveApplicationResponse,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    interactive: Boolean = true
 ) {
-    var feedbackExpanded by remember { mutableStateOf(false) }
+    var detailsExpanded by remember(app.id) { mutableStateOf(false) }
+    var feedbackExpanded by remember(app.id) { mutableStateOf(false) }
     val hasFeedback = !app.reviewComment.isNullOrBlank()
+    val hasExpandableDetails = app.reason.isNotBlank() || hasFeedback
     val isRejected = app.status.equals("REJECTED", true)
 
     GlassSurface(
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(22.dp),
+        onClick = if (interactive && hasExpandableDetails) {
+            { detailsExpanded = !detailsExpanded }
+        } else null,
         modifier = modifier.fillMaxWidth().animateContentSize()
     ) {
-        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            // Header: date range with status badge
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            // Header: date range with status badge and expand chevron
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
                     text = if (app.fromDate == app.toDate) prettyLeaveDate(app.fromDate)
                     else "${prettyLeaveDate(app.fromDate)} → ${prettyLeaveDate(app.toDate)}",
-                    fontSize = 14.sp,
+                    fontSize = 14.5.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = AppTheme.colors.textPrimary,
                     modifier = Modifier.weight(1f)
                 )
                 LeaveStatusBadge(app.status)
+                if (hasExpandableDetails) {
+                    Icon(
+                        imageVector = if (detailsExpanded) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown,
+                        contentDescription = if (detailsExpanded) "Collapse details" else "Expand details",
+                        tint = AppTheme.colors.textSecondary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
             }
 
-            // Applicant reason
-            if (app.reason.isNotBlank()) {
-                Text(
-                    text = app.reason,
-                    fontSize = 13.sp,
-                    color = AppTheme.colors.textSecondary,
-                    maxLines = 3
-                )
-            }
+            // Reason and optional reviewer feedback reveal only when the application is pressed
+            AnimatedVisibility(
+                visible = detailsExpanded && hasExpandableDetails,
+                enter = expandVertically(tween(150)) + fadeIn(tween(120)),
+                exit = shrinkVertically(tween(150)) + fadeOut(tween(120))
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    GlassDivider()
 
-            // Reviewer feedback: tap to expand full note + reviewer/time.
-            if (hasFeedback) {
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = if (isRejected) AppTheme.colors.dangerRedBg else AppTheme.colors.background,
-                    border = BorderStroke(
-                        1.dp,
-                        (if (isRejected) AppTheme.colors.dangerRed else AppTheme.colors.surfaceBorder).copy(alpha = 0.4f)
-                    ),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { feedbackExpanded = !feedbackExpanded }
-                ) {
-                    Column(
-                        modifier = Modifier.padding(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = if (isRejected) "Why it was rejected" else "HOD feedback",
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = if (isRejected) AppTheme.colors.dangerRed else AppTheme.colors.textSecondary
-                            )
-                            Spacer(modifier = Modifier.weight(1f))
-                            Text(
-                                text = if (feedbackExpanded) "Show less" else "Show full feedback",
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = if (isRejected) AppTheme.colors.dangerRed else AppTheme.colors.primaryPurple
-                            )
-                        }
+                    if (app.reason.isNotBlank()) {
                         Text(
-                            text = app.reviewComment.orEmpty(),
-                            fontSize = 13.sp,
-                            fontWeight = if (isRejected) FontWeight.SemiBold else FontWeight.Normal,
-                            color = if (isRejected) AppTheme.colors.dangerRed else AppTheme.colors.textPrimary,
-                            maxLines = if (feedbackExpanded) Int.MAX_VALUE else 2
+                            text = app.reason,
+                            fontSize = 13.5.sp,
+                            color = AppTheme.colors.textSecondary
                         )
-                        AnimatedVisibility(
-                            visible = feedbackExpanded,
-                            enter = expandVertically(tween(150)) + fadeIn(tween(120)),
-                            exit = shrinkVertically(tween(150)) + fadeOut(tween(120))
+                    }
+
+                    if (hasFeedback) {
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = if (isRejected) AppTheme.colors.dangerRedBg else AppTheme.colors.background,
+                            border = BorderStroke(
+                                1.dp,
+                                (if (isRejected) AppTheme.colors.dangerRed else AppTheme.colors.surfaceBorder).copy(alpha = 0.4f)
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { feedbackExpanded = !feedbackExpanded }
                         ) {
-                            val reviewerLine = remember(app.reviewerName, app.reviewedAt) {
-                                buildString {
-                                    val reviewer = app.reviewerName
-                                    if (!reviewer.isNullOrBlank()) append("— $reviewer")
-                                    val reviewed = prettyLeaveTimestamp(app.reviewedAt)
-                                    if (reviewed.isNotBlank()) {
-                                        if (isNotBlank()) append(" · ")
-                                        append(reviewed)
+                            Column(
+                                modifier = Modifier.padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = if (isRejected) "Why it was rejected" else "HOD feedback",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (isRejected) AppTheme.colors.dangerRed else AppTheme.colors.textSecondary
+                                    )
+                                    Spacer(modifier = Modifier.weight(1f))
+                                    Text(
+                                        text = if (feedbackExpanded) "Show less" else "Show full feedback",
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = if (isRejected) AppTheme.colors.dangerRed else AppTheme.colors.primaryPurple
+                                    )
+                                }
+                                Text(
+                                    text = app.reviewComment.orEmpty(),
+                                    fontSize = 13.sp,
+                                    fontWeight = if (isRejected) FontWeight.SemiBold else FontWeight.Normal,
+                                    color = if (isRejected) AppTheme.colors.dangerRed else AppTheme.colors.textPrimary,
+                                    maxLines = if (feedbackExpanded) Int.MAX_VALUE else 2
+                                )
+                                AnimatedVisibility(
+                                    visible = feedbackExpanded,
+                                    enter = expandVertically(tween(150)) + fadeIn(tween(120)),
+                                    exit = shrinkVertically(tween(150)) + fadeOut(tween(120))
+                                ) {
+                                    val reviewerLine = remember(app.reviewerName, app.reviewedAt) {
+                                        buildString {
+                                            val reviewer = app.reviewerName
+                                            if (!reviewer.isNullOrBlank()) append("— $reviewer")
+                                            val reviewed = prettyLeaveTimestamp(app.reviewedAt)
+                                            if (reviewed.isNotBlank()) {
+                                                if (isNotBlank()) append(" · ")
+                                                append(reviewed)
+                                            }
+                                        }
                                     }
+                                    Text(
+                                        text = reviewerLine,
+                                        fontSize = 11.sp,
+                                        color = AppTheme.colors.textMuted
+                                    )
                                 }
                             }
-                            Text(
-                                text = reviewerLine,
-                                fontSize = 11.sp,
-                                color = AppTheme.colors.textMuted
-                            )
                         }
                     }
                 }
@@ -829,7 +1097,7 @@ private fun LeaveSkeletonCard() {
         label = "leave_skeleton_alpha"
     )
     GlassSurface(
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(22.dp),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {

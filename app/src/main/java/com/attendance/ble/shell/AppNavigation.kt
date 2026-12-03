@@ -2,6 +2,7 @@ package com.attendance.ble.shell
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -35,6 +36,12 @@ fun AppNavigation(
     }
     val sessionState by SessionManager.default.state.collectAsState()
     val user = (sessionState as? SessionState.Authenticated)?.user
+
+    LaunchedEffect(user?.id) {
+        if (user == null) {
+            leaveViewModel.clearState()
+        }
+    }
 
     // Route unauthenticated users away from feature screens, allowing home and auth navigation
     val effectiveDestination = when {

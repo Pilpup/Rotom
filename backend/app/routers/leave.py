@@ -25,6 +25,102 @@ def _normalize_department(raw: Optional[str]) -> str:
     return (raw or "").strip().upper()
 
 
+_DEPARTMENT_ALIAS_GROUPS: tuple[frozenset[str], ...] = (
+    frozenset({
+        "CSE",
+        "CS",
+        "C.S.E.",
+        "C.S.E",
+        "C.S.",
+        "COMPUTER SCIENCE",
+        "COMPUTER SCIENCE & ENGINEERING",
+        "COMPUTER SCIENCE AND ENGINEERING",
+        "B-TECH CSE",
+        "B.TECH CSE",
+        "B-TECH COMPUTER SCIENCE",
+        "B.TECH COMPUTER SCIENCE",
+    }),
+    frozenset({
+        "IT",
+        "I.T.",
+        "I.T",
+        "INFORMATION TECHNOLOGY",
+        "B-TECH IT",
+        "B.TECH IT",
+        "B-TECH INFORMATION TECHNOLOGY",
+    }),
+    frozenset({
+        "ECE",
+        "E.C.E.",
+        "E.C.E",
+        "ELECTRONICS & COMMUNICATION",
+        "ELECTRONICS AND COMMUNICATION",
+        "ELECTRONICS & COMMUNICATION ENGINEERING",
+        "ELECTRONICS AND COMMUNICATION ENGINEERING",
+        "B-TECH ECE",
+        "B.TECH ECE",
+    }),
+    frozenset({
+        "ME",
+        "M.E.",
+        "M.E",
+        "MECHANICAL",
+        "MECHANICAL ENGINEERING",
+        "B-TECH ME",
+        "B.TECH ME",
+    }),
+    frozenset({
+        "CE",
+        "C.E.",
+        "C.E",
+        "CIVIL",
+        "CIVIL ENGINEERING",
+        "B-TECH CE",
+        "B.TECH CE",
+    }),
+    frozenset({
+        "EE",
+        "E.E.",
+        "E.E",
+        "ELECTRICAL",
+        "ELECTRICAL ENGINEERING",
+        "B-TECH EE",
+        "B.TECH EE",
+    }),
+    frozenset({
+        "EEE",
+        "E.E.E.",
+        "E.E.E",
+        "ELECTRICAL & ELECTRONICS",
+        "ELECTRICAL AND ELECTRONICS",
+        "ELECTRICAL & ELECTRONICS ENGINEERING",
+    }),
+    frozenset({
+        "BCA",
+        "B.C.A",
+        "B.C.A.",
+        "COMPUTER APPLICATIONS",
+    }),
+    frozenset({
+        "MCA",
+        "M.C.A",
+        "M.C.A.",
+    }),
+)
+_DEPARTMENT_ALIAS_LOOKUP: dict[str, frozenset[str]] = {
+    alias: group for group in _DEPARTMENT_ALIAS_GROUPS for alias in group
+}
+
+
+# Resolves all canonical aliases for a department so "Computer Science" students
+# appear cleanly in "CSE" / "Computer Science & Engineering" HOD queues.
+def _department_aliases(raw: Optional[str]) -> set[str]:
+    norm = _normalize_department(raw)
+    if not norm:
+        return set()
+    return set(_DEPARTMENT_ALIAS_LOOKUP.get(norm, {norm}))
+
+
 # Serializes a LeaveApplication row. The v2 contract names (user_id /
 # applicant_reason / reviewer_feedback) mirror the legacy columns for
 # compatibility.
@@ -149,31 +245,38 @@ async def list_my_leave_applications(
     ]
 
 
-# Department queue for the HOD only. All leave applications are reviewed by the
-# department HOD (not by teachers).
+# Department queue for the HOD (and DEVELOPER acting as HOD). All leave
+# applications are reviewed by the department HOD (not by regular teachers).
 @router.get("/applications", response_model=List[LeaveApplicationResponse])
 async def list_department_leave_applications(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_teacher),
 ):
-    if (current_user.role or "").upper() != "HOD":
+    user_role = (current_user.role or "").upper()
+    if user_role not in ("HOD", "DEVELOPER"):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Only the HOD can view leave applications",
         )
     department = _normalize_department(current_user.department)
-    if not department:
+    if not department and user_role != "DEVELOPER":
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Set your department to view leave applications",
         )
-    res = await db.execute(
+    query = (
         select(LeaveApplication, User)
         .join(User, User.id == LeaveApplication.student_id)
-        .where(LeaveApplication.department == department)
         .order_by(LeaveApplication.created_at.desc())
         .limit(200)
     )
+    # DEVELOPER acting as HOD or an HOD promoted from Teacher signup (default
+    # placeholder "FACULTY" when no branch was chosen) sees all submitted requests;
+    # real department HODs see matching canonical aliases.
+    if user_role != "DEVELOPER" and department != "FACULTY":
+        query = query.where(LeaveApplication.department.in_(_department_aliases(department)))
+
+    res = await db.execute(query)
     return [
         _serialize_application(app_obj, student, can_review=True)
         for app_obj, student in res.all()
@@ -235,13 +338,14 @@ async def review_leave_application(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_teacher),
 ):
-    if (current_user.role or "").upper() != "HOD":
+    user_role = (current_user.role or "").upper()
+    if user_role not in ("HOD", "DEVELOPER"):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Only the HOD can approve or reject leave applications",
         )
     hod_department = _normalize_department(current_user.department)
-    if not hod_department:
+    if not hod_department and user_role != "DEVELOPER":
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Set your department to review leave applications",
@@ -255,7 +359,11 @@ async def review_leave_application(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Leave application not found",
         )
-    if app_obj.department != hod_department:
+    if (
+        user_role != "DEVELOPER"
+        and hod_department != "FACULTY"
+        and _normalize_department(app_obj.department) not in _department_aliases(hod_department)
+    ):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="This application belongs to another department",

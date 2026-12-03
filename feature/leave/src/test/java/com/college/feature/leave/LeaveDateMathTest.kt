@@ -64,4 +64,22 @@ class LeaveDateMathTest {
             TimeZone.setDefault(originalTz)
         }
     }
+
+    @Test
+    fun buildCalendarWeeksForMonth_hidesDatesBeforeMinDateAndTrimsPastWeeks() {
+        // Dec 3, 2026 is Thursday: Sun-Wed in row 1 must be blank and first shown date must be Dec 3
+        val dec3 = parseLeaveDate("2026-12-03")!!
+        val weeksFromDec3 = buildCalendarWeeksForMonth(2026, 11, dec3)
+        val firstRow = weeksFromDec3.first()
+        assertEquals(listOf(null, null, null, null, dec3), firstRow.take(5))
+        val visibleDates = weeksFromDec3.flatten().filterNotNull()
+        assertEquals(dec3, visibleDates.first())
+        assertEquals(parseLeaveDate("2026-12-31"), visibleDates.last())
+
+        // Late-month minDate (Dec 24, 2026) trims completely empty earlier weeks
+        val dec24 = parseLeaveDate("2026-12-24")!!
+        val weeksFromDec24 = buildCalendarWeeksForMonth(2026, 11, dec24)
+        assertEquals(2, weeksFromDec24.size)
+        assertEquals(dec24, weeksFromDec24.flatten().filterNotNull().first())
+    }
 }

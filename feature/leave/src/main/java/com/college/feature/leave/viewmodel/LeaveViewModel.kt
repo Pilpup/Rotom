@@ -146,9 +146,22 @@ class LeaveViewModel : ViewModel() {
         }
     }
 
+    fun clearState() {
+        myLeaveApplications = emptyList()
+        departmentLeaveApplications = emptyList()
+        message = null
+        deptMessage = null
+        isLoading = false
+        isSubmitting = false
+        isCancelling = false
+        isLoadingDept = false
+        isReviewing = false
+    }
+
     fun loadDepartmentLeaveApplications() {
         if (!SessionManager.default.isLoggedIn) return
         isLoadingDept = true
+        deptMessage = null
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 val res = api.getDepartmentLeaveApplications()

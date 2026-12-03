@@ -467,7 +467,7 @@ private fun StudentReadyButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val accent = AppTheme.colors.featureAttendance
+    val accent = profileAccentColor()
     GlassGlowButton(
         onClick = onClick,
         glowColor = if (isScanning) AppTheme.colors.accentOrange else accent,

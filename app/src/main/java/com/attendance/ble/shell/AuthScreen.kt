@@ -209,9 +209,10 @@ fun AuthScreen(
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             if (currentStep == AuthStep.CREDENTIALS) {
+                val fieldShape = RoundedCornerShape(18.dp)
                 // Sliding Crystal Glass segmented mode switcher
                 GlassSurface(
-                    shape = RoundedCornerShape(16.dp),
+                    shape = RoundedCornerShape(22.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     BoxWithConstraints(
@@ -239,9 +240,9 @@ fun AuthScreen(
                             label = "auth_register_tab_color"
                         )
 
-                        // Sliding frosted indicator pill (borderless)
+                        // Sliding frosted indicator pill (borderless, concentric 18.dp inside 22.dp card)
                         GlassSurface(
-                            shape = RoundedCornerShape(12.dp),
+                            shape = RoundedCornerShape(18.dp),
                             nested = true,
                             border = BorderStroke(0.dp, Color.Transparent),
                             modifier = Modifier
@@ -261,7 +262,7 @@ fun AuthScreen(
                                 modifier = Modifier
                                     .weight(1f)
                                     .height(40.dp)
-                                    .clip(RoundedCornerShape(12.dp))
+                                    .clip(RoundedCornerShape(18.dp))
                                     .clickable(
                                         interactionSource = remember { MutableInteractionSource() },
                                         indication = null
@@ -284,7 +285,7 @@ fun AuthScreen(
                                 modifier = Modifier
                                     .weight(1f)
                                     .height(40.dp)
-                                    .clip(RoundedCornerShape(12.dp))
+                                    .clip(RoundedCornerShape(18.dp))
                                     .clickable(
                                         interactionSource = remember { MutableInteractionSource() },
                                         indication = null
@@ -327,7 +328,7 @@ fun AuthScreen(
                                 isError = emailError != null,
                                 glass = true,
                                 colors = fieldColors,
-                                shape = RoundedCornerShape(12.dp),
+                                shape = fieldShape,
                                 modifier = Modifier.fillMaxWidth()
                             )
 
@@ -348,7 +349,7 @@ fun AuthScreen(
                                 },
                                 glass = true,
                                 colors = fieldColors,
-                                shape = RoundedCornerShape(12.dp),
+                                shape = fieldShape,
                                 modifier = Modifier.fillMaxWidth()
                             )
                         } else {
@@ -360,7 +361,7 @@ fun AuthScreen(
                                 singleLine = true,
                                 glass = true,
                                 colors = fieldColors,
-                                shape = RoundedCornerShape(12.dp),
+                                shape = fieldShape,
                                 modifier = Modifier.fillMaxWidth()
                             )
 
@@ -373,7 +374,7 @@ fun AuthScreen(
                                 isError = emailError != null,
                                 glass = true,
                                 colors = fieldColors,
-                                shape = RoundedCornerShape(12.dp),
+                                shape = fieldShape,
                                 modifier = Modifier.fillMaxWidth()
                             )
 
@@ -395,7 +396,7 @@ fun AuthScreen(
                                 },
                                 glass = true,
                                 colors = fieldColors,
-                                shape = RoundedCornerShape(12.dp),
+                                shape = fieldShape,
                                 modifier = Modifier.fillMaxWidth()
                             )
 
@@ -422,7 +423,7 @@ fun AuthScreen(
                                     isError = studentRollError != null,
                                     glass = true,
                                     colors = fieldColors,
-                                    shape = RoundedCornerShape(12.dp),
+                                    shape = fieldShape,
                                     modifier = Modifier.fillMaxWidth()
                                 )
 
@@ -483,7 +484,7 @@ fun AuthScreen(
                                     singleLine = true,
                                     glass = true,
                                     colors = fieldColors,
-                                    shape = RoundedCornerShape(12.dp),
+                                    shape = fieldShape,
                                     modifier = Modifier.fillMaxWidth()
                                 )
 
@@ -496,7 +497,7 @@ fun AuthScreen(
                                     singleLine = true,
                                     glass = true,
                                     colors = fieldColors,
-                                    shape = RoundedCornerShape(12.dp),
+                                    shape = fieldShape,
                                     modifier = Modifier.fillMaxWidth()
                                 )
                             } else if (selectedRole == Role.STAFF) {
@@ -508,7 +509,7 @@ fun AuthScreen(
                                     singleLine = true,
                                     glass = true,
                                     colors = fieldColors,
-                                    shape = RoundedCornerShape(12.dp),
+                                    shape = fieldShape,
                                     modifier = Modifier.fillMaxWidth()
                                 )
 
@@ -521,7 +522,7 @@ fun AuthScreen(
                                     singleLine = true,
                                     glass = true,
                                     colors = fieldColors,
-                                    shape = RoundedCornerShape(12.dp),
+                                    shape = fieldShape,
                                     modifier = Modifier.fillMaxWidth()
                                 )
                             }
@@ -530,7 +531,7 @@ fun AuthScreen(
                         // Error banner
                         if (authErrorText != null) {
                             Surface(
-                                shape = RoundedCornerShape(10.dp),
+                                shape = RoundedCornerShape(16.dp),
                                 color = AppTheme.colors.dangerRedBg,
                                 border = BorderStroke(1.dp, AppTheme.colors.dangerRed.copy(alpha = 0.4f)),
                                 modifier = Modifier.fillMaxWidth()
@@ -590,7 +591,7 @@ fun AuthScreen(
                         enabled = canSubmit,
                         fillMaxWidth = true,
                         minHeight = 52.dp,
-                        shape = RoundedCornerShape(14.dp),
+                        shape = RoundedCornerShape(22.dp),
                         glowColor = crystalAccent,
                         glowActive = canSubmit || isAuthLoading
                     ) {
@@ -678,7 +679,7 @@ fun AuthScreen(
                         enabled = !isAuthLoading && canRegister,
                         fillMaxWidth = true,
                         minHeight = 52.dp,
-                        shape = RoundedCornerShape(14.dp),
+                        shape = RoundedCornerShape(22.dp),
                         glowColor = crystalAccent,
                         glowActive = canRegister || isAuthLoading
                     ) {
@@ -795,7 +796,7 @@ fun AuthScreen(
                                             isError = false,
                                             interactionSource = otpInteractionSource,
                                             colors = fieldColors,
-                                            shape = RoundedCornerShape(12.dp)
+                                            shape = RoundedCornerShape(18.dp)
                                         )
                                     }
                                 )
@@ -847,7 +848,7 @@ fun AuthScreen(
 
                         if (authErrorText != null) {
                             Surface(
-                                shape = RoundedCornerShape(10.dp),
+                                shape = RoundedCornerShape(16.dp),
                                 color = AppTheme.colors.dangerRedBg,
                                 border = BorderStroke(1.dp, AppTheme.colors.dangerRed.copy(alpha = 0.4f)),
                                 modifier = Modifier.fillMaxWidth()
@@ -899,7 +900,7 @@ fun AuthScreen(
                     enabled = canVerifyOtp,
                     fillMaxWidth = true,
                     minHeight = 52.dp,
-                    shape = RoundedCornerShape(14.dp),
+                    shape = RoundedCornerShape(22.dp),
                     glowColor = profileAccentColor(),
                     glowActive = canVerifyOtp || isAuthLoading
                 ) {

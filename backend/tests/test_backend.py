@@ -3226,6 +3226,97 @@ async def test_leave_submission_and_hod_review_flow():
         assert rejected.json()["review_comment"] == "Exam week"
 
 
+# Regression: student signup uses long names ("Computer Science"), while HODs
+# may hold short codes ("CSE") or "Faculty", and DEVELOPER can test via Dev lens.
+@pytest.mark.anyio
+async def test_leave_hod_department_aliases_and_developer_access():
+    from httpx import AsyncClient, ASGITransport
+    from sqlalchemy import select
+    from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker, AsyncSession
+
+    from app.database import get_db
+    from app.models.attendance import Base, User
+
+    test_engine = create_async_engine("sqlite+aiosqlite:///:memory:", echo=False)
+    async with test_engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+
+    test_session_factory = async_sessionmaker(test_engine, class_=AsyncSession, expire_on_commit=False)
+
+    async def override_get_db():
+        async with test_session_factory() as s:
+            yield s
+
+    app.dependency_overrides[get_db] = override_get_db
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        tok_hod_cse = await _register_test_teacher(client, test_session_factory, "Prof. CSE HOD", "cse.hod@univ.edu")
+        tok_hod_ece = await _register_test_teacher(client, test_session_factory, "Prof. ECE HOD", "ece.hod@univ.edu")
+        tok_dev = await _register_test_teacher(client, test_session_factory, "Dev Lens", "dev.lens@univ.edu")
+        tok_student = await _register_roll_student(client, test_session_factory, "CS Student", "cs.stud@univ.edu", "251340101019")
+
+        async with test_session_factory() as s:
+            cse_row = (await s.execute(select(User).where(User.email == "cse.hod@univ.edu"))).scalars().first()
+            cse_row.role = "HOD"
+            cse_row.department = "CSE"
+            ece_row = (await s.execute(select(User).where(User.email == "ece.hod@univ.edu"))).scalars().first()
+            ece_row.role = "HOD"
+            ece_row.department = "ECE"
+            dev_row = (await s.execute(select(User).where(User.email == "dev.lens@univ.edu"))).scalars().first()
+            dev_row.role = "DEVELOPER"
+            dev_row.department = "Faculty"
+            stud_row = (await s.execute(select(User).where(User.email == "cs.stud@univ.edu"))).scalars().first()
+            stud_row.department = "Computer Science"
+            await s.commit()
+
+        submitted = await client.post(
+            "/api/v1/leave/applications",
+            headers={"Authorization": f"Bearer {tok_student}"},
+            json={"from_date": "2026-12-10", "to_date": "2026-12-11", "reason": "Hackathon travel"},
+        )
+        assert submitted.status_code == 201, submitted.text
+        app_id = submitted.json()["id"]
+
+        # ECE HOD must still see an empty queue and be blocked from reviewing CS leave
+        ece_queue = await client.get(
+            "/api/v1/leave/applications",
+            headers={"Authorization": f"Bearer {tok_hod_ece}"},
+        )
+        assert ece_queue.status_code == 200
+        assert ece_queue.json() == []
+        ece_review = await client.post(
+            f"/api/v1/leave/applications/{app_id}/review",
+            headers={"Authorization": f"Bearer {tok_hod_ece}"},
+            json={"decision": "APPROVED"},
+        )
+        assert ece_review.status_code == 403
+
+        # CSE HOD sees Computer Science student's request via canonical alias
+        cse_queue = await client.get(
+            "/api/v1/leave/applications",
+            headers={"Authorization": f"Bearer {tok_hod_cse}"},
+        )
+        assert cse_queue.status_code == 200
+        assert len(cse_queue.json()) == 1
+        assert cse_queue.json()[0]["id"] == app_id
+
+        # DEVELOPER acting as HOD can view and approve
+        dev_queue = await client.get(
+            "/api/v1/leave/applications",
+            headers={"Authorization": f"Bearer {tok_dev}"},
+        )
+        assert dev_queue.status_code == 200
+        assert len(dev_queue.json()) == 1
+        approved = await client.post(
+            f"/api/v1/leave/applications/{app_id}/review",
+            headers={"Authorization": f"Bearer {tok_dev}"},
+            json={"decision": "APPROVED", "comment": "Approved by dev"},
+        )
+        assert approved.status_code == 200, approved.text
+        assert approved.json()["status"] == "APPROVED"
+
+
 # HOD is a TEACHER superset: widening require_teacher must keep session
 # creation (and all other teacher powers) working for role='HOD'.
 @pytest.mark.anyio

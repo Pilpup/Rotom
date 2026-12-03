@@ -411,7 +411,7 @@ fun LibraryScreen(
                 onClick = { showAddBookDialog = true },
                 shape = CircleShape,
                 minHeight = 46.dp,
-                glowColor = AppTheme.colors.featureLibrary,
+                glowColor = profileAccentColor(),
                 glowActive = true,
                 contentPadding = PaddingValues(horizontal = 22.dp, vertical = 12.dp),
                 modifier = Modifier
@@ -425,7 +425,7 @@ fun LibraryScreen(
                     Icon(
                         imageVector = Icons.Default.Add,
                         contentDescription = "Add Book",
-                        tint = AppTheme.colors.featureLibrary,
+                        tint = profileAccentColor(),
                         modifier = Modifier.size(20.dp)
                     )
                     Spacer(modifier = Modifier.width(8.dp))
@@ -655,7 +655,7 @@ private fun DevMaintenanceTabContent(viewModel: LibraryViewModel) {
                         fillMaxWidth = true,
                         minHeight = 42.dp,
                         shape = RoundedCornerShape(14.dp),
-                        glowColor = AppTheme.colors.featureLibrary,
+                        glowColor = profileAccentColor(),
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                         modifier = Modifier.weight(1f)
                     ) {
@@ -1118,7 +1118,7 @@ private fun BookRow(
                             minWidth = 126.dp,
                             minHeight = 38.dp,
                             shape = RoundedCornerShape(12.dp),
-                            glowColor = if (isReserving) AppTheme.colors.accentOrange else AppTheme.colors.featureLibrary,
+                            glowColor = if (isReserving) AppTheme.colors.accentOrange else profileAccentColor(),
                             glowActive = true,
                             contentPadding = PaddingValues(horizontal = 18.dp, vertical = 8.dp)
                         ) {
@@ -1480,7 +1480,7 @@ private fun AddEditBookDialog(
                 enabled = inputsValid,
                 minHeight = 40.dp,
                 shape = RoundedCornerShape(12.dp),
-                glowColor = AppTheme.colors.featureLibrary,
+                glowColor = profileAccentColor(),
                 glowActive = inputsValid,
                 contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp)
             ) {

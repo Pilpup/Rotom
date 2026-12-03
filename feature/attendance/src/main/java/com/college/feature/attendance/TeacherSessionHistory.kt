@@ -221,7 +221,7 @@ internal fun OlderSessionsFilterDialog(
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
                 Text(
-                    text = "Filter Sessions",
+                    text = "Filter",
                     fontWeight = FontWeight.Bold,
                     fontSize = 19.sp,
                     color = AppTheme.colors.textPrimary
@@ -390,7 +390,7 @@ internal fun OlderSessionsFilterDialog(
                         },
                         minHeight = 40.dp,
                         shape = CircleShape,
-                        glowColor = accent,
+                        glowColor = profileAccentColor(),
                         glowActive = true,
                         contentPadding = PaddingValues(horizontal = 22.dp, vertical = 9.dp)
                     ) {
@@ -591,29 +591,12 @@ internal fun OlderSessionsView(
                                     .padding(vertical = 36.dp, horizontal = 16.dp),
                                 contentAlignment = Alignment.Center
                             ) {
-                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                    Text(
-                                        text = if (pastSessions.isEmpty()) "No past attendance sessions found" else "No sessions match your filter",
-                                        fontSize = 14.sp,
-                                        color = AppTheme.colors.textSecondary,
-                                        fontWeight = FontWeight.Medium
-                                    )
-                                    if (activeFilterCount > 0 || searchQuery.isNotBlank()) {
-                                        Spacer(modifier = Modifier.height(6.dp))
-                                        Text(
-                                            text = "Reset all filters",
-                                            fontSize = 12.5.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            color = AppTheme.colors.primaryPurple,
-                                            modifier = Modifier.clickable {
-                                                filterCourse = null
-                                                filterClassType = null
-                                                filterSemester = null
-                                                searchQuery = ""
-                                            }
-                                        )
-                                    }
-                                }
+                                Text(
+                                    text = if (sortedSessions.isEmpty()) "No past attendance sessions found" else "No sessions match your filter",
+                                    fontSize = 14.sp,
+                                    color = AppTheme.colors.textSecondary,
+                                    fontWeight = FontWeight.Medium
+                                )
                             }
                         }
                     }

@@ -500,7 +500,7 @@ internal fun TeacherSection(
                 )
 
                 val colors = AppTheme.colors
-                val crystalAccent = AppTheme.colors.featureAttendance
+                val crystalAccent = profileAccentColor()
                 val progressState = animateFloatAsState(
                     targetValue = (remainingSeconds.coerceIn(0, 60) / 60f),
                     animationSpec = tween(durationMillis = 900, easing = LinearEasing),

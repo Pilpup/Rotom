@@ -880,6 +880,7 @@ fun AppDropdownField(
         if (allowEmpty && !options.contains("")) listOf("") + options else options
     }
 
+    val fieldShape = RoundedCornerShape(if (glass) 18.dp else 12.dp)
     Box(
         modifier = modifier.onGloballyPositioned { coordinates ->
             anchorWidthPx = coordinates.size.width
@@ -892,7 +893,7 @@ fun AppDropdownField(
             label = { Text(label) },
             placeholder = { Text(placeholder, color = AppTheme.colors.textSecondary) },
             colors = colors,
-            shape = RoundedCornerShape(12.dp),
+            shape = fieldShape,
             trailingIcon = {
                 IconButton(onClick = { expanded = !expanded }) {
                     Icon(
@@ -990,7 +991,7 @@ fun AppDropdownField(
                 }
                 if (glass) {
                     GlassSurface(
-                        shape = RoundedCornerShape(20.dp),
+                        shape = RoundedCornerShape(22.dp),
                         frosted = true,
                         backdropBlur = true,
                         modifier = menuModifier

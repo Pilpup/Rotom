@@ -86,7 +86,7 @@ fun HodLeaveRequestsView(
         } else if (applications.isEmpty()) {
             item(key = "hod_leave_empty") {
                 GlassSurface(
-                    shape = RoundedCornerShape(20.dp),
+                    shape = RoundedCornerShape(22.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(
@@ -143,7 +143,7 @@ private fun HodLeaveSkeletonCard() {
         label = "hod_skeleton_alpha"
     )
     GlassSurface(
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(22.dp),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(
@@ -185,7 +185,7 @@ private fun DepartmentLeaveCard(
     val isPending = app.status.equals("PENDING", ignoreCase = true)
 
     GlassSurface(
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(22.dp),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(
