@@ -1,11 +1,19 @@
 package com.college.core.ui.components
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.EaseOutCubic
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.SpringSpec
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
@@ -126,14 +134,16 @@ class CollapsingHeaderState(
         animateTo(0f)
     }
 
-    fun collapseIfExpanded(): Boolean {
+    fun collapseIfExpanded(
+        spec: SpringSpec<Float> = spring(
+            stiffness = Spring.StiffnessMedium,
+            dampingRatio = Spring.DampingRatioNoBouncy
+        )
+    ): Boolean {
         if (maxCollapsePx <= 0.5f || progress >= 0.96f) return false
         animateTo(
             targetPx = maxCollapsePx,
-            spec = spring(
-                stiffness = Spring.StiffnessMedium,
-                dampingRatio = Spring.DampingRatioNoBouncy
-            )
+            spec = spec
         )
         return true
     }
@@ -335,13 +345,24 @@ fun CollapsingHeaderScaffold(
         val cx = if (w > 0f) lerpFloat(expandedCenterX, collapsedCenterX, xProgress) else expandedCenterX
         val cy = lerpFloat(expandedCenterY, topBarCenterY, yProgress)
 
-        Text(
-            text = title,
-            fontSize = 30.sp,
-            fontWeight = FontWeight.Bold,
-            letterSpacing = lerpFloat(-0.6f, -0.25f, p).sp,
-            color = AppTheme.colors.textPrimary,
-            maxLines = 1,
+        AnimatedContent(
+            targetState = title,
+            transitionSpec = {
+                (fadeIn(tween(200, delayMillis = 60, easing = FastOutSlowInEasing)) + slideInVertically(
+                    animationSpec = tween(260, easing = FastOutSlowInEasing)
+                ) { height -> height / 6 })
+                    .togetherWith(
+                        fadeOut(tween(130, easing = FastOutSlowInEasing)) + slideOutVertically(
+                            animationSpec = tween(260, easing = FastOutSlowInEasing)
+                        ) { height -> -height / 6 }
+                    )
+                    .using(
+                        SizeTransform(clip = false) { _, _ ->
+                            tween(260, easing = FastOutSlowInEasing)
+                        }
+                    )
+            },
+            label = "collapsing_header_title",
             modifier = Modifier
                 .onSizeChanged {
                     heroTitleWidthPx = it.width
@@ -354,7 +375,16 @@ fun CollapsingHeaderScaffold(
                     scaleX = scale
                     scaleY = scale
                 }
-        )
+        ) { currentTitle ->
+            Text(
+                text = currentTitle,
+                fontSize = 30.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = lerpFloat(-0.6f, -0.25f, p).sp,
+                color = AppTheme.colors.textPrimary,
+                maxLines = 1
+            )
+        }
 
         // Fixed top action strip ("<-" on left, optional tools on right)
         Row(

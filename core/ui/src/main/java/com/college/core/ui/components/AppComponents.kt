@@ -1,8 +1,11 @@
 package com.college.core.ui.components
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
@@ -80,7 +83,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
@@ -890,6 +895,26 @@ fun appTextFieldColors(
     )
 }
 
+@Composable
+private fun rememberOverlayDropdownPositionProvider(): PopupPositionProvider {
+    val density = LocalDensity.current
+    val safeTopPx = (8f * density.density).toInt()
+    return remember(density) {
+        object : PopupPositionProvider {
+            override fun calculatePosition(
+                anchorBounds: IntRect,
+                windowSize: IntSize,
+                layoutDirection: LayoutDirection,
+                popupContentSize: IntSize
+            ): IntOffset {
+                val maxY = (windowSize.height - popupContentSize.height - safeTopPx).coerceAtLeast(safeTopPx)
+                val y = anchorBounds.top.coerceIn(safeTopPx, maxY)
+                return IntOffset(x = anchorBounds.left, y = y)
+            }
+        }
+    }
+}
+
 // Compact Crystal Glass dropdown selector matching Teacher setup & Auth forms.
 @Composable
 fun GlassDropdownField(
@@ -981,22 +1006,7 @@ fun GlassDropdownField(
 
         if (expanded) {
             val density = LocalDensity.current
-            val gapUpPx = (6f * density.density).toInt()
-            val safeTopPx = (8f * density.density).toInt()
-            val positionProvider = remember(density) {
-                object : PopupPositionProvider {
-                    override fun calculatePosition(
-                        anchorBounds: IntRect,
-                        windowSize: IntSize,
-                        layoutDirection: LayoutDirection,
-                        popupContentSize: IntSize
-                    ): IntOffset {
-                        val maxY = (windowSize.height - popupContentSize.height - safeTopPx).coerceAtLeast(safeTopPx)
-                        val y = (anchorBounds.bottom + gapUpPx).coerceIn(safeTopPx, maxY)
-                        return IntOffset(x = anchorBounds.left, y = y)
-                    }
-                }
-            }
+            val positionProvider = rememberOverlayDropdownPositionProvider()
 
             Popup(
                 popupPositionProvider = positionProvider,
@@ -1076,6 +1086,7 @@ fun AppDropdownField(
     allowEmpty: Boolean = true,
     glass: Boolean = false,
     colors: TextFieldColors = appTextFieldColors(glass = glass),
+    fieldShape: Shape = RoundedCornerShape(if (glass) 18.dp else 12.dp),
     scrollable: Boolean = true,
     onBeforeExpand: (() -> Boolean)? = null
 ) {
@@ -1108,7 +1119,6 @@ fun AppDropdownField(
         }
     }
 
-    val fieldShape = RoundedCornerShape(if (glass) 18.dp else 12.dp)
     Box(
         modifier = modifier.onGloballyPositioned { coordinates ->
             if (coordinates.size.width != anchorWidthPx) anchorWidthPx = coordinates.size.width
@@ -1144,22 +1154,7 @@ fun AppDropdownField(
 
         if (expanded) {
             val density = LocalDensity.current
-            val gapPx = (6f * density.density).toInt()
-            val safeTopPx = (8f * density.density).toInt()
-            val positionProvider = remember(density) {
-                object : PopupPositionProvider {
-                    override fun calculatePosition(
-                        anchorBounds: IntRect,
-                        windowSize: IntSize,
-                        layoutDirection: LayoutDirection,
-                        popupContentSize: IntSize
-                    ): IntOffset {
-                        val maxY = (windowSize.height - popupContentSize.height - safeTopPx).coerceAtLeast(safeTopPx)
-                        val y = (anchorBounds.bottom + gapPx).coerceIn(safeTopPx, maxY)
-                        return IntOffset(x = anchorBounds.left, y = y)
-                    }
-                }
-            }
+            val positionProvider = rememberOverlayDropdownPositionProvider()
 
             Popup(
                 popupPositionProvider = positionProvider,
@@ -1171,20 +1166,29 @@ fun AppDropdownField(
                 )
             ) {
                 val anchorWidthDp = with(density) { anchorWidthPx.toDp() }
-                val menuModifier = Modifier.width(if (anchorWidthDp > 0.dp) anchorWidthDp else 280.dp)
+                val popupProgress = remember { Animatable(0f) }
+                LaunchedEffect(Unit) {
+                    popupProgress.animateTo(
+                        targetValue = 1f,
+                        animationSpec = tween(durationMillis = 150, easing = FastOutSlowInEasing)
+                    )
+                }
+                val menuModifier = Modifier
+                    .width(if (anchorWidthDp > 0.dp) anchorWidthDp else 280.dp)
+                    .graphicsLayer {
+                        val s = 0.94f + 0.06f * popupProgress.value
+                        scaleX = s
+                        scaleY = s
+                        alpha = popupProgress.value
+                        transformOrigin = TransformOrigin(0.5f, 0f)
+                    }
                 val itemShape = RoundedCornerShape(16.dp)
                 val menuContent: @Composable () -> Unit = {
-                    val colModifier = if (scrollable) {
-                        Modifier
-                            .fillMaxWidth()
-                            .heightIn(max = 200.dp)
-                            .verticalScroll(rememberScrollState())
-                            .padding(horizontal = 6.dp, vertical = 6.dp)
-                    } else {
-                        Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 6.dp, vertical = 6.dp)
-                    }
+                    val colModifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = if (scrollable) 196.dp else 440.dp)
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 6.dp, vertical = 6.dp)
                     Column(
                         modifier = colModifier,
                         verticalArrangement = Arrangement.spacedBy(2.dp)
@@ -1200,11 +1204,7 @@ fun AppDropdownField(
                                         expanded = false
                                     }
                                     .background(
-                                        color = when {
-                                            !isSelected -> Color.Transparent
-                                            glass -> accent.copy(alpha = 0.22f)
-                                            else -> AppTheme.colors.primaryPurpleBg
-                                        },
+                                        color = if (isSelected) accent.copy(alpha = 0.22f) else Color.Transparent,
                                         shape = itemShape
                                     )
                                     .padding(horizontal = 12.dp, vertical = 11.dp)
@@ -1215,8 +1215,6 @@ fun AppDropdownField(
                                     fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
                                     color = if (option.isEmpty()) {
                                         AppTheme.colors.textSecondary
-                                    } else if (isSelected && !glass) {
-                                        AppTheme.colors.primaryPurple
                                     } else {
                                         AppTheme.colors.textPrimary
                                     }
@@ -1225,22 +1223,32 @@ fun AppDropdownField(
                         }
                     }
                 }
+                val isDark = AppTheme.colors.isDark
                 if (glass) {
                     GlassSurface(
                         shape = RoundedCornerShape(22.dp),
-                        border = BorderStroke(1.dp, accent.copy(alpha = 0.48f)),
                         frosted = true,
                         backdropBlur = true,
                         modifier = menuModifier
+                            .background(
+                                color = if (isDark) Color.White.copy(alpha = 0.04f) else Color.White.copy(alpha = 0.16f),
+                                shape = RoundedCornerShape(22.dp)
+                            )
                     ) {
                         menuContent()
                     }
                 } else {
+                    val menuBg = if (isDark) {
+                        lerp(Color(0xFF141822), accent, 0.08f)
+                    } else {
+                        lerp(Color(0xFFF7F9FC), accent, 0.05f)
+                    }
+                    val menuBorder = accent.copy(alpha = if (isDark) 0.28f else 0.24f)
                     Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = AppTheme.colors.surface,
-                        shadowElevation = if (AppTheme.colors.isDark) 0.dp else 6.dp,
-                        border = BorderStroke(1.dp, AppTheme.colors.textSecondary),
+                        shape = RoundedCornerShape(18.dp),
+                        color = menuBg,
+                        shadowElevation = if (isDark) 10.dp else 6.dp,
+                        border = BorderStroke(1.dp, menuBorder),
                         modifier = menuModifier
                     ) {
                         menuContent()

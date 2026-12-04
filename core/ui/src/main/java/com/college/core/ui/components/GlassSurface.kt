@@ -414,9 +414,9 @@ fun GlassSurface(
     ) {
         if (backdropBlur) {
             val tintOverlay = if (colors.isDark) {
-                Color(0xFF0A0E1A).copy(alpha = if (capturedBackdrop != null) 0.44f else 0.70f)
+                Color(0xFF0A0E1A).copy(alpha = if (capturedBackdrop != null) 0.32f else 0.62f)
             } else {
-                Color(0xFFF7F9FC).copy(alpha = if (capturedBackdrop != null) 0.52f else 0.76f)
+                Color(0xFFF7F9FC).copy(alpha = if (capturedBackdrop != null) 0.42f else 0.70f)
             }
             val backdrop = capturedBackdrop
             if (backdrop != null) {
