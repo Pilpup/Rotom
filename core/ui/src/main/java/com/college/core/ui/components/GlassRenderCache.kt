@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.graphics.Paint
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.ImageShader
 import androidx.compose.ui.graphics.ShaderBrush
@@ -23,12 +24,14 @@ import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.roundToInt
 import kotlin.math.sin
+import kotlin.math.sqrt
 import kotlin.random.Random
 
 private const val ROOT_BLOB_PIXELS = 256
 private const val SOFT_BLOB_PIXELS = 128
 private const val NOISE_PIXELS = 128
-private const val SCRIM_PIXELS = 256
+private const val GRADIENT_WIDTH = 64
+private const val SCRIM_PIXELS = 512
 private const val MAX_PALETTE_CACHE_ENTRIES = 2
 
 internal fun paletteColor(value: String?): Color? = try {
@@ -72,61 +75,125 @@ private fun vivid(color: Color): Color {
     return Color(android.graphics.Color.HSVToColor(hsv))
 }
 
+// Deterministic triangular dither noise in [-0.5, 0.5] to break up 8-bit color banding.
+private fun triDither(x: Int, y: Int): Float {
+    var h1 = (x * 374761393) xor (y * 668265263)
+    h1 = (h1 xor (h1 ushr 13)) * 1274126177
+    val n1 = ((h1 xor (h1 ushr 16)) and 0xFFFF) / 65535f
+
+    var h2 = ((x + 31) * 374761393) xor ((y + 17) * 668265263)
+    h2 = (h2 xor (h2 ushr 13)) * 1274126177
+    val n2 = ((h2 xor (h2 ushr 16)) and 0xFFFF) / 65535f
+    return (n1 - n2) * 0.5f
+}
+
 private fun buildGaussianBlob(
     color: Color,
     sizePx: Int,
     falloff: Float,
     peakAlpha: Float
 ): ImageBitmap {
-    val bitmap = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
-    val canvas = android.graphics.Canvas(bitmap)
-    val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-    val center = sizePx / 2f
-    for (step in 40 downTo 1) {
-        val t = step / 40f
-        paint.color = color.copy(alpha = peakAlpha * exp(-falloff * t * t)).toArgb()
-        canvas.drawCircle(center, center, center * t, paint)
+    val pixels = IntArray(sizePx * sizePx)
+    val argb = color.toArgb()
+    val rCol = android.graphics.Color.red(argb)
+    val gCol = android.graphics.Color.green(argb)
+    val bCol = android.graphics.Color.blue(argb)
+    val half = (sizePx - 1) * 0.5f
+    val invHalf = if (half > 0f) 1f / half else 1f
+
+    for (y in 0 until sizePx) {
+        val dy = (y - half) * invHalf
+        val rowOffset = y * sizePx
+        for (x in 0 until sizePx) {
+            val dx = (x - half) * invHalf
+            val r2 = dx * dx + dy * dy
+            if (r2 >= 1f) continue
+
+            val dist = sqrt(r2)
+            // Smoothstep edge taper from r=0.45..1.0 so the outer rim hits 0 seamlessly without cutoff rings
+            val edgeT = ((dist - 0.55f) / 0.45f).coerceIn(0f, 1f)
+            val edgeMask = 1f - edgeT * edgeT * (3f - 2f * edgeT)
+            val gaussian = exp(-falloff * r2) * edgeMask
+            val aFloat = (peakAlpha * gaussian * 255f + triDither(x, y) * 1.4f).coerceIn(0f, 255f)
+            val alpha = aFloat.roundToInt()
+            if (alpha > 0) {
+                pixels[rowOffset + x] = (alpha shl 24) or (rCol shl 16) or (gCol shl 8) or bCol
+            }
+        }
     }
+    val bitmap = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
+    bitmap.setPixels(pixels, 0, sizePx, 0, 0, sizePx, sizePx)
     return bitmap.asImageBitmap()
 }
 
-private fun buildGradientBase(palette: List<Color>, background: Color, isDark: Boolean): ImageBitmap {
-    val width = 8
-    val bitmap = Bitmap.createBitmap(width, SCRIM_PIXELS, Bitmap.Config.ARGB_8888)
-    val canvas = android.graphics.Canvas(bitmap)
-    val paint = Paint()
+private fun floatChannelMix(a: Float, b: Float, t: Float): Float = a + (b - a) * t
+
+private fun buildGradientBase(palette: List<Color>, background: Color): ImageBitmap {
+    val width = GRADIENT_WIDTH
+    val height = SCRIM_PIXELS
+    val pixels = IntArray(width * height)
     val bg = background.toArgb()
-    val top = mixArgb(bg, palette[0].toArgb(), if (isDark) 0.17f else 0.10f)
-    val middle = mixArgb(bg, palette[2].toArgb(), if (isDark) 0.12f else 0.07f)
-    val bottom = mixArgb(bg, palette[1].toArgb(), if (isDark) 0.15f else 0.09f)
-    for (y in 0 until SCRIM_PIXELS) {
-        val t = y / (SCRIM_PIXELS - 1).toFloat()
-        paint.color = if (t < 0.5f) {
-            mixArgb(top, middle, t * 2f)
-        } else {
-            mixArgb(middle, bottom, (t - 0.5f) * 2f)
+    val top = mixArgb(bg, palette[0].toArgb(), 0.17f)
+    val middle = mixArgb(bg, palette[2].toArgb(), 0.12f)
+    val bottom = mixArgb(bg, palette[1].toArgb(), 0.15f)
+
+    fun ch(c: Int): FloatArray = floatArrayOf(
+        android.graphics.Color.alpha(c).toFloat(),
+        android.graphics.Color.red(c).toFloat(),
+        android.graphics.Color.green(c).toFloat(),
+        android.graphics.Color.blue(c).toFloat()
+    )
+    val cTop = ch(top)
+    val cMid = ch(middle)
+    val cBot = ch(bottom)
+
+    for (y in 0 until height) {
+        val t = y / (height - 1).toFloat()
+        val (from, to, localT) = if (t < 0.5f) Triple(cTop, cMid, t * 2f) else Triple(cMid, cBot, (t - 0.5f) * 2f)
+        val aBase = floatChannelMix(from[0], to[0], localT)
+        val rBase = floatChannelMix(from[1], to[1], localT)
+        val gBase = floatChannelMix(from[2], to[2], localT)
+        val bBase = floatChannelMix(from[3], to[3], localT)
+        val row = y * width
+        for (x in 0 until width) {
+            val d = triDither(x, y) * 1.4f
+            val a = (aBase).roundToInt().coerceIn(0, 255)
+            val r = (rBase + d).roundToInt().coerceIn(0, 255)
+            val g = (gBase + d).roundToInt().coerceIn(0, 255)
+            val b = (bBase + d).roundToInt().coerceIn(0, 255)
+            pixels[row + x] = (a shl 24) or (r shl 16) or (g shl 8) or b
         }
-        canvas.drawRect(0f, y.toFloat(), width.toFloat(), (y + 1).toFloat(), paint)
     }
+    val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+    bitmap.setPixels(pixels, 0, width, 0, 0, width, height)
     return bitmap.asImageBitmap()
 }
 
 private fun buildScrim(background: Color): ImageBitmap {
-    val bitmap = Bitmap.createBitmap(4, SCRIM_PIXELS, Bitmap.Config.ARGB_8888)
-    val canvas = android.graphics.Canvas(bitmap)
-    val paint = Paint()
-    val top = background.copy(alpha = 0.88f).toArgb()
-    val clear = background.copy(alpha = 0f).toArgb()
-    val bottom = background.copy(alpha = 0.72f).toArgb()
-    for (y in 0 until SCRIM_PIXELS) {
-        val t = y / (SCRIM_PIXELS - 1).toFloat()
-        paint.color = if (t < 0.35f) {
-            mixArgb(top, clear, t / 0.35f)
+    val width = GRADIENT_WIDTH
+    val height = SCRIM_PIXELS
+    val pixels = IntArray(width * height)
+    val bgArgb = background.toArgb()
+    val rCol = android.graphics.Color.red(bgArgb)
+    val gCol = android.graphics.Color.green(bgArgb)
+    val bCol = android.graphics.Color.blue(bgArgb)
+
+    for (y in 0 until height) {
+        val t = y / (height - 1).toFloat()
+        val alphaFloat = if (t < 0.35f) {
+            floatChannelMix(0.88f, 0f, t / 0.35f)
         } else {
-            mixArgb(clear, bottom, (t - 0.35f) / 0.65f)
+            floatChannelMix(0f, 0.72f, (t - 0.35f) / 0.65f)
         }
-        canvas.drawRect(0f, y.toFloat(), 4f, (y + 1).toFloat(), paint)
+        val aBase = alphaFloat * 255f
+        val row = y * width
+        for (x in 0 until width) {
+            val a = (aBase + triDither(x, y) * 1.4f).roundToInt().coerceIn(0, 255)
+            pixels[row + x] = (a shl 24) or (rCol shl 16) or (gCol shl 8) or bCol
+        }
     }
+    val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+    bitmap.setPixels(pixels, 0, width, 0, 0, width, height)
     return bitmap.asImageBitmap()
 }
 
@@ -158,12 +225,13 @@ internal data class MeshCacheKey(
     val primary: String?,
     val secondary: String?,
     val tertiary: String?,
-    val isDark: Boolean,
     val backgroundArgb: Int,
     val surfaceArgb: Int
 )
 
 internal class PaletteMeshAssets(
+    val nodeColors: List<Color>,
+    val scrimColor: Color,
     val rootBlobs: List<ImageBitmap>,
     val softBlobs: List<ImageBitmap>,
     val ultraSoftBlobs: List<ImageBitmap>,
@@ -190,7 +258,6 @@ internal object GlassRenderCache {
             primary = activePalette.primary,
             secondary = activePalette.secondary,
             tertiary = activePalette.tertiary,
-            isDark = colors.isDark,
             backgroundArgb = colors.background.toArgb(),
             surfaceArgb = colors.surface.toArgb()
         )
@@ -212,7 +279,7 @@ internal object GlassRenderCache {
             mixArgb(
                 colors.background.toArgb(),
                 nodeColors[1].toArgb(),
-                if (colors.isDark) 0.10f else 0.06f
+                0.10f
             )
         )
         val rawPrimary = paletteColor(activePalette.primary)
@@ -221,18 +288,20 @@ internal object GlassRenderCache {
             val hsv = FloatArray(3)
             android.graphics.Color.colorToHSV(rawPrimary.toArgb(), hsv)
             hsv[1] = (hsv[1] * 1.25f).coerceAtMost(1f)
-            hsv[2] = if (colors.isDark) maxOf(0.70f, hsv[2]) else minOf(0.65f, maxOf(0.40f, hsv[2]))
+            hsv[2] = maxOf(0.70f, hsv[2])
             Color(android.graphics.Color.HSVToColor(hsv))
         } else {
             colors.primaryPurple
         }
 
         val built = PaletteMeshAssets(
-            rootBlobs = nodeColors.map { buildGaussianBlob(it, ROOT_BLOB_PIXELS, falloff = 4.5f, peakAlpha = 0.55f) },
-            softBlobs = nodeColors.map { buildGaussianBlob(it, SOFT_BLOB_PIXELS, falloff = 2.4f, peakAlpha = 0.55f) },
-            ultraSoftBlobs = nodeColors.map { buildGaussianBlob(it, SOFT_BLOB_PIXELS, falloff = 1.45f, peakAlpha = 0.50f) },
-            rootBase = buildGradientBase(nodeColors, colors.background, colors.isDark),
-            glassBase = buildGradientBase(nodeColors, fieldBase, colors.isDark),
+            nodeColors = nodeColors,
+            scrimColor = scrimBase,
+            rootBlobs = nodeColors.map { buildGaussianBlob(it, ROOT_BLOB_PIXELS, falloff = 3.0f, peakAlpha = 0.92f) },
+            softBlobs = nodeColors.map { buildGaussianBlob(it, SOFT_BLOB_PIXELS, falloff = 2.4f, peakAlpha = 0.72f) },
+            ultraSoftBlobs = nodeColors.map { buildGaussianBlob(it, SOFT_BLOB_PIXELS, falloff = 1.45f, peakAlpha = 0.55f) },
+            rootBase = buildGradientBase(nodeColors, colors.background),
+            glassBase = buildGradientBase(nodeColors, fieldBase),
             scrim = buildScrim(scrimBase),
             dividerColor = dividerColor,
             accentColor = accentColor
@@ -276,7 +345,8 @@ internal fun DrawScope.drawMeshLayer(
         image = base,
         dstOffset = IntOffset.Zero,
         dstSize = IntSize(w.toInt().coerceAtLeast(1), h.toInt().coerceAtLeast(1)),
-        alpha = baseAlpha
+        alpha = baseAlpha,
+        filterQuality = FilterQuality.High
     )
 
     val vw = if (viewportWidth > 0f) viewportWidth else w
@@ -308,7 +378,8 @@ internal fun DrawScope.drawMeshLayer(
             ),
             dstSize = IntSize(nodeW.toInt().coerceAtLeast(1), nodeH.toInt().coerceAtLeast(1)),
             alpha = (blobBaseAlpha * (0.80f + 0.20f * sin(ts + tb + index))).coerceIn(0f, 1f),
-            blendMode = nodeBlend
+            blendMode = nodeBlend,
+            filterQuality = FilterQuality.High
         )
     }
 }

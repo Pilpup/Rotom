@@ -732,3 +732,28 @@ fun GlassGlowButton(
         }
     }
 }
+
+/**
+ * Draws the subtle Crystal Glass status tint wash and right-side subsurface radial bloom matching
+ * My Attendance / My Applications status previews.
+ */
+fun Modifier.glassStatusAccent(accent: Color): Modifier = drawBehind {
+    if (size.width <= 0f || size.height <= 0f) return@drawBehind
+    drawRect(color = accent.copy(alpha = 0.045f))
+    withTransform({
+        translate(left = size.width * 0.90f, top = size.height * 0.50f)
+        scale(scaleX = size.width * 0.78f, scaleY = size.height * 1.25f, pivot = Offset.Zero)
+    }) {
+        drawCircle(
+            brush = Brush.radialGradient(
+                0.00f to accent.copy(alpha = 0.34f),
+                0.55f to accent.copy(alpha = 0.14f),
+                1.00f to Color.Transparent,
+                center = Offset.Zero,
+                radius = 1f
+            ),
+            radius = 1f,
+            center = Offset.Zero
+        )
+    }
+}

@@ -6,6 +6,7 @@ import com.college.core.ui.components.GlassGlowButton
 import com.college.core.ui.components.GlassSurface
 import com.college.core.ui.components.connectedCardSliceShape
 import com.college.core.ui.components.connectedSliceEdge
+import com.college.core.ui.components.glassStatusAccent
 import com.college.core.ui.components.oneUiSpringClickable
 import com.college.core.ui.components.profileAccentColor
 import com.college.core.ui.components.verticalEdgeFade
@@ -69,6 +70,8 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -143,43 +146,6 @@ internal fun formatSessionDateTime(raw: String?): String {
         }
     }
     return trimmed
-}
-
-// Read-only metadata island matching the island input styling
-@Composable
-internal fun AppDetailIsland(
-    label: String,
-    value: String,
-    modifier: Modifier = Modifier
-) {
-    GlassSurface(
-        modifier = modifier,
-        shape = RoundedCornerShape(22.dp)
-    ) {
-        Column(
-            modifier = Modifier
-                .padding(horizontal = 16.dp, vertical = 10.dp)
-                .fillMaxWidth()
-                .defaultMinSize(minHeight = 32.dp),
-            verticalArrangement = Arrangement.Center
-        ) {
-            Text(
-                text = label,
-                fontSize = 10.5.sp,
-                fontWeight = FontWeight.Medium,
-                color = AppTheme.colors.textSecondary
-            )
-            Spacer(modifier = Modifier.height(1.dp))
-            Text(
-                text = value.ifBlank { "—" },
-                fontSize = 14.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = AppTheme.colors.textPrimary,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-    }
 }
 
 // Filter dialog for past attendance sessions
@@ -699,72 +665,44 @@ internal fun SessionDetailScreen(
         contentPadding = PaddingValues(top = 18.dp, bottom = 48.dp)
     ) {
         item(key = "session_academic_details") {
-            // Details on top in same island format as while filling in before taking attendance
-            Column(
+            val dotParts = { items: List<String> ->
+                items.map { it.trim() }
+                    .filter { it.isNotBlank() && !it.equals("N/A", true) && !it.equals("NONE", true) && it != "—" }
+                    .joinToString(" · ")
+            }
+            val metaLine = dotParts(listOf(details.courseProgram, details.branch, details.semester))
+            val typeLine = dotParts(listOf(details.classType, details.batchType))
+            val subjectLine = dotParts(listOf(details.subjectName, details.unit))
+            val topicLine = dotParts(listOf(details.topicCovered))
+
+            GlassSurface(
+                shape = RoundedCornerShape(22.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(bottom = 14.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                    .padding(bottom = 14.dp)
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    AppDetailIsland(
-                        label = "Class Type",
-                        value = details.classType,
-                        modifier = Modifier.weight(1f)
-                    )
-                    AppDetailIsland(
-                        label = "Program",
-                        value = details.courseProgram,
-                        modifier = Modifier.weight(1f)
-                    )
+                    val detailLines = listOf(
+                        metaLine to 15.5.sp,
+                        typeLine to 13.5.sp,
+                        subjectLine to 13.5.sp,
+                        topicLine to 13.5.sp
+                    ).filter { it.first.isNotEmpty() }
+
+                    detailLines.forEach { (lineText, size) ->
+                        Text(
+                            text = lineText,
+                            fontSize = size,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color.White
+                        )
+                    }
                 }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    AppDetailIsland(
-                        label = "Branch",
-                        value = details.branch.ifBlank { "N/A" },
-                        modifier = Modifier.weight(1f)
-                    )
-                    AppDetailIsland(
-                        label = "Semester",
-                        value = details.semester,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    AppDetailIsland(
-                        label = "Batch",
-                        value = details.batchType,
-                        modifier = Modifier.weight(1f)
-                    )
-                    AppDetailIsland(
-                        label = "Unit",
-                        value = details.unit,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-
-                AppDetailIsland(
-                    label = "Subject Name",
-                    value = details.subjectName,
-                    modifier = Modifier.fillMaxWidth()
-                )
-
-                AppDetailIsland(
-                    label = "Topic Covered",
-                    value = details.topicCovered,
-                    modifier = Modifier.fillMaxWidth()
-                )
             }
         }
 
@@ -845,7 +783,7 @@ internal fun SessionDetailScreen(
 
                         val isPresent = isRecordPresent(rec)
                         val statusText = if (isPresent) "Present" else "Absent"
-                        val statusBg = if (isPresent) AppTheme.colors.primaryPurple else AppTheme.colors.accentOrange
+                        val statusColor = if (isPresent) AppTheme.colors.successGreen else AppTheme.colors.dangerRed
 
                         val rollNo = remember(rec) { getDisplayRollNo(rec) }
                         val shortRoll = remember(rollNo) { getRollNumberTwoDigits(rollNo) }
@@ -854,6 +792,10 @@ internal fun SessionDetailScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .glassStatusAccent(statusColor)
+                                .semantics(mergeDescendants = true) {
+                                    contentDescription = "$studentName, $statusText"
+                                }
                                 .padding(horizontal = 14.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -888,21 +830,6 @@ internal fun SessionDetailScreen(
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f)
                             )
-
-                            // Present or Absent status pill
-                            Surface(
-                                shape = RoundedCornerShape(6.dp),
-                                color = statusBg,
-                                border = null
-                            ) {
-                                Text(
-                                    text = statusText,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = Color.White
-                                )
-                            }
                         }
                     }
                 }

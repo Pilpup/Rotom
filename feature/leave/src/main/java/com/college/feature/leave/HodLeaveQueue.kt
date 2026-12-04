@@ -29,6 +29,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -37,6 +39,7 @@ import com.college.core.ui.components.AppDivider
 import com.college.core.ui.components.GlassSurface
 import com.college.core.ui.components.connectedCardSliceShape
 import com.college.core.ui.components.connectedSliceEdge
+import com.college.core.ui.components.glassStatusAccent
 import com.college.core.ui.components.verticalEdgeFade
 import com.college.core.ui.theme.AppTheme
 import com.college.feature.leave.network.LeaveApplicationResponse
@@ -237,17 +240,10 @@ private fun HodLeaveSkeletonRow(index: Int, totalCount: Int) {
             ) {
                 Box(
                     modifier = Modifier
-                        .fillMaxWidth(0.46f)
+                        .fillMaxWidth(0.52f)
                         .height(15.dp)
                         .alpha(pulse)
                         .background(AppTheme.colors.textSecondary.copy(alpha = 0.25f), RoundedCornerShape(7.dp))
-                )
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth(0.24f)
-                        .height(20.dp)
-                        .alpha(pulse)
-                        .background(AppTheme.colors.textSecondary.copy(alpha = 0.18f), RoundedCornerShape(10.dp))
                 )
             }
         }
@@ -261,6 +257,14 @@ private fun DepartmentLeavePreviewRow(
     totalCount: Int,
     onClick: () -> Unit
 ) {
+    val studentName = app.studentName?.takeIf { it.isNotBlank() } ?: "Student"
+    val statusUpper = app.status.uppercase(Locale.US)
+    val statusAccent = when (statusUpper) {
+        "APPROVED" -> AppTheme.colors.successGreen
+        "REJECTED" -> AppTheme.colors.dangerRed
+        else -> AppTheme.colors.warningAmber
+    }
+
     GlassSurface(
         shape = connectedCardSliceShape(index, totalCount, 22.dp),
         sliceEdge = connectedSliceEdge(index, totalCount),
@@ -273,40 +277,23 @@ private fun DepartmentLeavePreviewRow(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .glassStatusAccent(statusAccent)
+                    .semantics(mergeDescendants = true) {
+                        contentDescription = "$studentName, ${statusUpper.lowercase(Locale.US)}"
+                    }
                     .padding(horizontal = 18.dp, vertical = 15.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = app.studentName?.takeIf { it.isNotBlank() } ?: "Student",
+                    text = studentName,
                     fontSize = 15.5.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = AppTheme.colors.textPrimary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier
-                        .weight(1f)
-                        .padding(end = 12.dp)
+                    modifier = Modifier.fillMaxWidth()
                 )
-                HodPlainStatusText(app.status)
             }
         }
     }
-}
-
-@Composable
-private fun HodPlainStatusText(status: String) {
-    val upper = status.uppercase(Locale.US)
-    val (label, color) = when (upper) {
-        "PENDING" -> "Pending" to AppTheme.colors.warningAmber
-        "APPROVED" -> "Approved" to AppTheme.colors.successGreen
-        "REJECTED" -> "Rejected" to AppTheme.colors.dangerRed
-        else -> upper.lowercase(Locale.US).replaceFirstChar { it.titlecase(Locale.US) } to AppTheme.colors.textMuted
-    }
-    Text(
-        text = label,
-        fontSize = 12.5.sp,
-        fontWeight = FontWeight.SemiBold,
-        color = color
-    )
 }

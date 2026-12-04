@@ -7,9 +7,11 @@ import com.college.core.ui.components.GlassSurface
 import com.college.core.ui.components.connectedCardSliceShape
 import com.college.core.ui.components.connectedSliceEdge
 import com.college.core.ui.components.glassButtonTransition
+import com.college.core.ui.components.glassStatusAccent
 import com.college.core.ui.components.oneUiSpringClickable
 import com.college.core.ui.components.profileAccentColor
 import com.college.core.ui.theme.AppTheme
+import android.view.HapticFeedbackConstants
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.FastOutLinearInEasing
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -41,7 +43,6 @@ import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.filled.FactCheck
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.ArrowDropDown
-import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Edit
@@ -62,6 +63,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -71,6 +74,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -210,6 +214,13 @@ internal fun TeacherSection(
 ) {
     val scrollState = rememberScrollState()
     val scope = rememberCoroutineScope()
+    val view = LocalView.current
+
+    LaunchedEffect(finalizedRecords.isNotEmpty()) {
+        if (finalizedRecords.isNotEmpty()) {
+            view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+        }
+    }
 
     if (finalizedRecords.isNotEmpty()) {
         val (presentCount, absentCount) = remember(finalizedRecords) {
@@ -300,7 +311,6 @@ internal fun TeacherSection(
 
             // Unified attendee roster as connected One UI horizontal-shrinking glass slices
             val totalSlices = 1 + sortedDisplayList.size
-            val crystalAccent = profileAccentColor()
             LazyColumn(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -332,7 +342,10 @@ internal fun TeacherSection(
                             Box(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(16.dp))
-                                    .oneUiSpringClickable(pressScale = 0.93f) { onExportAttendance() }
+                                    .oneUiSpringClickable(pressScale = 0.93f) {
+                                        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                        onExportAttendance()
+                                    }
                                     .padding(horizontal = 8.dp, vertical = 4.dp),
                                 contentAlignment = Alignment.Center
                             ) {
@@ -352,9 +365,12 @@ internal fun TeacherSection(
                     key = { _, rec -> rec.id ?: rec.bleDeviceId }
                 ) { index, rec ->
                     val status = getRecordAuditStatus(rec)
-                    val isPresent = status == "Present"
-                    val isAbsent = status == "Absent"
                     val isUnverified = status == "Unverified"
+                    val statusColor = when (status) {
+                        "Present" -> AppTheme.colors.successGreen
+                        "Absent" -> AppTheme.colors.dangerRed
+                        else -> AppTheme.colors.warningAmber
+                    }
                     val rollNo = getDisplayRollNo(rec)
                     val twoDigitRoll = getRollNumberTwoDigits(rollNo)
                     val studentName = getDisplayStudentName(rec)
@@ -364,7 +380,10 @@ internal fun TeacherSection(
                         shape = connectedCardSliceShape(sliceIndex, totalSlices, 22.dp),
                         sliceEdge = connectedSliceEdge(sliceIndex, totalSlices),
                         sliceCornerRadius = 22.dp,
-                        onClick = if (isUnverified) ({ onVerifyStudent(rec) }) else null,
+                        onClick = if (isUnverified) ({
+                            view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                            onVerifyStudent(rec)
+                        }) else null,
                         enabled = isUnverified,
                         modifier = Modifier
                             .fillMaxWidth()
@@ -375,87 +394,40 @@ internal fun TeacherSection(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .glassStatusAccent(statusColor)
+                                    .semantics(mergeDescendants = true) {
+                                        contentDescription = "$studentName, $status"
+                                    }
                                     .padding(horizontal = 14.dp, vertical = 12.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
-                                Row(
-                                    modifier = Modifier.weight(1f),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                GlassSurface(
+                                    shape = CircleShape,
+                                    nested = true,
+                                    modifier = Modifier.size(38.dp)
                                 ) {
-                                    GlassSurface(
-                                        shape = CircleShape,
-                                        nested = true,
-                                        modifier = Modifier.size(38.dp)
+                                    Box(
+                                        modifier = Modifier.fillMaxSize(),
+                                        contentAlignment = Alignment.Center
                                     ) {
-                                        Box(
-                                            modifier = Modifier.fillMaxSize(),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            Text(
-                                                text = twoDigitRoll,
-                                                fontSize = 14.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                fontFamily = FontFamily.Monospace,
-                                                color = AppTheme.colors.textPrimary
-                                            )
-                                        }
-                                    }
-
-                                    Text(
-                                        text = studentName,
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 17.sp,
-                                        color = AppTheme.colors.textPrimary
-                                    )
-                                }
-
-                                when {
-                                    isPresent -> {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Default.Check,
-                                                contentDescription = null,
-                                                tint = AppTheme.colors.primaryPurple,
-                                                modifier = Modifier.size(15.dp)
-                                            )
-                                            Text(
-                                                text = "Present",
-                                                fontSize = 12.5.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                color = AppTheme.colors.primaryPurple
-                                            )
-                                        }
-                                    }
-                                    isAbsent -> {
                                         Text(
-                                            text = "Absent",
-                                            fontSize = 12.5.sp,
+                                            text = twoDigitRoll,
+                                            fontSize = 14.sp,
                                             fontWeight = FontWeight.Bold,
-                                            color = AppTheme.colors.textSecondary
+                                            fontFamily = FontFamily.Monospace,
+                                            color = AppTheme.colors.textPrimary
                                         )
                                     }
-                                    else -> {
-                                        GlassGlowButton(
-                                            onClick = { onVerifyStudent(rec) },
-                                            minHeight = 32.dp,
-                                            shape = RoundedCornerShape(22.dp),
-                                            glowColor = crystalAccent,
-                                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 5.dp)
-                                        ) {
-                                            Text(
-                                                text = "Unverified",
-                                                fontSize = 12.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                color = AppTheme.colors.textPrimary
-                                            )
-                                        }
-                                    }
                                 }
+
+                                Text(
+                                    text = studentName,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 17.sp,
+                                    color = AppTheme.colors.textPrimary,
+                                    modifier = Modifier.weight(1f)
+                                )
                             }
                         }
                     }
@@ -649,7 +621,10 @@ internal fun TeacherSection(
 
             // Cancel session button with dynamic profile accent inner glow
             GlassGlowButton(
-                onClick = onResetSession,
+                onClick = {
+                    view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                    onResetSession()
+                },
                 enabled = !isCancelling,
                 fillMaxWidth = true,
                 minHeight = 52.dp,

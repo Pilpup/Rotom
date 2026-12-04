@@ -1,14 +1,18 @@
 package com.college.core.ui.components
 
 import android.content.Context
+import android.graphics.Paint as AndroidPaint
+import android.graphics.RuntimeShader
 import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.os.Build
 import android.os.SystemClock
 import android.provider.Settings
 import android.view.Surface
 import android.view.WindowManager
+import androidx.annotation.RequiresApi
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
@@ -22,6 +26,11 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
@@ -35,6 +44,173 @@ import com.college.core.ui.theme.AppTheme
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlin.math.sqrt
+
+// Faithful continuous floating-point implementation of the drifting 5-blob mesh + scrim
+// with GPU triangular dithering to eliminate 8-bit OLED horizontal strips and radial steps.
+private const val LIQUID_MESH_AGSL = """
+uniform float2 uSize;
+uniform float3 uMotion; // x: flow, y: sway, z: breath
+uniform float2 uTilt;
+uniform float4 uBgColor;
+uniform float4 uScrimColor;
+uniform float4 uC0;
+uniform float4 uC1;
+uniform float4 uC2;
+uniform float4 uC3;
+uniform float4 uC4;
+
+float hash12(float2 p) {
+    float3 p3 = fract(float3(p.xyx) * 0.1031);
+    p3 += dot(p3, p3.yzx + 33.33);
+    return fract((p3.x + p3.y) * p3.z);
+}
+
+float3 blendBlob(
+    float3 col,
+    float2 fragCoord,
+    float2 res,
+    float span,
+    float ts,
+    float tb,
+    float flow,
+    float2 dir,
+    float2 perp,
+    float breathing,
+    float idx,
+    float3 blobColor
+) {
+    float raw = flow + idx * 0.2;
+    float progress = raw - floor(raw);
+    float travel = (progress * 2.2 - 1.1) * span;
+    float sideways = 0.10 * span * sin(ts + idx * 1.7);
+    float2 center = 0.5 * res + dir * travel + perp * sideways;
+
+    float stretchX = 1.0 + 0.14 * sin(ts * 0.61 + idx);
+    float stretchY = 1.0 + 0.12 * cos(ts * 0.73 + idx);
+    float2 halfExt = 0.5 * span * 0.672 * breathing * float2(stretchX, stretchY);
+
+    float2 d = (fragCoord - center) / max(halfExt, float2(1.0));
+    float r2 = dot(d, d);
+    if (r2 >= 1.0) return col;
+
+    float dist = sqrt(r2);
+    float edgeMask = 1.0 - smoothstep(0.55, 1.0, dist);
+    float shape = 0.92 * exp(-3.0 * r2) * edgeMask;
+    float alphaMul = clamp(0.42 * (0.80 + 0.20 * sin(ts + tb + idx)), 0.0, 1.0);
+    float3 srcPremul = blobColor * (alphaMul * shape);
+    return srcPremul + col * (1.0 - srcPremul);
+}
+
+half4 main(float2 fragCoord) {
+    float2 res = max(uSize, float2(1.0, 1.0));
+    float span = max(res.x, res.y);
+
+    // Exact rootBase 3-stop vertical gradient evaluated in continuous floating point
+    float vGrad = clamp(fragCoord.y / res.y, 0.0, 1.0);
+    float3 baseTop = mix(uBgColor.rgb, uC0.rgb, 0.17);
+    float3 baseMid = mix(uBgColor.rgb, uC2.rgb, 0.12);
+    float3 baseBot = mix(uBgColor.rgb, uC1.rgb, 0.15);
+    float3 col = (vGrad < 0.5)
+        ? mix(baseTop, baseMid, vGrad * 2.0)
+        : mix(baseMid, baseBot, (vGrad - 0.5) * 2.0);
+
+    float flow = uMotion.x;
+    float ts = 6.2831853 * uMotion.y;
+    float tb = 6.2831853 * uMotion.z;
+    float2 dir = uTilt;
+    float2 perp = float2(-dir.y, dir.x);
+    float breathing = 1.0 + 0.18 * sin(tb);
+
+    col = blendBlob(col, fragCoord, res, span, ts, tb, flow, dir, perp, breathing, 0.0, uC0.rgb);
+    col = blendBlob(col, fragCoord, res, span, ts, tb, flow, dir, perp, breathing, 1.0, uC1.rgb);
+    col = blendBlob(col, fragCoord, res, span, ts, tb, flow, dir, perp, breathing, 2.0, uC2.rgb);
+    col = blendBlob(col, fragCoord, res, span, ts, tb, flow, dir, perp, breathing, 3.0, uC3.rgb);
+    col = blendBlob(col, fragCoord, res, span, ts, tb, flow, dir, perp, breathing, 4.0, uC4.rgb);
+
+    // Exact top/bottom scrim overlay evaluated continuously
+    float scrimAlpha = (vGrad < 0.35)
+        ? mix(0.88, 0.0, vGrad / 0.35)
+        : mix(0.0, 0.72, (vGrad - 0.35) / 0.65);
+    col = mix(col, uScrimColor.rgb, scrimAlpha);
+
+    // Continuous GPU triangular dithering (+/- 1.2 LSB) prevents 8-bit OLED banding
+    float dither = (hash12(fragCoord) - hash12(fragCoord + float2(17.3, 41.7))) * (1.2 / 255.0);
+    col = clamp(col + dither, 0.0, 1.0);
+    return half4(half3(col), 1.0);
+}
+"""
+
+private object LiquidMeshCapability {
+    @Volatile
+    private var supported: Boolean? = null
+
+    val isSupported: Boolean
+        get() {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return false
+            supported?.let { return it }
+            return LiquidMeshApi33.probe().also { supported = it }
+        }
+}
+
+@RequiresApi(Build.VERSION_CODES.TIRAMISU)
+private object LiquidMeshApi33 {
+    fun probe(): Boolean = try {
+        RuntimeShader(LIQUID_MESH_AGSL).hashCode() != 0
+    } catch (_: Throwable) {
+        false
+    }
+}
+
+@RequiresApi(Build.VERSION_CODES.TIRAMISU)
+private class LiquidMeshRenderer {
+    private val shader = runCatching { RuntimeShader(LIQUID_MESH_AGSL) }.getOrNull()
+    private val paint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG)
+
+    val isAvailable: Boolean
+        get() = shader != null
+
+    fun draw(
+        drawScope: DrawScope,
+        bg: Color,
+        scrimColor: Color,
+        nodeColors: List<Color>,
+        flow: Float,
+        sway: Float,
+        breath: Float,
+        gx: Float,
+        gy: Float
+    ) {
+        val active = shader ?: return
+        val w = drawScope.size.width
+        val h = drawScope.size.height
+        if (w <= 0f || h <= 0f || nodeColors.isEmpty()) return
+
+        fun Color.setOn(name: String) {
+            val argb = this.toArgb()
+            active.setFloatUniform(
+                name,
+                android.graphics.Color.red(argb) / 255f,
+                android.graphics.Color.green(argb) / 255f,
+                android.graphics.Color.blue(argb) / 255f,
+                1f
+            )
+        }
+
+        active.setFloatUniform("uSize", w, h)
+        active.setFloatUniform("uMotion", flow, sway, breath)
+        active.setFloatUniform("uTilt", gx, gy)
+        bg.setOn("uBgColor")
+        scrimColor.setOn("uScrimColor")
+        nodeColors[0 % nodeColors.size].setOn("uC0")
+        nodeColors[1 % nodeColors.size].setOn("uC1")
+        nodeColors[2 % nodeColors.size].setOn("uC2")
+        nodeColors[3 % nodeColors.size].setOn("uC3")
+        nodeColors[4 % nodeColors.size].setOn("uC4")
+
+        paint.shader = active
+        drawScope.drawContext.canvas.nativeCanvas.drawRect(0f, 0f, w, h, paint)
+    }
+}
 
 // Strong low-pass: ~3 s to settle. Slow enough that spinning the phone does
 // not make the nodes juggle.
@@ -224,8 +400,8 @@ fun AnimatedProfileBackground(
         }
     }
 
-    val blobBaseAlpha = if (colors.isDark) 0.42f else 0.23f
-    val nodeBlend = if (colors.isDark) BlendMode.Screen else BlendMode.SrcOver
+    val blobBaseAlpha = 0.42f
+    val nodeBlend = BlendMode.Screen
 
     val sizeRecorder = if (shouldDrive) {
         Modifier.onGloballyPositioned { coords ->
@@ -236,32 +412,57 @@ fun AnimatedProfileBackground(
         }
     } else Modifier
 
+    val meshRenderer = remember {
+        if (LiquidMeshCapability.isSupported &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+        ) {
+            LiquidMeshRenderer().takeIf { it.isAvailable }
+        } else {
+            null
+        }
+    }
+
     Box(
         modifier = (if (fill) modifier.fillMaxSize() else modifier)
             .then(sizeRecorder)
             .drawBehind {
-                drawMeshLayer(
-                    base = assets.rootBase,
-                    blobs = assets.rootBlobs,
-                    baseAlpha = 1f,
-                    blobBaseAlpha = blobBaseAlpha,
-                    nodeBlend = nodeBlend,
-                    flow = activeEngine.flow,
-                    sway = activeEngine.sway,
-                    breath = activeEngine.breath,
-                    gx = activeEngine.gx,
-                    gy = activeEngine.gy,
-                    viewportWidth = size.width,
-                    viewportHeight = size.height,
-                    offsetX = 0f,
-                    offsetY = 0f
-                )
+                if (meshRenderer != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    meshRenderer.draw(
+                        drawScope = this,
+                        bg = colors.background,
+                        scrimColor = assets.scrimColor,
+                        nodeColors = assets.nodeColors,
+                        flow = activeEngine.flow,
+                        sway = activeEngine.sway,
+                        breath = activeEngine.breath,
+                        gx = activeEngine.gx,
+                        gy = activeEngine.gy
+                    )
+                } else {
+                    drawMeshLayer(
+                        base = assets.rootBase,
+                        blobs = assets.rootBlobs,
+                        baseAlpha = 1f,
+                        blobBaseAlpha = blobBaseAlpha,
+                        nodeBlend = nodeBlend,
+                        flow = activeEngine.flow,
+                        sway = activeEngine.sway,
+                        breath = activeEngine.breath,
+                        gx = activeEngine.gx,
+                        gy = activeEngine.gy,
+                        viewportWidth = size.width,
+                        viewportHeight = size.height,
+                        offsetX = 0f,
+                        offsetY = 0f
+                    )
 
-                drawImage(
-                    image = assets.scrim,
-                    dstOffset = IntOffset.Zero,
-                    dstSize = IntSize(size.width.toInt().coerceAtLeast(1), size.height.toInt().coerceAtLeast(1))
-                )
+                    drawImage(
+                        image = assets.scrim,
+                        dstOffset = IntOffset.Zero,
+                        dstSize = IntSize(size.width.toInt().coerceAtLeast(1), size.height.toInt().coerceAtLeast(1)),
+                        filterQuality = FilterQuality.High
+                    )
+                }
 
                 drawRect(
                     brush = noiseBrush,

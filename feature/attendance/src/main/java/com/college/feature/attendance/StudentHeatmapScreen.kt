@@ -2,9 +2,11 @@ package com.college.feature.attendance
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
@@ -35,12 +37,14 @@ import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.FilterList
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -50,6 +54,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -57,6 +62,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.rotate
+import kotlinx.coroutines.launch
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -86,7 +93,6 @@ import com.college.core.ui.components.GlassPullToRefreshContainer
 import com.college.core.ui.components.GlassSurface
 import com.college.core.ui.components.connectedCardSliceShape
 import com.college.core.ui.components.connectedSliceEdge
-import com.college.core.ui.components.mixGlassColor
 import com.college.core.ui.components.profileAccentColor
 import com.college.core.ui.components.rememberCollapsingHeaderState
 import com.college.core.ui.components.verticalEdgeFade
@@ -408,8 +414,11 @@ fun StudentAttendanceHeatmapScreen(
                                 }
                                 val activeDay = selectedDate ?: heatmap.endDate
                                 val daySessions = selection.sessionsByDate[activeDay].orEmpty()
+                                val listState = rememberLazyListState()
+                                val scope = rememberCoroutineScope()
 
                                 LazyColumn(
+                                    state = listState,
                                     modifier = Modifier.fillMaxSize(),
                                     contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 18.dp, bottom = 48.dp)
                                 ) {
@@ -448,7 +457,17 @@ fun StudentAttendanceHeatmapScreen(
                             isStatsExpanded = isStatsExpanded,
                             onToggleStats = { isStatsExpanded = !isStatsExpanded },
                             accent = accent,
-                            onSelectDate = { tappedDate -> selectedDate = tappedDate },
+                            onSelectDate = { tappedDate ->
+                                selectedDate = tappedDate
+                                val dayHeaderIndex = (if (errorMsg != null) 1 else 0) +
+                                    (if (heatmap.courses.isNotEmpty()) 1 else 0) + 1
+                                val headerVisible = listState.layoutInfo.visibleItemsInfo.any {
+                                    it.index == dayHeaderIndex
+                                }
+                                if (!headerVisible) {
+                                    scope.launch { listState.animateScrollToItem(dayHeaderIndex) }
+                                }
+                            },
                             modifier = Modifier.padding(bottom = 12.dp)
                         )
                     }
@@ -860,7 +879,10 @@ private fun HeatmapGridCard(
     }
 
     GlassSurface(
-        onClick = onToggleStats,
+        onClick = {
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            onToggleStats()
+        },
         shape = RoundedCornerShape(22.dp),
         modifier = modifier.fillMaxWidth()
     ) {
@@ -923,7 +945,7 @@ private fun HeatmapGridCard(
                                                 Spacer(modifier = Modifier.size(cellSize))
                                             } else {
                                                 val snap = snapshotsByDate[dateStr]
-                                                val fill = heatmapCellFillColor(snap, accent)
+                                                val fill = heatmapCellFillColor(snap)
                                                 val isSelected = dateStr == selectedDate
                                                 val cellDesc = buildCellDescription(dateStr, snap)
 
@@ -961,12 +983,25 @@ private fun HeatmapGridCard(
 
             Spacer(modifier = Modifier.height(12.dp))
 
-            // Borderless legend row: Less -> More ramp (absent & leave count as neutral base)
+            // Expand stats chevron + borderless legend row: Less -> More ramp
+            val chevronRotation by animateFloatAsState(
+                targetValue = if (isStatsExpanded) 180f else 0f,
+                animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
+                label = "heatmap_stats_chevron"
+            )
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End,
+                horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                Icon(
+                    imageVector = Icons.Default.KeyboardArrowDown,
+                    contentDescription = if (isStatsExpanded) "Collapse stats" else "Expand stats",
+                    tint = colors.textSecondary.copy(alpha = 0.65f),
+                    modifier = Modifier
+                        .size(16.dp)
+                        .rotate(chevronRotation)
+                )
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(3.dp),
                     verticalAlignment = Alignment.CenterVertically
@@ -977,13 +1012,7 @@ private fun HeatmapGridCard(
                         color = colors.textSecondary.copy(alpha = 0.78f),
                         modifier = Modifier.padding(end = 2.dp)
                     )
-                    listOf(
-                        HEATMAP_EMPTY_TILE_COLOR,
-                        accent.copy(alpha = 0.26f),
-                        accent.copy(alpha = 0.48f),
-                        accent.copy(alpha = 0.76f),
-                        mixGlassColor(accent, Color.White, 0.22f)
-                    ).forEach { fill ->
+                    (listOf(HEATMAP_EMPTY_TILE_COLOR) + GITHUB_HEAT_GREENS).forEach { fill ->
                         Box(
                             modifier = Modifier
                                 .size(11.dp)
@@ -1003,13 +1032,13 @@ private fun HeatmapGridCard(
             AnimatedVisibility(
                 visible = isStatsExpanded,
                 enter = expandVertically(
-                    animationSpec = tween(durationMillis = 200),
+                    animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
                     expandFrom = Alignment.Top
                 ) + fadeIn(animationSpec = tween(durationMillis = 180)),
                 exit = shrinkVertically(
-                    animationSpec = tween(durationMillis = 170),
+                    animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
                     shrinkTowards = Alignment.Top
-                ) + fadeOut(animationSpec = tween(durationMillis = 130))
+                ) + fadeOut(animationSpec = tween(durationMillis = 140))
             ) {
                 HeatmapSummaryContent(
                     summary = summary,
@@ -1022,19 +1051,18 @@ private fun HeatmapGridCard(
 
 private val HEATMAP_EMPTY_TILE_COLOR = Color.Black.copy(alpha = 0.42f)
 
-private fun heatmapCellFillColor(
-    snapshot: HeatmapDaySnapshot?,
-    accent: Color
-): Color {
+private val GITHUB_HEAT_GREENS = listOf(
+    Color(0xFF0E4429),
+    Color(0xFF006D32),
+    Color(0xFF26A641),
+    Color(0xFF39D353)
+)
+
+private fun heatmapCellFillColor(snapshot: HeatmapDaySnapshot?): Color {
     if (snapshot == null || snapshot.totalSessionsCount == 0 || snapshot.presentCount == 0) {
         return HEATMAP_EMPTY_TILE_COLOR
     }
-    return when (snapshot.level) {
-        1 -> accent.copy(alpha = 0.26f)
-        2 -> accent.copy(alpha = 0.48f)
-        3 -> accent.copy(alpha = 0.76f)
-        else -> mixGlassColor(accent, Color.White, 0.22f)
-    }
+    return GITHUB_HEAT_GREENS[(snapshot.level - 1).coerceIn(0, GITHUB_HEAT_GREENS.lastIndex)]
 }
 
 private fun buildCellDescription(dateStr: String, snapshot: HeatmapDaySnapshot?): String {

@@ -2,7 +2,6 @@ package com.college.feature.leave
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.AnimationVector2D
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -73,9 +72,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -361,9 +364,7 @@ fun LeaveApplicationForm(
                 // --- Inline overlap error ---------------------------------------
                 if (overlapWith != null) {
                     Text(
-                        text = "Overlaps your ${overlapWith.status.lowercase(Locale.US)} leave " +
-                                "(${prettyLeaveDate(overlapWith.fromDate)} → ${prettyLeaveDate(overlapWith.toDate)}). " +
-                                "Pick different dates or cancel that request.",
+                        text = "Overlapping with other applications :(",
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Medium,
                         color = AppTheme.colors.dangerRed
@@ -755,9 +756,17 @@ private class CardLayoutBounds {
     var size: IntSize = IntSize.Zero
 }
 
+internal fun sortLeaveHistoryApplications(
+    applications: List<LeaveApplicationResponse>
+): List<LeaveApplicationResponse> = applications.sortedWith(
+    compareBy<LeaveApplicationResponse> {
+        if (it.status.equals("PENDING", ignoreCase = true)) 0 else 1
+    }.thenByDescending { it.createdAt ?: "" }
+)
+
 // ---------------------------------------------------------------------------
-// Leave history: list of applications with status badges, expandable reviewer
-// feedback, and hold-to-drag-to-top cancellation for pending requests.
+// Leave history: list of applications with expandable status/feedback, and
+// hold-to-drag-to-top cancellation/deletion from the database.
 // ---------------------------------------------------------------------------
 @Composable
 internal fun LeaveHistoryTracker(
@@ -769,9 +778,9 @@ internal fun LeaveHistoryTracker(
     dropZoneCenterY: Float,
     modifier: Modifier = Modifier
 ) {
-    // Newest first by applied/created time
+    // Pending applications always stay on top, newest first within each group
     val ordered = remember(applications) {
-        applications.sortedByDescending { it.createdAt ?: "" }
+        sortLeaveHistoryApplications(applications)
     }
 
     if (!isLoading && ordered.isEmpty()) return
@@ -814,8 +823,7 @@ private fun LeaveHistoryCard(
     onCancel: () -> Unit
 ) {
     val haptic = LocalHapticFeedback.current
-    val isPending = app.status.equals("PENDING", true)
-    val canDragCancel = isPending && !isCancelling
+    val canDragCancel = !isCancelling
     val bounds = remember { CardLayoutBounds() }
     val isDetached = dragState.floatingApp?.id == app.id
 
@@ -829,7 +837,7 @@ private fun LeaveHistoryCard(
             .pointerInput(app.id, canDragCancel, dropZoneCenterY) {
                 if (!canDragCancel) return@pointerInput
                 awaitEachGesture {
-                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
                     if (dragState.floatingApp != null) return@awaitEachGesture
 
                     val holdMs = 260L
@@ -840,9 +848,9 @@ private fun LeaveHistoryCard(
 
                     while (System.currentTimeMillis() - startTimeMs < holdMs) {
                         val remainingMs = (holdMs - (System.currentTimeMillis() - startTimeMs)).coerceAtLeast(1L)
-                        val event = withTimeoutOrNull(remainingMs) { awaitPointerEvent() } ?: break
+                        val event = withTimeoutOrNull(remainingMs) { awaitPointerEvent(PointerEventPass.Initial) } ?: break
                         val change = event.changes.firstOrNull { it.id == down.id }
-                        if (change == null || !change.pressed || change.isConsumed) {
+                        if (change == null || !change.pressed) {
                             aborted = true
                             break
                         }
@@ -854,6 +862,7 @@ private fun LeaveHistoryCard(
 
                     if (aborted || dragState.floatingApp != null) return@awaitEachGesture
 
+                    down.consume()
                     dragState.cardTopLeftInRoot = bounds.posInRoot
                     dragState.cardSize = bounds.size
                     dragState.floatingApp = app
@@ -866,7 +875,7 @@ private fun LeaveHistoryCard(
 
                     try {
                         while (true) {
-                            val event = awaitPointerEvent()
+                            val event = awaitPointerEvent(PointerEventPass.Initial)
                             val change = event.changes.firstOrNull { it.id == down.id } ?: break
                             if (!change.pressed) {
                                 change.consume()
@@ -933,15 +942,44 @@ internal fun LeaveHistoryCardContent(
     val hasFeedback = !app.reviewComment.isNullOrBlank()
     val hasExpandableDetails = app.reason.isNotBlank() || hasFeedback
     val isRejected = app.status.equals("REJECTED", true)
+    val statusAccent = when (app.status.uppercase(Locale.US)) {
+        "APPROVED" -> AppTheme.colors.successGreen
+        "REJECTED" -> AppTheme.colors.dangerRed
+        else -> AppTheme.colors.warningAmber
+    }
 
     GlassSurface(
         shape = RoundedCornerShape(22.dp),
-        onClick = if (interactive && hasExpandableDetails) {
+        onClick = if (interactive) {
             { detailsExpanded = !detailsExpanded }
         } else null,
-        modifier = modifier.fillMaxWidth().animateContentSize()
+        modifier = modifier.fillMaxWidth()
     ) {
-        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .drawBehind {
+                    if (size.width <= 0f || size.height <= 0f) return@drawBehind
+                    drawRect(color = statusAccent.copy(alpha = 0.045f))
+                    withTransform({
+                        translate(left = size.width * 0.90f, top = size.height * 0.50f)
+                        scale(scaleX = size.width * 0.78f, scaleY = size.height * 1.25f, pivot = Offset.Zero)
+                    }) {
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                0.00f to statusAccent.copy(alpha = 0.34f),
+                                0.55f to statusAccent.copy(alpha = 0.14f),
+                                1.00f to Color.Transparent,
+                                center = Offset.Zero,
+                                radius = 1f
+                            ),
+                            radius = 1f,
+                            center = Offset.Zero
+                        )
+                    }
+                }
+                .padding(16.dp)
+        ) {
             // Header: date range with status badge and expand chevron
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -956,8 +994,14 @@ internal fun LeaveHistoryCardContent(
                     color = AppTheme.colors.textPrimary,
                     modifier = Modifier.weight(1f)
                 )
-                LeaveStatusBadge(app.status)
-                if (hasExpandableDetails) {
+                AnimatedVisibility(
+                    visible = detailsExpanded,
+                    enter = fadeIn(tween(150)),
+                    exit = fadeOut(tween(120))
+                ) {
+                    LeaveStatusBadge(app.status)
+                }
+                if (interactive) {
                     Icon(
                         imageVector = if (detailsExpanded) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown,
                         contentDescription = if (detailsExpanded) "Collapse details" else "Expand details",
@@ -970,10 +1014,11 @@ internal fun LeaveHistoryCardContent(
             // Reason and optional reviewer feedback reveal only when the application is pressed
             AnimatedVisibility(
                 visible = detailsExpanded && hasExpandableDetails,
-                enter = expandVertically(tween(150)) + fadeIn(tween(120)),
-                exit = shrinkVertically(tween(150)) + fadeOut(tween(120))
+                enter = expandVertically(tween(220, easing = FastOutSlowInEasing)) + fadeIn(tween(180)),
+                exit = shrinkVertically(tween(180, easing = FastOutSlowInEasing)) + fadeOut(tween(140))
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Spacer(modifier = Modifier.height(0.dp))
                     GlassDivider()
 
                     if (app.reason.isNotBlank()) {
@@ -996,7 +1041,7 @@ internal fun LeaveHistoryCardContent(
                                     Text(
                                         text = "HOD feedback",
                                         fontSize = 12.sp,
-                                        fontWeight = FontWeight.Bold,
+                                        fontWeight = FontWeight.SemiBold,
                                         color = AppTheme.colors.textSecondary
                                     )
                                     Spacer(modifier = Modifier.weight(1f))
@@ -1010,15 +1055,15 @@ internal fun LeaveHistoryCardContent(
                             }
                             Text(
                                 text = app.reviewComment.orEmpty(),
-                                fontSize = 13.sp,
-                                fontWeight = if (isRejected) FontWeight.SemiBold else FontWeight.Normal,
+                                fontSize = 13.5.sp,
+                                fontWeight = if (isRejected) FontWeight.Medium else FontWeight.Normal,
                                 color = if (isRejected) Color.White else AppTheme.colors.textPrimary,
                                 maxLines = if (feedbackExpanded) Int.MAX_VALUE else 2
                             )
                             AnimatedVisibility(
                                 visible = feedbackExpanded,
-                                enter = expandVertically(tween(150)) + fadeIn(tween(120)),
-                                exit = shrinkVertically(tween(150)) + fadeOut(tween(120))
+                                enter = expandVertically(tween(220, easing = FastOutSlowInEasing)) + fadeIn(tween(180)),
+                                exit = shrinkVertically(tween(180, easing = FastOutSlowInEasing)) + fadeOut(tween(140))
                             ) {
                                 val reviewerLine = remember(app.reviewerName, app.reviewedAt) {
                                     buildString {
@@ -1040,32 +1085,50 @@ internal fun LeaveHistoryCardContent(
                         }
 
                         if (isRejected) {
+                            val danger = AppTheme.colors.dangerRed
                             GlassSurface(
                                 shape = feedbackShape,
-                                border = BorderStroke(2.dp, AppTheme.colors.dangerRed),
+                                nested = true,
                                 onClick = { feedbackExpanded = !feedbackExpanded },
                                 modifier = feedbackModifier
                             ) {
-                                Box(
-                                    modifier = Modifier
-                                        .matchParentSize()
-                                        .background(AppTheme.colors.dangerRed.copy(alpha = 0.12f))
-                                )
                                 Column(
-                                    modifier = Modifier.padding(10.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .drawBehind {
+                                            if (size.width <= 0f || size.height <= 0f) return@drawBehind
+                                            drawRect(color = danger.copy(alpha = 0.045f))
+                                            withTransform({
+                                                translate(left = size.width * 0.90f, top = size.height * 0.50f)
+                                                scale(scaleX = size.width * 0.78f, scaleY = size.height * 1.25f, pivot = Offset.Zero)
+                                            }) {
+                                                drawCircle(
+                                                    brush = Brush.radialGradient(
+                                                        0.00f to danger.copy(alpha = 0.34f),
+                                                        0.55f to danger.copy(alpha = 0.14f),
+                                                        1.00f to Color.Transparent,
+                                                        center = Offset.Zero,
+                                                        radius = 1f
+                                                    ),
+                                                    radius = 1f,
+                                                    center = Offset.Zero
+                                                )
+                                            }
+                                        }
+                                        .padding(12.dp),
                                     verticalArrangement = Arrangement.spacedBy(4.dp),
                                     content = feedbackContent
                                 )
                             }
                         } else {
-                            Surface(
+                            GlassSurface(
                                 shape = feedbackShape,
-                                color = AppTheme.colors.background,
-                                border = BorderStroke(1.dp, AppTheme.colors.surfaceBorder.copy(alpha = 0.4f)),
-                                modifier = feedbackModifier.clickable { feedbackExpanded = !feedbackExpanded }
+                                nested = true,
+                                onClick = { feedbackExpanded = !feedbackExpanded },
+                                modifier = feedbackModifier
                             ) {
                                 Column(
-                                    modifier = Modifier.padding(10.dp),
+                                    modifier = Modifier.padding(12.dp),
                                     verticalArrangement = Arrangement.spacedBy(4.dp),
                                     content = feedbackContent
                                 )
@@ -1078,38 +1141,22 @@ internal fun LeaveHistoryCardContent(
     }
 }
 
-// Status badge: plain "Pending" text for pending items; translucent capsule for decided items.
+// Clean plain-text status matching HOD Leave Approvals styling across the entire leave flow
 @Composable
 internal fun LeaveStatusBadge(status: String) {
     val upper = status.uppercase(Locale.US)
-    if (upper == "PENDING") {
-        Text(
-            text = "Pending",
-            fontSize = 12.sp,
-            fontWeight = FontWeight.SemiBold,
-            color = AppTheme.colors.warningAmber
-        )
-        return
+    val (label, tone) = when (upper) {
+        "PENDING" -> "Pending" to AppTheme.colors.warningAmber
+        "APPROVED" -> "Approved" to AppTheme.colors.successGreen
+        "REJECTED" -> "Rejected" to AppTheme.colors.dangerRed
+        else -> upper.lowercase(Locale.US).replaceFirstChar { it.titlecase(Locale.US) } to AppTheme.colors.textMuted
     }
-    val tone = when (upper) {
-        "APPROVED" -> AppTheme.colors.successGreen
-        "REJECTED" -> AppTheme.colors.dangerRed
-        else -> AppTheme.colors.textMuted
-    }
-    Box(
-        modifier = Modifier
-            .clip(RoundedCornerShape(100.dp))
-            .background(tone.copy(alpha = 0.14f))
-            .border(0.75.dp, tone.copy(alpha = 0.45f), RoundedCornerShape(100.dp))
-            .padding(horizontal = 9.dp, vertical = 3.dp)
-    ) {
-        Text(
-            text = upper,
-            fontSize = 10.sp,
-            fontWeight = FontWeight.Bold,
-            color = tone
-        )
-    }
+    Text(
+        text = label,
+        fontSize = 12.5.sp,
+        fontWeight = FontWeight.SemiBold,
+        color = tone
+    )
 }
 
 // Pulsing glassy placeholder card shown while history loads

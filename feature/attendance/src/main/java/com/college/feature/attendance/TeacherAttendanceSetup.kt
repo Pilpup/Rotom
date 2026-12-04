@@ -7,6 +7,7 @@ import com.college.core.ui.components.oneUiSpringClickable
 import com.college.core.ui.components.profileAccentColor
 import com.college.core.ui.components.verticalEdgeFade
 import com.college.core.ui.theme.AppTheme
+import android.view.HapticFeedbackConstants
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.FastOutLinearInEasing
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -65,6 +66,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -271,6 +273,7 @@ internal fun TakeAttendanceSelectionView(
     availableCourses: List<CourseResponse> = emptyList(),
     onSnapHeaderUp: () -> Boolean = { false }
 ) {
+    val view = LocalView.current
     var classType by remember { mutableStateOf("Regular") }
     var courseProgram by remember { mutableStateOf("") }
     var branch by remember { mutableStateOf("") }
@@ -542,7 +545,10 @@ internal fun TakeAttendanceSelectionView(
             selectedUnit != "NONE" &&
             (availableTopics.isEmpty() || topicCovered != "NONE")
         GlassGlowButton(
-            onClick = onStartSession,
+            onClick = {
+                view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                onStartSession()
+            },
             enabled = canStart,
             fillMaxWidth = true,
             minHeight = 52.dp,

@@ -285,8 +285,8 @@ async def list_department_leave_applications(
     ]
 
 
-# Student withdrawal: allowed ONLY while the request is still PENDING.
-# Cancelled applications are removed from the database entirely.
+# Student withdrawal / cleanup: allowed for pending, approved, or rejected requests
+# belonging to the student. Deleted rows are removed from the database entirely.
 @router.post(
     "/applications/{application_id}/cancel",
     status_code=status.HTTP_204_NO_CONTENT,
@@ -310,18 +310,17 @@ async def cancel_leave_application(
             detail="You can only cancel your own leave applications",
         )
 
-    # Atomic delete: only a still-PENDING request can be withdrawn.
-    cancel_result = await db.execute(
+    delete_result = await db.execute(
         delete(LeaveApplication).where(
             LeaveApplication.id == application_id,
-            LeaveApplication.status == "PENDING",
+            LeaveApplication.student_id == current_user.id,
         )
     )
-    if cancel_result.rowcount == 0:
+    if delete_result.rowcount == 0:
         await db.rollback()
         raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="Only pending applications can be cancelled",
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Leave application not found",
         )
     await db.commit()
     return None

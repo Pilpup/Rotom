@@ -1,8 +1,10 @@
 package com.college.feature.library
 
 import android.content.res.Configuration
+import android.view.HapticFeedbackConstants
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
@@ -849,6 +851,7 @@ private fun BookSliceItem(
     onEdit: (Book) -> Unit = {},
     onDelete: (Book) -> Unit = {}
 ) {
+    val view = LocalView.current
     var expanded by remember(book.id) { mutableStateOf(false) }
     val rowInteraction = remember { MutableInteractionSource() }
     val rowPressed by rememberLatchedPressedState(rowInteraction)
@@ -863,7 +866,10 @@ private fun BookSliceItem(
         sliceEdge = connectedSliceEdge(index, totalCount),
         sliceCornerRadius = 22.dp,
         interactionSource = rowInteraction,
-        onClick = { expanded = !expanded },
+        onClick = {
+            view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+            expanded = !expanded
+        },
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
@@ -897,6 +903,7 @@ private fun BookRow(
     onEdit: (Book) -> Unit = {},
     onDelete: (Book) -> Unit = {}
 ) {
+    val view = LocalView.current
     val colors = AppTheme.colors
     val badgeAccent = if (book.availableCopies > 0) colors.featureLibrary else colors.accentOrange
 
@@ -975,10 +982,10 @@ private fun BookRow(
         // Modifier.animateContentSize() node-reuse stale-height bugs when scrolling off-screen.
         AnimatedVisibility(
             visible = expanded,
-            enter = expandVertically(animationSpec = tween(durationMillis = 150)) +
-                fadeIn(animationSpec = tween(durationMillis = 120)),
-            exit = shrinkVertically(animationSpec = tween(durationMillis = 150)) +
-                fadeOut(animationSpec = tween(durationMillis = 120))
+            enter = expandVertically(animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing)) +
+                fadeIn(animationSpec = tween(durationMillis = 180)),
+            exit = shrinkVertically(animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing)) +
+                fadeOut(animationSpec = tween(durationMillis = 140))
         ) {
             Column(
                 modifier = Modifier
@@ -1141,7 +1148,10 @@ private fun BookRow(
                     if (staffControls) {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedButton(
-                                onClick = { onEdit(book) },
+                                onClick = {
+                                    view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                    onEdit(book)
+                                },
                                 shape = RoundedCornerShape(12.dp),
                                 border = BorderStroke(1.dp, AppTheme.colors.surfaceBorder),
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
@@ -1161,7 +1171,10 @@ private fun BookRow(
                                 )
                             }
                             OutlinedButton(
-                                onClick = { onDelete(book) },
+                                onClick = {
+                                    view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                                    onDelete(book)
+                                },
                                 shape = RoundedCornerShape(12.dp),
                                 border = BorderStroke(1.dp, AppTheme.colors.dangerRed.copy(alpha = 0.6f)),
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
@@ -1187,7 +1200,10 @@ private fun BookRow(
 
                     if (book.isAvailable) {
                         GlassGlowButton(
-                            onClick = onReserve,
+                            onClick = {
+                                view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                                onReserve()
+                            },
                             enabled = !isReserving,
                             minWidth = 126.dp,
                             minHeight = 38.dp,

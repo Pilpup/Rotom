@@ -6,8 +6,8 @@ import android.view.WindowManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.VectorConverter
 import androidx.compose.animation.core.animateFloatAsState
@@ -395,9 +395,7 @@ fun HomeScreen(
             )
 
             GlassSurface(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .animateContentSize(animationSpec = tween(durationMillis = 150)),
+                modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(22.dp),
                 interactionSource = aboutInteraction,
                 onClick = { isAboutExpanded = !isAboutExpanded }
@@ -468,8 +466,10 @@ fun HomeScreen(
 
                     AnimatedVisibility(
                         visible = isAboutExpanded,
-                        enter = expandVertically(animationSpec = tween(durationMillis = 150)) + fadeIn(animationSpec = tween(durationMillis = 150)),
-                        exit = shrinkVertically(animationSpec = tween(durationMillis = 150)) + fadeOut(animationSpec = tween(durationMillis = 150))
+                        enter = expandVertically(animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing)) +
+                            fadeIn(animationSpec = tween(durationMillis = 180)),
+                        exit = shrinkVertically(animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing)) +
+                            fadeOut(animationSpec = tween(durationMillis = 140))
                     ) {
                         Column(
                             modifier = Modifier

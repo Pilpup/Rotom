@@ -1,6 +1,7 @@
 package com.college.feature.attendance.game
 
 import androidx.compose.animation.Animatable as ColorAnimatable
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
@@ -12,6 +13,13 @@ import androidx.compose.animation.core.keyframes
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -20,17 +28,22 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -38,7 +51,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -47,11 +62,18 @@ import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.college.core.ui.components.GlassGlowButton
+import com.college.core.ui.components.GlassSurface
+import com.college.core.ui.components.profileAccentColor
+import com.college.core.ui.theme.AppTheme
 import com.college.feature.attendance.R
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -103,6 +125,14 @@ private fun tapWindowMs(n: Int): Long = when (n) {
     else -> GRID_R4_TAP
 }
 
+private fun arcadeCountForRound(round: Int): Int = (4 + round).coerceAtMost(15)
+
+private fun arcadeViewWindowMs(n: Int): Long =
+    if (n <= 8) viewWindowMs(n) else GRID_R4_VIEW + (n - 8) * 600L
+
+private fun arcadeTapWindowMs(n: Int): Long =
+    if (n <= 8) tapWindowMs(n) else GRID_R4_TAP + (n - 8) * 900L
+
 // ---------------------------------------------------------------------------
 // Presentation-only round palettes: every round repaints the board (empty /
 // hidden / shown cells, borders, accent). Correct-tap green and mistake red
@@ -145,6 +175,256 @@ private val ROUND_PALETTES = listOf(
     ),
 )
 
+private fun dealBoard(count: Int, rng: Random): Pair<Long, Int> {
+    val cells = IntArray(CELLS) { it }
+    for (i in 0 until CELLS) {
+        val j = i + rng.nextInt(CELLS - i)
+        val tmp = cells[i]
+        cells[i] = cells[j]
+        cells[j] = tmp
+    }
+    var b = 0L
+    var mask = 0
+    for (v in 1..count) {
+        val idx = cells[v - 1]
+        b = withNibble(b, idx, v)
+        mask = mask or (1 shl idx)
+    }
+    return b to mask
+}
+
+private data class AnimatedRoundColors(
+    val emptyCell: Color,
+    val emptyCellAlt: Color,
+    val hiddenCell: Color,
+    val shownCell: Color,
+    val border: Color,
+    val accent: Color
+)
+
+@Composable
+private fun rememberAnimatedRoundColors(round: Int): AnimatedRoundColors {
+    val palIdx = (round - 1).coerceIn(0, ROUND_PALETTES.lastIndex)
+    val cellEmpty = remember { ColorAnimatable(ROUND_PALETTES[palIdx].emptyCell) }
+    val cellEmptyAlt = remember { ColorAnimatable(ROUND_PALETTES[palIdx].emptyCellAlt) }
+    val cellHidden = remember { ColorAnimatable(ROUND_PALETTES[palIdx].hiddenCell) }
+    val cellShown = remember { ColorAnimatable(ROUND_PALETTES[palIdx].shownCell) }
+    val cellBorder = remember { ColorAnimatable(ROUND_PALETTES[palIdx].border) }
+    val cellAccent = remember { ColorAnimatable(ROUND_PALETTES[palIdx].accent) }
+    LaunchedEffect(round) {
+        val target = ROUND_PALETTES[(round - 1).coerceIn(0, ROUND_PALETTES.lastIndex)]
+        launch { cellEmpty.animateTo(target.emptyCell, tween(600)) }
+        launch { cellEmptyAlt.animateTo(target.emptyCellAlt, tween(600)) }
+        launch { cellHidden.animateTo(target.hiddenCell, tween(600)) }
+        launch { cellShown.animateTo(target.shownCell, tween(600)) }
+        launch { cellBorder.animateTo(target.border, tween(600)) }
+        launch { cellAccent.animateTo(target.accent, tween(600)) }
+    }
+    return AnimatedRoundColors(
+        emptyCell = cellEmpty.value,
+        emptyCellAlt = cellEmptyAlt.value,
+        hiddenCell = cellHidden.value,
+        shownCell = cellShown.value,
+        border = cellBorder.value,
+        accent = cellAccent.value
+    )
+}
+
+@Composable
+private fun ChimpBoardPanel(
+    side: Dp,
+    board: Long,
+    shownMask: Int,
+    tappedMask: Int,
+    wrongCell: Int,
+    phaseShow: Boolean,
+    interactive: Boolean,
+    round: Int,
+    timerFraction: Float,
+    palette: AnimatedRoundColors,
+    onCellTap: (idx: Int, value: Int) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val boardPop = remember { Animatable(0.94f) }
+    LaunchedEffect(round) {
+        boardPop.snapTo(0.94f)
+        boardPop.animateTo(
+            1f,
+            spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMediumLow)
+        )
+    }
+
+    Column(
+        modifier = modifier,
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        GlassSurface(
+            shape = RoundedCornerShape(22.dp),
+            modifier = Modifier
+                .width(side)
+                .height(side)
+                .graphicsLayer {
+                    scaleX = boardPop.value
+                    scaleY = boardPop.value
+                }
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(8.dp),
+                verticalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                for (row in 0 until GRID) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().weight(1f),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        for (col in 0 until GRID) {
+                            val idx = row * GRID + col
+                            val value = nibble(board, idx)
+                            val hasNumber = value != 0
+                            val active = hasNumber && ((shownMask and (1 shl idx)) != 0)
+                            val isTapped = (tappedMask and (1 shl idx)) != 0
+                            val isWrong = wrongCell == idx
+
+                            val cellPop = remember(idx) { Animatable(1f) }
+                            LaunchedEffect(isTapped, isWrong) {
+                                if (isTapped || isWrong) {
+                                    cellPop.snapTo(1.10f)
+                                    cellPop.animateTo(
+                                        1f,
+                                        spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium)
+                                    )
+                                }
+                            }
+
+                            val tileShape = RoundedCornerShape(12.dp)
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxSize()
+                                    .graphicsLayer {
+                                        scaleX = cellPop.value
+                                        scaleY = cellPop.value
+                                    }
+                                    .clip(tileShape)
+                                    .drawBehind {
+                                        val corner = CornerRadius(12.dp.toPx(), 12.dp.toPx())
+                                        val fill: Color
+                                        val rim: Color?
+                                        when {
+                                            isWrong -> {
+                                                fill = Color(0xFFEF4444).copy(alpha = 0.38f)
+                                                rim = Color(0xFFF87171).copy(alpha = 0.55f)
+                                            }
+                                            isTapped -> {
+                                                fill = Color(0xFF10B981).copy(alpha = 0.34f)
+                                                rim = Color(0xFF34D399).copy(alpha = 0.55f)
+                                            }
+                                            phaseShow && active -> {
+                                                fill = palette.accent.copy(alpha = 0.22f)
+                                                rim = palette.accent.copy(alpha = 0.45f)
+                                            }
+                                            active && !phaseShow -> {
+                                                fill = Color.White.copy(alpha = 0.14f)
+                                                rim = Color.White.copy(alpha = 0.20f)
+                                            }
+                                            else -> {
+                                                fill = Color.Black.copy(alpha = 0.20f)
+                                                rim = null
+                                            }
+                                        }
+
+                                        drawRoundRect(color = fill, cornerRadius = corner)
+                                        if (rim != null) {
+                                            val strokePx = 0.85.dp.toPx()
+                                            drawRoundRect(
+                                                color = rim,
+                                                topLeft = Offset(strokePx * 0.5f, strokePx * 0.5f),
+                                                size = Size(size.width - strokePx, size.height - strokePx),
+                                                cornerRadius = corner,
+                                                style = Stroke(width = strokePx)
+                                            )
+                                        }
+                                    }
+                                    .then(
+                                        if (interactive && active) {
+                                            Modifier.clickable { onCellTap(idx, value) }
+                                        } else Modifier
+                                    ),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (hasNumber && (phaseShow || isTapped || isWrong)) {
+                                    Text(
+                                        text = value.toString(),
+                                        color = Color.White,
+                                        fontSize = 32.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Minimal 2.5dp hairline phase timer below the board
+        val barColor = if (phaseShow) palette.accent.copy(alpha = 0.78f) else palette.accent.copy(alpha = 0.44f)
+        Box(
+            modifier = Modifier
+                .width(side * 0.74f)
+                .height(2.5.dp)
+                .clip(CircleShape)
+                .background(Color.White.copy(alpha = 0.08f))
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(timerFraction.coerceIn(0f, 1f))
+                    .fillMaxSize()
+                    .clip(CircleShape)
+                    .background(barColor)
+            )
+        }
+    }
+}
+
+@Composable
+private fun ChimpBoardGrid(
+    board: Long,
+    shownMask: Int,
+    tappedMask: Int,
+    wrongCell: Int,
+    phaseShow: Boolean,
+    interactive: Boolean,
+    round: Int,
+    timerFraction: Float,
+    palette: AnimatedRoundColors,
+    onCellTap: (idx: Int, value: Int) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    BoxWithConstraints(
+        modifier = modifier.fillMaxSize(),
+        contentAlignment = Alignment.Center
+    ) {
+        val side = minOf(maxWidth * 0.96f, maxHeight - 138.dp).coerceAtLeast(220.dp)
+        ChimpBoardPanel(
+            side = side,
+            board = board,
+            shownMask = shownMask,
+            tappedMask = tappedMask,
+            wrongCell = wrongCell,
+            phaseShow = phaseShow,
+            interactive = interactive,
+            round = round,
+            timerFraction = timerFraction,
+            palette = palette,
+            onCellTap = onCellTap
+        )
+    }
+}
+
 @Composable
 fun ChimpGridGame(
     modifier: Modifier = Modifier,
@@ -180,24 +460,13 @@ fun ChimpGridGame(
     var roundOver by remember { mutableStateOf(false) }
     var viewEndAtMs by remember { mutableLongStateOf(0L) }
     var roundEndAtMs by remember { mutableLongStateOf(0L) }
+    var timerFraction by remember { mutableFloatStateOf(0f) }
 
     fun newRound(r: Int, roundStart: Long) {
         round = r
         val n = countForRound(r)
         count = n
-        // place 1..n into random distinct cells (bit ops on 64-bit board)
-        val cells = IntArray(CELLS) { it }
-        for (i in 0 until CELLS) { // Fisher-Yates shuffle
-            val j = i + rng.nextInt(CELLS - i)
-            val tmp = cells[i]; cells[i] = cells[j]; cells[j] = tmp
-        }
-        var b = 0L
-        var mask = 0
-        for (v in 1..n) {
-            val idx = cells[v - 1]
-            b = withNibble(b, idx, v)
-            mask = mask or (1 shl idx)
-        }
+        val (b, mask) = dealBoard(n, rng)
         board = b
         shownMask = mask
         tappedMask = 0
@@ -244,8 +513,10 @@ fun ChimpGridGame(
                     newRound(slot.r, slot.start)
                 }
                 phaseShow = now < slot.viewEnd && !roundOver
-                if (now >= slot.end) {
-                    // advance handled by loop/next slot
+                timerFraction = when {
+                    roundOver -> 0f
+                    phaseShow -> ((slot.viewEnd - now).toFloat() / (slot.viewEnd - slot.start).coerceAtLeast(1L)).coerceIn(0f, 1f)
+                    else -> ((slot.end - now).toFloat() / (slot.end - slot.viewEnd).coerceAtLeast(1L)).coerceIn(0f, 1f)
                 }
                 if (slot.r == 4 && now >= slot.end) {
                     running = false
@@ -271,6 +542,11 @@ fun ChimpGridGame(
                 if (phaseShow && now >= viewEndAtMs) {
                     phaseShow = false
                 }
+                timerFraction = when {
+                    roundOver -> 0f
+                    phaseShow -> ((viewEndAtMs - now).toFloat() / viewWindowMs(count).coerceAtLeast(1L)).coerceIn(0f, 1f)
+                    else -> ((roundEndAtMs - now).toFloat() / tapWindowMs(count).coerceAtLeast(1L)).coerceIn(0f, 1f)
+                }
                 if (now >= roundEndAtMs) {
                     if (round >= 4) {
                         running = false
@@ -285,148 +561,37 @@ fun ChimpGridGame(
     }
 
     // ---- Presentation-only state (no effect on game logic) -----------------
-    // Per-round board colors, cross-faded on every new round.
-    val palIdx = (round - 1).coerceIn(0, ROUND_PALETTES.lastIndex)
-    val cellEmpty = remember { ColorAnimatable(ROUND_PALETTES[palIdx].emptyCell) }
-    val cellEmptyAlt = remember { ColorAnimatable(ROUND_PALETTES[palIdx].emptyCellAlt) }
-    val cellHidden = remember { ColorAnimatable(ROUND_PALETTES[palIdx].hiddenCell) }
-    val cellShown = remember { ColorAnimatable(ROUND_PALETTES[palIdx].shownCell) }
-    val cellBorder = remember { ColorAnimatable(ROUND_PALETTES[palIdx].border) }
-    val cellAccent = remember { ColorAnimatable(ROUND_PALETTES[palIdx].accent) }
-    LaunchedEffect(round) {
-        val target = ROUND_PALETTES[(round - 1).coerceIn(0, ROUND_PALETTES.lastIndex)]
-        launch { cellEmpty.animateTo(target.emptyCell, tween(600)) }
-        launch { cellEmptyAlt.animateTo(target.emptyCellAlt, tween(600)) }
-        launch { cellHidden.animateTo(target.hiddenCell, tween(600)) }
-        launch { cellShown.animateTo(target.shownCell, tween(600)) }
-        launch { cellBorder.animateTo(target.border, tween(600)) }
-        launch { cellAccent.animateTo(target.accent, tween(600)) }
-    }
-
-    // Subtle pop each time a new round appears.
-    val boardPop = remember { Animatable(0.94f) }
-    LaunchedEffect(round) {
-        boardPop.snapTo(0.94f)
-        boardPop.animateTo(
-            1f,
-            spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMediumLow)
-        )
-    }
+    val palette = rememberAnimatedRoundColors(round)
 
     // Presentation layout: a fixed top slot (pre-start countdown, then the
     // chimp mascot + round/score HUD) floats ABOVE the board and never shifts
     // it — the board itself is always exactly centered in the play area.
     Box(modifier = modifier.fillMaxSize()) {
-        BoxWithConstraints(
-            modifier = Modifier.fillMaxSize(),
-            contentAlignment = Alignment.Center
-        ) {
-            // Square board sized to fit BOTH dimensions (keeps the original
-            // phone footprint; degrades gracefully on short/landscape areas).
-            val side = minOf(maxWidth * 0.96f, maxHeight - 124.dp).coerceAtLeast(220.dp)
-            Box(
-                modifier = Modifier
-                    .width(side)
-                    .height(side)
-                    .graphicsLayer {
-                        scaleX = boardPop.value
-                        scaleY = boardPop.value
+        ChimpBoardGrid(
+            board = board,
+            shownMask = shownMask,
+            tappedMask = tappedMask,
+            wrongCell = wrongCell,
+            phaseShow = phaseShow,
+            interactive = running && !phaseShow && !roundOver,
+            round = round,
+            timerFraction = timerFraction,
+            palette = palette,
+            onCellTap = { idx, value ->
+                if (value == nextExpected) {
+                    score += 1
+                    tappedMask = tappedMask or (1 shl idx)
+                    shownMask = shownMask and (1 shl idx).inv()
+                    nextExpected += 1
+                    if (nextExpected > count) {
+                        roundOver = true
                     }
-            ) {
-                Column(
-                    modifier = Modifier.fillMaxSize(),
-                    verticalArrangement = Arrangement.spacedBy(0.dp)
-                ) {
-                    for (row in 0 until GRID) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth().weight(1f),
-                            horizontalArrangement = Arrangement.spacedBy(0.dp)
-                        ) {
-                            for (col in 0 until GRID) {
-                                val idx = row * GRID + col
-                                val value = nibble(board, idx) // read 4-bit nibble from 64-bit board
-                                val hasNumber = value != 0
-                                val active = hasNumber && ((shownMask and (1 shl idx)) != 0)
-                                val isTapped = (tappedMask and (1 shl idx)) != 0
-                                val isWrong = wrongCell == idx
-
-                                // Juice on the resolved cells (correct tap / mistake).
-                                val cellPop = remember(idx) { Animatable(1f) }
-                                LaunchedEffect(isTapped, isWrong) {
-                                    if (isTapped || isWrong) {
-                                        cellPop.snapTo(1.14f)
-                                        cellPop.animateTo(
-                                            1f,
-                                            spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium)
-                                        )
-                                    }
-                                }
-
-                                Box(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .fillMaxSize()
-                                        .graphicsLayer {
-                                            scaleX = cellPop.value
-                                            scaleY = cellPop.value
-                                        }
-                                        .drawBehind {
-                                            val bg = when {
-                                                !hasNumber -> cellEmpty.value
-                                                isWrong -> Color(0xFF7F1D1D)              // mistaken cell red (fixed)
-                                                isTapped -> Color(0xFF166534)             // correct tap green (fixed)
-                                                phaseShow && active -> cellShown.value    // number shown (view)
-                                                active && !phaseShow -> cellHidden.value  // hidden number cell
-                                                else -> cellEmptyAlt.value
-                                            }
-                                            drawRect(bg)
-                                            val strokePx = 1.dp.toPx()
-                                            drawRect(
-                                                color = cellBorder.value,
-                                                topLeft = Offset(strokePx * 0.5f, strokePx * 0.5f),
-                                                size = Size(size.width - strokePx, size.height - strokePx),
-                                                style = Stroke(width = strokePx)
-                                            )
-                                        }
-                                        .then(
-                                            if (running && !phaseShow && !roundOver && active) {
-                                                Modifier.clickable {
-                                                    if (value == nextExpected) {
-                                                        score += 1 // every correct tap scores
-                                                        tappedMask = tappedMask or (1 shl idx) // green reveal
-                                                        shownMask = shownMask and (1 shl idx).inv() // bit clear
-                                                        nextExpected += 1
-                                                        if (nextExpected > count) {
-                                                            // Round complete.
-                                                            roundOver = true
-                                                        }
-                                                    } else {
-                                                        // One mistake ends the round: the mistaken
-                                                        // cell turns red and reveals its number —
-                                                        // no more clicks until the next round.
-                                                        wrongCell = idx
-                                                        roundOver = true
-                                                    }
-                                                }
-                                            } else Modifier
-                                        ),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    if (hasNumber && (phaseShow || isTapped || isWrong)) {
-                                        Text(
-                                            text = value.toString(),
-                                            color = Color.White,
-                                            fontSize = 36.sp,
-                                            fontWeight = FontWeight.ExtraBold
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
+                } else {
+                    wrongCell = idx
+                    roundOver = true
                 }
             }
-        }
+        )
 
         // Top slot: countdown before round 1, chimp mascot + HUD afterwards.
         // Fixed height so swapping contents never moves the centered board.
@@ -449,15 +614,266 @@ fun ChimpGridGame(
                         round = round,
                         gameStarted = true,
                         mistakeMade = wrongCell >= 0,
-                        accentColor = cellAccent.value,
+                        accentColor = palette.accent,
                         isActive = running
                     )
                     Text(
                         text = "Score $score",
                         fontSize = 22.sp,
                         fontWeight = FontWeight.ExtraBold,
-                        color = cellAccent.value
+                        color = palette.accent
                     )
+                }
+            }
+        }
+    }
+}
+
+// Endless arcade Chimp Memory Game following attendance rules without a round limit.
+@Composable
+fun ChimpEasterEggGame(
+    bestScore: Int,
+    onBestScoreChange: (Int) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = AppTheme.colors
+    val haptic = LocalHapticFeedback.current
+    val glassAccent = profileAccentColor()
+
+    var attemptKey by remember { mutableIntStateOf(0) }
+    var round by remember { mutableIntStateOf(1) }
+    var score by remember { mutableIntStateOf(0) }
+    var board by remember { mutableLongStateOf(0L) }
+    var shownMask by remember { mutableIntStateOf(0) }
+    var tappedMask by remember { mutableIntStateOf(0) }
+    var wrongCell by remember { mutableIntStateOf(-1) }
+    var nextExpected by remember { mutableIntStateOf(1) }
+    var count by remember { mutableIntStateOf(5) }
+    var phaseShow by remember { mutableStateOf(true) }
+    var roundCleared by remember { mutableStateOf(false) }
+    var gameOver by remember { mutableStateOf(false) }
+    var timerFraction by remember { mutableFloatStateOf(1f) }
+
+    val rng = remember(attemptKey) { Random(System.currentTimeMillis().toInt() xor attemptKey) }
+
+    LaunchedEffect(attemptKey, round) {
+        val n = arcadeCountForRound(round)
+        count = n
+        val (b, mask) = dealBoard(n, rng)
+        board = b
+        shownMask = mask
+        tappedMask = 0
+        wrongCell = -1
+        nextExpected = 1
+        phaseShow = true
+        roundCleared = false
+        timerFraction = 1f
+
+        val viewMs = arcadeViewWindowMs(n)
+        val tapMs = arcadeTapWindowMs(n)
+        val startAt = System.currentTimeMillis()
+        val viewEnd = startAt + viewMs
+        val roundEnd = viewEnd + tapMs
+
+        while (!gameOver && !roundCleared) {
+            val now = System.currentTimeMillis()
+            if (phaseShow && now >= viewEnd) {
+                phaseShow = false
+            }
+            if (now >= roundEnd) {
+                timerFraction = 0f
+                gameOver = true
+                break
+            }
+            timerFraction = if (phaseShow) {
+                ((viewEnd - now).toFloat() / viewMs.coerceAtLeast(1L)).coerceIn(0f, 1f)
+            } else {
+                ((roundEnd - now).toFloat() / tapMs.coerceAtLeast(1L)).coerceIn(0f, 1f)
+            }
+            delay(30)
+        }
+    }
+
+    LaunchedEffect(roundCleared, gameOver) {
+        if (roundCleared && !gameOver) {
+            delay(460L)
+            round += 1
+        }
+    }
+
+    val palette = rememberAnimatedRoundColors(((round - 1) % ROUND_PALETTES.size) + 1)
+
+    BoxWithConstraints(modifier = modifier.fillMaxSize()) {
+        val bottomIslandReserve = 88.dp
+        val side = minOf(maxWidth * 0.94f, maxHeight - 232.dp).coerceAtLeast(210.dp)
+        val boardPanelHeight = side + 12.5.dp
+        val topHudHeight = ((maxHeight - boardPanelHeight - bottomIslandReserve) * 0.62f)
+            .coerceAtLeast(124.dp)
+
+        Column(
+            modifier = Modifier.fillMaxSize(),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            // Fixed-height top HUD anchored directly above the board so the grid never shifts
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(topHudHeight)
+                    .padding(bottom = 14.dp),
+                contentAlignment = Alignment.BottomCenter
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    ChimpMascot(
+                        score = score,
+                        round = round,
+                        gameStarted = true,
+                        mistakeMade = gameOver,
+                        accentColor = palette.accent,
+                        isActive = !gameOver
+                    )
+                    Text(
+                        text = "Score $score",
+                        fontSize = 22.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = palette.accent
+                    )
+                }
+            }
+
+            ChimpBoardPanel(
+                side = side,
+                board = board,
+                shownMask = shownMask,
+                tappedMask = tappedMask,
+                wrongCell = wrongCell,
+                phaseShow = phaseShow,
+                interactive = !gameOver && !phaseShow && !roundCleared,
+                round = round,
+                timerFraction = if (gameOver || roundCleared) 0f else timerFraction,
+                palette = palette,
+                onCellTap = { idx, value ->
+                    if (value == nextExpected) {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        score += 1
+                        if (score > bestScore) {
+                            onBestScoreChange(score)
+                        }
+                        tappedMask = tappedMask or (1 shl idx)
+                        shownMask = shownMask and (1 shl idx).inv()
+                        nextExpected += 1
+                        if (nextExpected > count) {
+                            roundCleared = true
+                        }
+                    } else {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        wrongCell = idx
+                        gameOver = true
+                    }
+                }
+            )
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            AnimatedVisibility(
+                visible = gameOver,
+                enter = slideInVertically(
+                    initialOffsetY = { -(it * 0.35f).toInt() },
+                    animationSpec = spring(
+                        dampingRatio = 0.78f,
+                        stiffness = Spring.StiffnessMediumLow
+                    )
+                ) + scaleIn(
+                    initialScale = 0.92f,
+                    animationSpec = spring(
+                        dampingRatio = 0.78f,
+                        stiffness = Spring.StiffnessMediumLow
+                    )
+                ) + fadeIn(tween(200, easing = FastOutSlowInEasing)),
+                exit = slideOutVertically(
+                    targetOffsetY = { -(it * 0.28f).toInt() },
+                    animationSpec = tween(150, easing = FastOutSlowInEasing)
+                ) + scaleOut(
+                    targetScale = 0.94f,
+                    animationSpec = tween(150, easing = FastOutSlowInEasing)
+                ) + fadeOut(tween(130, easing = FastOutSlowInEasing))
+            ) {
+                GlassSurface(
+                    shape = RoundedCornerShape(22.dp),
+                    frosted = true,
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.20f)),
+                    modifier = Modifier.width(side)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceAround
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text(
+                                text = "Score",
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = colors.textSecondary,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                            Text(
+                                text = score.toString(),
+                                fontSize = 28.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = palette.accent,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text(
+                                text = "Best",
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = colors.textSecondary,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                            Text(
+                                text = bestScore.toString(),
+                                fontSize = 28.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = colors.textPrimary,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+
+                        GlassGlowButton(
+                            onClick = {
+                                score = 0
+                                gameOver = false
+                                roundCleared = false
+                                round = 1
+                                attemptKey += 1
+                            },
+                            minHeight = 40.dp,
+                            shape = CircleShape,
+                            glowColor = glassAccent,
+                            glowActive = true,
+                            contentPadding = PaddingValues(horizontal = 24.dp, vertical = 8.dp)
+                        ) {
+                            Text(
+                                text = "Retry",
+                                color = colors.textPrimary,
+                                fontSize = 14.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
                 }
             }
         }

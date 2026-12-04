@@ -1,5 +1,6 @@
 package com.college.feature.attendance
 
+import android.view.HapticFeedbackConstants
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -17,17 +18,20 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
 import com.college.core.model.Role
 import com.college.core.model.User
 import com.college.core.network.model.RegisterRequest
 import com.college.core.ui.components.CollapsingHeaderScaffold
 import com.college.core.ui.components.GlassDivider
 import com.college.core.ui.components.GlassPullToRefreshContainer
+import com.college.core.ui.components.GlassSurface
 import com.college.core.ui.components.rememberCollapsingHeaderState
 import com.college.core.ui.theme.AppTheme
 import com.college.feature.attendance.ui.theme.*
@@ -60,10 +64,6 @@ fun AttendanceScreen(
 
     // Student attendance portal
     if (user.hasRole(Role.STUDENT) && !user.canTakeAttendance()) {
-        BackHandler {
-            callbacks.onStopStudentScanning()
-            onBack()
-        }
         if (viewModel.showAuthDialog) {
             AuthServerDialog(
                 isLoggedIn = viewModel.isLoggedIn,
@@ -118,6 +118,27 @@ fun AttendanceScreen(
         )
     }
 
+    val view = LocalView.current
+    var confirmTeacherBackPending by remember { mutableStateOf(false) }
+    LaunchedEffect(confirmTeacherBackPending, viewModel.isSessionActive) {
+        if (!viewModel.isSessionActive) {
+            confirmTeacherBackPending = false
+        } else if (confirmTeacherBackPending) {
+            delay(2000L)
+            confirmTeacherBackPending = false
+        }
+    }
+
+    val guardActiveSessionExit: (() -> Unit) -> Unit = { performExit ->
+        if (viewModel.isSessionActive && !confirmTeacherBackPending) {
+            view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+            confirmTeacherBackPending = true
+        } else {
+            confirmTeacherBackPending = false
+            performExit()
+        }
+    }
+
     // Hardware/gesture back press resets student or teacher active session
     BackHandler(
         enabled = (user.hasRole(Role.STUDENT) && viewModel.studentPhase != StudentPhase.STANDBY) ||
@@ -125,7 +146,7 @@ fun AttendanceScreen(
             (isTeacherPrivileged && viewModel.finalizedRecords.isNotEmpty())
     ) {
         when {
-            viewModel.isSessionActive -> viewModel.resetSession()
+            viewModel.isSessionActive -> guardActiveSessionExit { viewModel.resetSession() }
             isTeacherPrivileged && viewModel.finalizedRecords.isNotEmpty() -> {
                 // Leaving Audit Results clears teacher state so re-entry is fresh
                 viewModel.clearTeacherResults()
@@ -167,7 +188,7 @@ fun AttendanceScreen(
             if (viewModel.selectedSessionForDetails != null) {
                 viewModel.selectedSessionForDetails = null
             } else if (viewModel.isSessionActive) {
-                viewModel.resetSession()
+                guardActiveSessionExit { viewModel.resetSession() }
             } else if (viewModel.finalizedRecords.isNotEmpty()) {
                 viewModel.clearTeacherResults()
                 onBack()
