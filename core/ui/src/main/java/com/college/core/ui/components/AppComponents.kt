@@ -1,7 +1,9 @@
 package com.college.core.ui.components
 
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
@@ -12,6 +14,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
@@ -21,6 +24,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -39,6 +43,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SwapHoriz
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -52,12 +57,14 @@ import androidx.compose.material3.TextFieldColors
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
@@ -74,9 +81,14 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextLayoutResult
@@ -93,6 +105,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Popup
@@ -103,6 +116,7 @@ import com.college.core.model.User
 import com.college.core.ui.theme.AppTheme
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+import kotlin.math.roundToInt
 
 // Centered header area displaying page title and optional subtitle.
 // When areaHeight is provided (matching HomeScreen's viewingAreaHeight = 28% screen height),
@@ -1203,5 +1217,158 @@ fun Modifier.appScrollbar(
             size = Size(width.toPx(), barHeight),
             cornerRadius = CornerRadius(width.toPx() / 2, width.toPx() / 2)
         )
+    }
+}
+
+// Liquid Glass pull-to-refresh container: activates only on downward overscroll from top,
+// snaps to a frosted orb spinner while loading completes, and stays clear on initial load.
+@Composable
+fun GlassPullToRefreshContainer(
+    isRefreshing: Boolean,
+    onRefresh: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    indicatorColor: Color = profileAccentColor(),
+    content: @Composable BoxScope.() -> Unit
+) {
+    val density = LocalDensity.current
+    val haptic = LocalHapticFeedback.current
+    val triggerPx = with(density) { 72.dp.toPx() }
+    val maxPullPx = with(density) { 116.dp.toPx() }
+    val restingPx = with(density) { 52.dp.toPx() }
+
+    var pullOffsetPx by remember { mutableFloatStateOf(0f) }
+    var isPullRefreshing by remember { mutableStateOf(false) }
+    var crossedTrigger by remember { mutableStateOf(false) }
+
+    LaunchedEffect(enabled) {
+        if (!enabled) {
+            isPullRefreshing = false
+            pullOffsetPx = 0f
+            crossedTrigger = false
+        }
+    }
+
+    LaunchedEffect(isRefreshing) {
+        if (!isRefreshing) {
+            pullOffsetPx = 0f
+            crossedTrigger = false
+            isPullRefreshing = false
+        }
+    }
+
+    LaunchedEffect(isPullRefreshing, isRefreshing) {
+        if (isPullRefreshing && !isRefreshing) {
+            delay(380)
+            if (!isRefreshing) {
+                isPullRefreshing = false
+                pullOffsetPx = 0f
+                crossedTrigger = false
+            }
+        }
+    }
+
+    val nestedScrollConnection = remember(triggerPx, maxPullPx, enabled) {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (!enabled || isPullRefreshing) return Offset.Zero
+                if (source == NestedScrollSource.Drag && available.y < 0f && pullOffsetPx > 0f) {
+                    val consumedY = (-available.y).coerceAtMost(pullOffsetPx)
+                    pullOffsetPx = (pullOffsetPx - consumedY).coerceAtLeast(0f)
+                    if (pullOffsetPx < triggerPx) crossedTrigger = false
+                    return Offset(0f, -consumedY)
+                }
+                return Offset.Zero
+            }
+
+            override fun onPostScroll(
+                consumed: Offset,
+                available: Offset,
+                source: NestedScrollSource
+            ): Offset {
+                if (!enabled || isPullRefreshing) return Offset.Zero
+                if (source == NestedScrollSource.Drag && available.y > 0f) {
+                    val next = (pullOffsetPx + available.y * 0.45f).coerceIn(0f, maxPullPx)
+                    if (next >= triggerPx && !crossedTrigger) {
+                        crossedTrigger = true
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    } else if (next < triggerPx && crossedTrigger) {
+                        crossedTrigger = false
+                    }
+                    pullOffsetPx = next
+                    return Offset(0f, available.y)
+                }
+                return Offset.Zero
+            }
+
+            override suspend fun onPreFling(available: Velocity): Velocity {
+                if (!enabled) {
+                    pullOffsetPx = 0f
+                    crossedTrigger = false
+                    return Velocity.Zero
+                }
+                if (!isPullRefreshing && pullOffsetPx >= triggerPx) {
+                    isPullRefreshing = true
+                    crossedTrigger = false
+                    onRefresh()
+                } else if (!isPullRefreshing) {
+                    pullOffsetPx = 0f
+                    crossedTrigger = false
+                }
+                return Velocity.Zero
+            }
+        }
+    }
+
+    val targetOffset = when {
+        isPullRefreshing -> restingPx
+        else -> pullOffsetPx
+    }
+    val animatedOffset by animateFloatAsState(
+        targetValue = targetOffset,
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow, dampingRatio = Spring.DampingRatioNoBouncy),
+        label = "glass_pull_offset"
+    )
+    val fraction = ((animatedOffset) / triggerPx).coerceIn(0f, 1f)
+
+    Box(
+        modifier = modifier.nestedScroll(nestedScrollConnection)
+    ) {
+        content()
+
+        if (animatedOffset > 2f || isPullRefreshing) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .offset { IntOffset(0, (animatedOffset - with(density) { 26.dp.toPx() }).roundToInt()) }
+                    .alpha(fraction.coerceIn(0.15f, 1f))
+            ) {
+                GlassSurface(
+                    shape = CircleShape,
+                    frosted = true,
+                    modifier = Modifier.size(40.dp)
+                ) {
+                    Box(
+                        modifier = Modifier.fillMaxSize(),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (isPullRefreshing) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp,
+                                color = indicatorColor
+                            )
+                        } else {
+                            CircularProgressIndicator(
+                                progress = { fraction },
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp,
+                                color = indicatorColor
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
 }

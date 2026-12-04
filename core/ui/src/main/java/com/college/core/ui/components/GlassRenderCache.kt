@@ -268,7 +268,7 @@ internal fun DrawScope.drawMeshLayer(
     viewportHeight: Float,
     offsetX: Float,
     offsetY: Float,
-    nodeScale: Float = 0.95f
+    nodeScale: Float = 0.672f
 ) {
     val w = size.width
     val h = size.height

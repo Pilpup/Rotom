@@ -37,6 +37,7 @@ import com.college.core.ui.components.AppDivider
 import com.college.core.ui.components.GlassSurface
 import com.college.core.ui.components.connectedCardSliceShape
 import com.college.core.ui.components.connectedSliceEdge
+import com.college.core.ui.components.verticalEdgeFade
 import com.college.core.ui.theme.AppTheme
 import com.college.feature.leave.network.LeaveApplicationResponse
 import java.util.Locale
@@ -54,14 +55,78 @@ fun HodLeaveRequestsView(
     headerContent: (@Composable () -> Unit)? = null
 ) {
     var reviewTarget by remember { mutableStateOf<LeaveApplicationResponse?>(null) }
+    var showPendingOnly by remember { mutableStateOf(false) }
+
+    val pendingCount = remember(applications) {
+        applications.count { it.status.equals("PENDING", ignoreCase = true) }
+    }
+    val visibleApplications = remember(applications, showPendingOnly) {
+        if (showPendingOnly) {
+            applications.filter { it.status.equals("PENDING", ignoreCase = true) }
+        } else {
+            applications
+        }
+    }
+    val accent = AppTheme.colors.featureLeaveApprovals
 
     LazyColumn(
-        modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(top = 0.dp, bottom = 24.dp)
+        modifier = modifier
+            .fillMaxSize()
+            .then(
+                if (headerContent == null) {
+                    Modifier.verticalEdgeFade(topEdgeHeight = 18.dp, bottomEdgeHeight = 44.dp)
+                } else {
+                    Modifier
+                }
+            ),
+        contentPadding = PaddingValues(
+            top = if (headerContent == null) 18.dp else 0.dp,
+            bottom = 48.dp
+        )
     ) {
         if (headerContent != null) {
             item(key = "hod_leave_header") {
                 headerContent()
+            }
+        }
+
+        if (applications.isNotEmpty() && !isLoading) {
+            item(key = "hod_leave_filters") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    val chips = listOf(
+                        false to "All (${applications.size})",
+                        true to "Pending ($pendingCount)"
+                    )
+                    chips.forEach { (pendingOnly, label) ->
+                        val selected = showPendingOnly == pendingOnly
+                        GlassSurface(
+                            shape = RoundedCornerShape(20.dp),
+                            onClick = { showPendingOnly = pendingOnly },
+                            border = if (selected) BorderStroke(1.dp, accent.copy(alpha = 0.55f)) else null
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .then(
+                                        if (selected) Modifier.background(accent.copy(alpha = 0.18f))
+                                        else Modifier
+                                    )
+                                    .padding(horizontal = 14.dp, vertical = 7.dp)
+                            ) {
+                                Text(
+                                    text = label,
+                                    fontSize = 12.5.sp,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (selected) AppTheme.colors.textPrimary else AppTheme.colors.textSecondary
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
 
@@ -91,7 +156,7 @@ fun HodLeaveRequestsView(
             items(count = 3, key = { "hod_skeleton_$it" }) { index ->
                 HodLeaveSkeletonRow(index = index, totalCount = 3)
             }
-        } else if (applications.isEmpty()) {
+        } else if (visibleApplications.isEmpty()) {
             item(key = "hod_leave_empty") {
                 GlassSurface(
                     shape = RoundedCornerShape(22.dp),
@@ -104,7 +169,11 @@ fun HodLeaveRequestsView(
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                         Text(
-                            text = "No leave applications for your department",
+                            text = if (showPendingOnly && applications.isNotEmpty()) {
+                                "No pending leave applications"
+                            } else {
+                                "No leave applications for your department"
+                            },
                             fontSize = 13.sp,
                             color = AppTheme.colors.textSecondary
                         )
@@ -113,13 +182,13 @@ fun HodLeaveRequestsView(
             }
         } else {
             itemsIndexed(
-                items = applications,
+                items = visibleApplications,
                 key = { _, app -> app.id }
             ) { index, app ->
                 DepartmentLeavePreviewRow(
                     app = app,
                     index = index,
-                    totalCount = applications.size,
+                    totalCount = visibleApplications.size,
                     onClick = { reviewTarget = app }
                 )
             }

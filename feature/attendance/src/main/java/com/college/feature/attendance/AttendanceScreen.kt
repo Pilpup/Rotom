@@ -10,7 +10,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -26,8 +25,10 @@ import androidx.compose.ui.unit.sp
 import com.college.core.model.Role
 import com.college.core.model.User
 import com.college.core.network.model.RegisterRequest
-import com.college.core.ui.components.AppHeader
+import com.college.core.ui.components.CollapsingHeaderScaffold
 import com.college.core.ui.components.GlassDivider
+import com.college.core.ui.components.GlassPullToRefreshContainer
+import com.college.core.ui.components.rememberCollapsingHeaderState
 import com.college.core.ui.theme.AppTheme
 import com.college.feature.attendance.ui.theme.*
 import com.college.feature.attendance.viewmodel.AttendanceViewModel
@@ -153,20 +154,62 @@ fun AttendanceScreen(
             .systemBarsPadding()
     ) {
         val viewingAreaHeight = (maxHeight * 0.28f).coerceIn(180.dp, 250.dp)
+        val headerState = rememberCollapsingHeaderState(
+            expandedHeight = viewingAreaHeight,
+            collapsedHeight = 56.dp
+        )
 
-        Column(modifier = Modifier.fillMaxSize()) {
-            AppHeader(
+        LaunchedEffect(screenTitle) {
+            headerState.resetExpanded()
+        }
+
+        val handleTopBack: () -> Unit = {
+            if (viewModel.selectedSessionForDetails != null) {
+                viewModel.selectedSessionForDetails = null
+            } else if (viewModel.isSessionActive) {
+                viewModel.resetSession()
+            } else if (viewModel.finalizedRecords.isNotEmpty()) {
+                viewModel.clearTeacherResults()
+                onBack()
+            } else if (user.hasRole(Role.STUDENT) && viewModel.studentPhase != StudentPhase.STANDBY) {
+                viewModel.resetStudentSession()
+            } else if (user.canTakeAttendance() && viewModel.teacherViewMode == TeacherViewMode.LEAVE_REQUESTS) {
+                viewModel.teacherViewMode = TeacherViewMode.TAKE_ATTENDANCE
+            } else if (user.canTakeAttendance() && viewModel.teacherViewMode == TeacherViewMode.OLDER_SESSIONS) {
+                onBack()
+            } else {
+                onBack()
+            }
+        }
+
+        val isOlderSessionsList = isTeacherPrivileged &&
+            viewModel.teacherViewMode == TeacherViewMode.OLDER_SESSIONS &&
+            viewModel.selectedSessionForDetails == null &&
+            !viewModel.isSessionActive &&
+            viewModel.finalizedRecords.isEmpty()
+
+        GlassPullToRefreshContainer(
+            isRefreshing = viewModel.isLoadingHistory,
+            onRefresh = { viewModel.loadSessionHistory() },
+            enabled = isOlderSessionsList,
+            indicatorColor = AppTheme.colors.featureOlderSessions,
+            modifier = Modifier.fillMaxSize()
+        ) {
+            CollapsingHeaderScaffold(
                 title = screenTitle,
-                areaHeight = viewingAreaHeight
-            )
-            Spacer(modifier = Modifier.height(14.dp))
+                state = headerState,
+                onBack = handleTopBack,
+                collapsedHeight = 56.dp
+            ) { headerSpacerHeight ->
+                Column(modifier = Modifier.fillMaxSize()) {
+                    Spacer(modifier = Modifier.height(headerSpacerHeight))
 
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f)
-                    .padding(horizontal = 16.dp)
-            ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f)
+                            .padding(horizontal = 16.dp)
+                    ) {
             when {
                 isTeacherPrivileged -> {
                     // Refresh courses whenever entering teacher view
@@ -200,6 +243,7 @@ fun AttendanceScreen(
                         onExportAttendance = callbacks.onShareAttendance,
                         availableCourses = viewModel.availableCourses,
                         onRefreshCourses = { viewModel.loadCourses() },
+                        onSnapHeaderUp = { headerState.collapseIfExpanded() },
                         departmentLeaveApplications = leaveViewModel?.departmentLeaveApplications ?: emptyList(),
                         isLoadingDeptLeave = leaveViewModel?.isLoadingDept ?: false,
                         isReviewingLeave = leaveViewModel?.isReviewing ?: false,
@@ -242,39 +286,9 @@ fun AttendanceScreen(
                     )
                 }
             }
+            }
+            }
         }
-        }
-
-        // Back button overlay pinned at top-left so AppHeader aligns vertically with HomeScreen "Rotom"
-        IconButton(
-            onClick = {
-                if (viewModel.selectedSessionForDetails != null) {
-                    viewModel.selectedSessionForDetails = null
-                } else if (viewModel.isSessionActive) {
-                    viewModel.resetSession()
-                } else if (viewModel.finalizedRecords.isNotEmpty()) {
-                    viewModel.clearTeacherResults()
-                    onBack()
-                } else if (user.hasRole(Role.STUDENT) && viewModel.studentPhase != StudentPhase.STANDBY) {
-                    viewModel.resetStudentSession()
-                } else if (user.canTakeAttendance() && viewModel.teacherViewMode == TeacherViewMode.LEAVE_REQUESTS) {
-                    viewModel.teacherViewMode = TeacherViewMode.TAKE_ATTENDANCE
-                } else if (user.canTakeAttendance() && viewModel.teacherViewMode == TeacherViewMode.OLDER_SESSIONS) {
-                    onBack()
-                } else {
-                    onBack()
-                }
-            },
-            modifier = Modifier
-                .align(Alignment.TopStart)
-                .padding(horizontal = 8.dp, vertical = 8.dp)
-        ) {
-            Icon(
-                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                contentDescription = "Back",
-                tint = AppTheme.colors.textPrimary,
-                modifier = Modifier.size(26.dp)
-            )
         }
     }
 }

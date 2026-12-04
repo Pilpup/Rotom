@@ -16,10 +16,6 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -35,8 +31,12 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
-import com.college.core.ui.components.AppHeader
+import com.college.core.ui.components.CollapsingHeaderScaffold
+import com.college.core.ui.components.GlassPullToRefreshContainer
 import com.college.core.ui.components.TopDangerAmbientOverlay
+import com.college.core.ui.components.rememberCollapsingHeaderState
+import com.college.core.ui.components.verticalEdgeFade
+import com.college.core.ui.theme.AppTheme
 import com.college.feature.leave.network.LeaveApplicationResponse
 
 // Standalone leave application screen (student): form (From/To date range,
@@ -71,61 +71,67 @@ fun LeaveApplicationScreen(
                 (constraints.maxHeight * 0.11f).coerceAtLeast(64.dp.toPx())
         }
 
-        Box(
+        GlassPullToRefreshContainer(
+            isRefreshing = isLoading,
+            onRefresh = onLoad,
+            indicatorColor = AppTheme.colors.featureLeaveApplication,
             modifier = Modifier
                 .fillMaxSize()
                 .systemBarsPadding()
         ) {
             BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                 val viewingAreaHeight = (maxHeight * 0.28f).coerceIn(180.dp, 250.dp)
-
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .fillMaxSize()
-                        .verticalScroll(rememberScrollState())
-                        .padding(horizontal = 16.dp)
-                ) {
-                    AppHeader(
-                        title = "Leave Application",
-                        areaHeight = viewingAreaHeight
-                    )
-                    Spacer(modifier = Modifier.height(14.dp))
-
-                    LeaveApplicationForm(
-                    applications = applications,
-                    isSubmitting = isSubmitting,
-                    message = message,
-                    onSubmit = onSubmit
+                val headerState = rememberCollapsingHeaderState(
+                    expandedHeight = viewingAreaHeight,
+                    collapsedHeight = 56.dp
                 )
 
-                Spacer(modifier = Modifier.height(12.dp))
+                CollapsingHeaderScaffold(
+                    title = "Leave Application",
+                    state = headerState,
+                    onBack = onBack,
+                    collapsedHeight = 56.dp
+                ) { headerSpacerHeight ->
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        Spacer(modifier = Modifier.height(headerSpacerHeight))
 
-                LeaveHistoryTracker(
-                    applications = applications,
-                    isLoading = isLoading,
-                    isCancelling = isCancelling,
-                    onCancel = onCancel,
-                    dragState = dragState,
-                    dropZoneCenterY = dropZoneCenterY
-                )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f)
+                                .verticalEdgeFade(topEdgeHeight = 18.dp, bottomEdgeHeight = 44.dp)
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .verticalScroll(rememberScrollState())
+                                    .padding(horizontal = 16.dp)
+                            ) {
+                                Spacer(modifier = Modifier.height(18.dp))
 
-                    Spacer(modifier = Modifier.height(24.dp))
+                                LeaveApplicationForm(
+                                    applications = applications,
+                                    isSubmitting = isSubmitting,
+                                    message = message,
+                                    onSubmit = onSubmit
+                                )
+
+                                Spacer(modifier = Modifier.height(12.dp))
+
+                                LeaveHistoryTracker(
+                                    applications = applications,
+                                    isLoading = isLoading,
+                                    isCancelling = isCancelling,
+                                    onCancel = onCancel,
+                                    dragState = dragState,
+                                    dropZoneCenterY = dropZoneCenterY
+                                )
+
+                                Spacer(modifier = Modifier.height(48.dp))
+                            }
+                        }
+                    }
                 }
-            }
-
-            IconButton(
-                onClick = onBack,
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .padding(horizontal = 8.dp, vertical = 8.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                    contentDescription = "Back",
-                    tint = com.college.core.ui.theme.AppTheme.colors.textPrimary,
-                    modifier = Modifier.size(26.dp)
-                )
             }
         }
 

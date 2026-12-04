@@ -52,12 +52,9 @@ import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -66,6 +63,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -81,7 +79,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -89,8 +89,18 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntRect
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupPositionProvider
+import androidx.compose.ui.window.PopupProperties
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.college.core.ui.components.AppCardGroup
 import com.college.core.ui.components.GlassDivider
@@ -101,12 +111,14 @@ import com.college.core.ui.components.glassButtonTransition
 import com.college.core.ui.components.profileAccentColor
 import com.college.core.ui.components.rememberLatchedPressedState
 import com.college.core.ui.components.AppDivider
-import com.college.core.ui.components.AppHeader
 import com.college.core.ui.components.AppSearchPill
 import com.college.core.ui.components.AppTextField
+import com.college.core.ui.components.CollapsingHeaderScaffold
 import com.college.core.ui.components.appTextFieldColors
 import com.college.core.ui.components.connectedCardSliceShape
 import com.college.core.ui.components.connectedSliceEdge
+import com.college.core.ui.components.rememberCollapsingHeaderState
+import com.college.core.ui.components.verticalEdgeFade
 import com.college.core.ui.theme.AppTheme
 import com.college.feature.library.model.Book
 import com.college.feature.library.model.LibraryTab
@@ -192,221 +204,277 @@ fun LibraryScreen(
         val viewingAreaHeight = if (isLandscape) 0.dp else (maxHeight * 0.28f).coerceIn(180.dp, 250.dp)
 
         @Composable
-        fun LibraryTopActions() {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = if (isLandscape) 0.dp else 8.dp, vertical = if (isLandscape) 4.dp else 8.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+        fun LibraryDeveloperActions() {
+            if (!viewModel.isDeveloper) return
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = AppTheme.colors.surface,
+                border = null
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    IconButton(onClick = onBack) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = "Back",
-                            tint = AppTheme.colors.textPrimary,
-                            modifier = Modifier.size(24.dp)
-                        )
-                    }
-
-                    // In landscape, combine title directly in top bar to save vertical space
-                    if (isLandscape) {
-                        Text(
-                            text = "Library",
-                            fontSize = 18.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = AppTheme.colors.textPrimary
-                        )
-                    }
-                }
-
-                if (viewModel.isDeveloper) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = AppTheme.colors.surface,
-                            border = null
-                        ) {
-                            Text(
-                                text = "DEV",
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = AppTheme.colors.textSecondary,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                            )
-                        }
-
-                        Box {
-                            IconButton(onClick = { toolsMenuExpanded = true }) {
-                                Icon(
-                                    imageVector = Icons.Default.MoreVert,
-                                    contentDescription = "Tools",
-                                    tint = AppTheme.colors.textSecondary
-                                )
-                            }
-                            DropdownMenu(
-                                expanded = toolsMenuExpanded,
-                                onDismissRequest = { toolsMenuExpanded = false },
-                                modifier = Modifier.background(AppTheme.colors.surface)
-                            ) {
-                                DropdownMenuItem(
-                                    text = { Text("Seed Sample Books", color = AppTheme.colors.textPrimary) },
-                                    onClick = {
-                                        viewModel.seedSampleData()
-                                        toolsMenuExpanded = false
-                                    }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Clear Catalogue Cache", color = AppTheme.colors.dangerRed) },
-                                    onClick = {
-                                        viewModel.clearCatalogueCache()
-                                        toolsMenuExpanded = false
-                                    }
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 16.dp)
-                .imePadding(),
-            verticalArrangement = Arrangement.spacedBy(if (isLandscape) 8.dp else 14.dp)
-        ) {
-            if (isLandscape) {
-                LibraryTopActions()
-            } else if (viewModel.canUseStaffTools) {
-                // Header Title aligned vertically with HomeScreen's "Rotom"
-                AppHeader(
-                    title = "Library",
-                    areaHeight = viewingAreaHeight
+                Text(
+                    text = "DEV",
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = AppTheme.colors.textSecondary,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                 )
             }
 
-            // Cloud status notice banner
-            viewModel.cloudStatusMessage?.let { notice ->
-                val isWarning = notice.contains("taken") || notice.contains("refused") || notice.contains("rejected")
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(16.dp),
-                    color = if (isWarning) AppTheme.colors.warningAmberBg else AppTheme.colors.infoBlueBg,
-                    border = BorderStroke(
-                        1.dp,
-                        if (isWarning) AppTheme.colors.warningAmber.copy(alpha = 0.5f) else AppTheme.colors.infoBlue.copy(alpha = 0.5f)
-                    )
-                ) {
-                    Text(
-                        text = notice,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = if (isWarning) AppTheme.colors.warningAmber else AppTheme.colors.infoBlue,
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+            Box {
+                IconButton(onClick = { toolsMenuExpanded = true }) {
+                    Icon(
+                        imageVector = Icons.Default.MoreVert,
+                        contentDescription = "Tools",
+                        tint = AppTheme.colors.textSecondary
                     )
                 }
-            }
-
-            // Segmented pill tab switcher
-            if (tabsEnabled.size > 1) {
-               GlassSurface(
-                   shape = RoundedCornerShape(22.dp),
-                   modifier = Modifier.fillMaxWidth()
-               ) {
-                   Row(
-                       modifier = Modifier
-                           .fillMaxWidth()
-                           .padding(4.dp),
-                       horizontalArrangement = Arrangement.spacedBy(4.dp)
-                   ) {
-                       tabsEnabled.forEach { tab ->
-                           val isSelected = activeTab == tab
-                           val tabShape = RoundedCornerShape(18.dp)
-                           val tabInteraction = remember { MutableInteractionSource() }
-                           val tabPressed by rememberLatchedPressedState(tabInteraction)
-                           val tabOuterScale by animateFloatAsState(
-                               targetValue = if (tabPressed) 0.97f else 1f,
-                               animationSpec = OneUiPressSpring,
-                               label = "lib_tab_outer_scale"
-                           )
-                           val tabLabelScale by animateFloatAsState(
-                               targetValue = if (tabPressed) 1.06f else 1f,
-                               animationSpec = OneUiPressSpring,
-                               label = "lib_tab_label_scale"
-                           )
-                           Box(
-                               modifier = Modifier
-                                   .weight(1f)
-                                   .graphicsLayer {
-                                       scaleX = tabOuterScale
-                                       scaleY = tabOuterScale
-                                   }
-                                   .clip(tabShape)
-                                   .background(
-                                       color = if (isSelected) AppTheme.colors.featureLibrary else Color.Transparent,
-                                       shape = tabShape
-                                   )
-                                   .clickable(
-                                       interactionSource = tabInteraction,
-                                       indication = null
-                                   ) { currentTab = tab }
-                                   .padding(vertical = 10.dp),
-                               contentAlignment = Alignment.Center
-                           ) {
-                               Text(
-                                   text = when (tab) {
-                                       LibraryTab.CATALOGUE -> "Catalogue"
-                                       LibraryTab.STAFF_INVENTORY -> "Inventory"
-                                       LibraryTab.DEV_MAINTENANCE -> "Maintenance"
-                                   },
-                                   fontSize = 13.sp,
-                                   fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                                   color = if (isSelected) Color.White else AppTheme.colors.textSecondary,
-                                   modifier = Modifier.graphicsLayer {
-                                       scaleX = tabLabelScale
-                                       scaleY = tabLabelScale
-                                   }
-                               )
-                           }
-                       }
-                   }
-               }
-            }
-
-            // Content Area
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f)
-            ) {
-                when (activeTab) {
-                    LibraryTab.CATALOGUE -> CatalogueTabContent(
-                        viewModel = viewModel,
-                        isLandscape = isLandscape,
-                        viewingAreaHeight = viewingAreaHeight
-                    )
-                    LibraryTab.STAFF_INVENTORY -> StaffInventoryTabContent(
-                        viewModel = viewModel,
-                        onEdit = { editingBook = it }
-                    )
-                    LibraryTab.DEV_MAINTENANCE -> DevMaintenanceTabContent(viewModel)
+                if (toolsMenuExpanded) {
+                    val density = LocalDensity.current
+                    val menuPositionProvider = remember(density) {
+                        object : PopupPositionProvider {
+                            override fun calculatePosition(
+                                anchorBounds: IntRect,
+                                windowSize: IntSize,
+                                layoutDirection: LayoutDirection,
+                                popupContentSize: IntSize
+                            ): IntOffset {
+                                val gapPx = with(density) { 4.dp.roundToPx() }
+                                return IntOffset(
+                                    x = (anchorBounds.right - popupContentSize.width).coerceAtLeast(0),
+                                    y = anchorBounds.bottom + gapPx
+                                )
+                            }
+                        }
+                    }
+                    Popup(
+                        popupPositionProvider = menuPositionProvider,
+                        onDismissRequest = { toolsMenuExpanded = false },
+                        properties = PopupProperties(
+                            focusable = true,
+                            dismissOnBackPress = true,
+                            dismissOnClickOutside = true
+                        )
+                    ) {
+                        GlassSurface(
+                            shape = RoundedCornerShape(22.dp),
+                            frosted = true,
+                            backdropBlur = true,
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.20f)),
+                            modifier = Modifier.width(210.dp)
+                        ) {
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            viewModel.seedSampleData()
+                                            toolsMenuExpanded = false
+                                        }
+                                        .padding(horizontal = 16.dp, vertical = 14.dp)
+                                ) {
+                                    Text(
+                                        text = "Seed Sample Books",
+                                        fontSize = 14.sp,
+                                        color = AppTheme.colors.textPrimary
+                                    )
+                                }
+                                AppDivider(glass = true, startIndent = 16.dp)
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            viewModel.clearCatalogueCache()
+                                            toolsMenuExpanded = false
+                                        }
+                                        .padding(horizontal = 16.dp, vertical = 14.dp)
+                                ) {
+                                    Text(
+                                        text = "Clear Catalogue Cache",
+                                        fontSize = 14.sp,
+                                        color = AppTheme.colors.dangerRed
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
 
-        // Floating back / tools overlay in portrait so header matches HomeScreen "Rotom" Y-position
-        if (!isLandscape) {
-            Box(modifier = Modifier.align(Alignment.TopCenter)) {
-                LibraryTopActions()
+        @Composable
+        fun LibraryBodyColumn(topSpacerHeight: Dp) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 16.dp)
+                    .imePadding()
+            ) {
+                if (isLandscape) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 4.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            IconButton(onClick = onBack) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                    contentDescription = "Back",
+                                    tint = AppTheme.colors.textPrimary,
+                                    modifier = Modifier.size(24.dp)
+                                )
+                            }
+                            Text(
+                                text = "Library",
+                                fontSize = 18.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = AppTheme.colors.textPrimary
+                            )
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            LibraryDeveloperActions()
+                        }
+                    }
+                } else {
+                    Spacer(modifier = Modifier.height(topSpacerHeight))
+                }
+
+                // Cloud status notice banner
+                viewModel.cloudStatusMessage?.let { notice ->
+                    val isWarning = notice.contains("taken") || notice.contains("refused") || notice.contains("rejected")
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 6.dp, bottom = 8.dp),
+                        shape = RoundedCornerShape(16.dp),
+                        color = if (isWarning) AppTheme.colors.warningAmberBg else AppTheme.colors.infoBlueBg,
+                        border = BorderStroke(
+                            1.dp,
+                            if (isWarning) AppTheme.colors.warningAmber.copy(alpha = 0.5f) else AppTheme.colors.infoBlue.copy(alpha = 0.5f)
+                        )
+                    ) {
+                        Text(
+                            text = notice,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = if (isWarning) AppTheme.colors.warningAmber else AppTheme.colors.infoBlue,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                        )
+                    }
+                }
+
+                // Segmented pill tab switcher
+                if (tabsEnabled.size > 1) {
+                    GlassSurface(
+                        shape = RoundedCornerShape(22.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 6.dp, bottom = 6.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            tabsEnabled.forEach { tab ->
+                                val isSelected = activeTab == tab
+                                val tabShape = RoundedCornerShape(18.dp)
+                                val tabInteraction = remember { MutableInteractionSource() }
+                                val tabPressed by rememberLatchedPressedState(tabInteraction)
+                                val tabOuterScale by animateFloatAsState(
+                                    targetValue = if (tabPressed) 0.97f else 1f,
+                                    animationSpec = OneUiPressSpring,
+                                    label = "lib_tab_outer_scale"
+                                )
+                                val tabLabelScale by animateFloatAsState(
+                                    targetValue = if (tabPressed) 1.06f else 1f,
+                                    animationSpec = OneUiPressSpring,
+                                    label = "lib_tab_label_scale"
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .graphicsLayer {
+                                            scaleX = tabOuterScale
+                                            scaleY = tabOuterScale
+                                        }
+                                        .clip(tabShape)
+                                        .background(
+                                            color = if (isSelected) AppTheme.colors.featureLibrary else Color.Transparent,
+                                            shape = tabShape
+                                        )
+                                        .clickable(
+                                            interactionSource = tabInteraction,
+                                            indication = null
+                                        ) { currentTab = tab }
+                                        .padding(vertical = 10.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = when (tab) {
+                                            LibraryTab.CATALOGUE -> "Catalogue"
+                                            LibraryTab.STAFF_INVENTORY -> "Inventory"
+                                            LibraryTab.DEV_MAINTENANCE -> "Maintenance"
+                                        },
+                                        fontSize = 13.sp,
+                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (isSelected) Color.White else AppTheme.colors.textSecondary,
+                                        modifier = Modifier.graphicsLayer {
+                                            scaleX = tabLabelScale
+                                            scaleY = tabLabelScale
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Content Area (top & bottom alpha fade occlusion so scrolled cards dissolve cleanly)
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                        .verticalEdgeFade(topEdgeHeight = 18.dp, bottomEdgeHeight = 72.dp)
+                ) {
+                    when (activeTab) {
+                        LibraryTab.CATALOGUE -> CatalogueTabContent(viewModel = viewModel)
+                        LibraryTab.STAFF_INVENTORY -> StaffInventoryTabContent(
+                            viewModel = viewModel,
+                            onEdit = { editingBook = it }
+                        )
+                        LibraryTab.DEV_MAINTENANCE -> DevMaintenanceTabContent(viewModel)
+                    }
+                }
+            }
+        }
+
+        if (isLandscape) {
+            LibraryBodyColumn(topSpacerHeight = 0.dp)
+        } else {
+            val headerState = rememberCollapsingHeaderState(
+                expandedHeight = viewingAreaHeight,
+                collapsedHeight = 56.dp
+            )
+            CollapsingHeaderScaffold(
+                title = "Library",
+                state = headerState,
+                onBack = onBack,
+                collapsedHeight = 56.dp,
+                topRightContent = {
+                    LibraryDeveloperActions()
+                }
+            ) { headerSpacerHeight ->
+                LibraryBodyColumn(topSpacerHeight = headerSpacerHeight)
             }
         }
 
@@ -460,26 +528,14 @@ fun LibraryScreen(
 // Catalogue tab content displaying available books in a lazy connected glass card island
 @Composable
 private fun CatalogueTabContent(
-    viewModel: LibraryViewModel,
-    isLandscape: Boolean,
-    viewingAreaHeight: Dp
+    viewModel: LibraryViewModel
 ) {
     val books = viewModel.filteredBooks
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(bottom = 84.dp)
+        contentPadding = PaddingValues(top = 18.dp, bottom = 84.dp)
     ) {
-        // Prominent title scrolls with the catalogue matching HomeScreen "Rotom" alignment
-        if (!viewModel.canUseStaffTools && !isLandscape) {
-            item(key = "library_header") {
-                AppHeader(
-                    title = "Library",
-                    areaHeight = viewingAreaHeight
-                )
-                Spacer(modifier = Modifier.height(14.dp))
-            }
-        }
         if (books.isEmpty()) {
             item(key = "catalogue_empty") {
                 GlassSurface(
@@ -545,7 +601,7 @@ private fun StaffInventoryTabContent(
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(bottom = 84.dp)
+        contentPadding = PaddingValues(top = 18.dp, bottom = 84.dp)
     ) {
         item(key = "inventory_stats") {
             AppCardGroup(
@@ -635,7 +691,8 @@ private fun DevMaintenanceTabContent(viewModel: LibraryViewModel) {
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .verticalScroll(scrollState),
+            .verticalScroll(scrollState)
+            .padding(top = 18.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         // Actions Card
@@ -646,17 +703,16 @@ private fun DevMaintenanceTabContent(viewModel: LibraryViewModel) {
                     .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = AppTheme.colors.surface,
-                    border = null
+                GlassSurface(
+                    shape = RoundedCornerShape(18.dp),
+                    nested = true
                 ) {
                     Text(
                         text = "DEV · CATALOGUE MAINTENANCE",
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Bold,
                         color = AppTheme.colors.textSecondary,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                     )
                 }
                 Text(
@@ -671,8 +727,8 @@ private fun DevMaintenanceTabContent(viewModel: LibraryViewModel) {
                     GlassGlowButton(
                         onClick = { viewModel.seedSampleData() },
                         fillMaxWidth = true,
-                        minHeight = 42.dp,
-                        shape = RoundedCornerShape(14.dp),
+                        minHeight = 44.dp,
+                        shape = RoundedCornerShape(22.dp),
                         glowColor = profileAccentColor(),
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                         modifier = Modifier.weight(1f)
@@ -687,8 +743,8 @@ private fun DevMaintenanceTabContent(viewModel: LibraryViewModel) {
                     GlassGlowButton(
                         onClick = { viewModel.clearCatalogueCache() },
                         fillMaxWidth = true,
-                        minHeight = 42.dp,
-                        shape = RoundedCornerShape(14.dp),
+                        minHeight = 44.dp,
+                        shape = RoundedCornerShape(22.dp),
                         glowColor = AppTheme.colors.dangerRed,
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                         modifier = Modifier.weight(1f)
@@ -746,7 +802,7 @@ private fun DevMaintenanceTabContent(viewModel: LibraryViewModel) {
             }
         }
 
-        Spacer(modifier = Modifier.height(16.dp))
+        Spacer(modifier = Modifier.height(76.dp))
     }
 }
 
@@ -1254,266 +1310,324 @@ private fun AddEditBookDialog(
         )
     }
 
-    AlertDialog(
+    val accent = profileAccentColor()
+    val glassFieldColors = appTextFieldColors(glass = true)
+    val bookFieldShape = RoundedCornerShape(18.dp)
+
+    Dialog(
         onDismissRequest = onDismiss,
-        containerColor = AppTheme.colors.surface,
-        titleContentColor = AppTheme.colors.textPrimary,
-        textContentColor = AppTheme.colors.textSecondary,
-        shape = RoundedCornerShape(24.dp),
-        title = {
-            Text(
-                text = if (isEdit) "Edit Book Details" else "Add Book",
-                fontWeight = FontWeight.Bold,
-                fontSize = 18.sp,
-                color = AppTheme.colors.textPrimary
-            )
-        },
-        text = {
-            Column(
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false
+        )
+    ) {
+        val window = (LocalView.current.parent as? DialogWindowProvider)?.window
+        SideEffect {
+            window?.setDimAmount(0.32f)
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .imePadding()
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null
+                ) { onDismiss() },
+            contentAlignment = Alignment.Center
+        ) {
+            GlassSurface(
+                shape = RoundedCornerShape(22.dp),
+                frosted = true,
+                backdropBlur = true,
+                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.20f)),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .imePadding()
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                    .padding(horizontal = 16.dp, vertical = 24.dp)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null
+                    ) {}
             ) {
-                val requiredBorderColor = AppTheme.colors.primaryPurple.copy(alpha = 0.8f)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 20.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    Text(
+                        text = if (isEdit) "Edit Book Details" else "Add Book",
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 19.sp,
+                        color = AppTheme.colors.textPrimary
+                    )
 
-                // Barcode scanner trigger at top of intake dialog
-                if (!isEdit) {
-                    OutlinedButton(
-                        onClick = { showBarcodeScanner = true },
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, AppTheme.colors.primaryPurple.copy(alpha = 0.7f)),
-                        colors = ButtonDefaults.outlinedButtonColors(containerColor = AppTheme.colors.primaryPurpleBg),
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f, fill = false)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Filled.QrCodeScanner,
-                            contentDescription = null,
-                            tint = AppTheme.colors.primaryPurple,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = "Scan Barcode",
-                            fontWeight = FontWeight.Bold,
-                            color = AppTheme.colors.featureLibrary,
-                            fontSize = 13.sp
-                        )
-                    }
-
-                    lookupBanner?.let { banner ->
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = if (banner.startsWith("Populated")) AppTheme.colors.primaryPurpleBg else AppTheme.colors.warningAmberBg,
-                            border = BorderStroke(
-                                1.dp,
-                                if (banner.startsWith("Populated")) AppTheme.colors.primaryPurple else AppTheme.colors.warningAmber
-                            ),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(
-                                text = banner,
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = if (banner.startsWith("Populated")) AppTheme.colors.primaryPurple else AppTheme.colors.warningAmber,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                            )
-                        }
-                    }
-                }
-
-                // ISBN with Auto-Fill button (placed above title for fast intake)
-                AppTextField(
-                    value = isbn,
-                    onValueChange = { isbn = it },
-                    placeholder = { Text("ISBN *") },
-                    singleLine = true,
-                    shape = RoundedCornerShape(12.dp),
-                    trailingIcon = {
-                        if (viewModel.isLookingUpBook) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(16.dp),
-                                strokeWidth = 2.dp,
-                                color = AppTheme.colors.primaryPurple
-                            )
-                        } else {
-                            TextButton(
-                                onClick = {
-                                    viewModel.lookupBook(isbn) { result ->
-                                        if (result != null) {
-                                            title = result.title
-                                            author = result.author
-                                            edition = result.edition ?: edition
-                                            shelfText = result.index ?: shelfText
-                                            category = result.category
-                                            overview = result.overview ?: overview
-                                            tableOfContents = result.tableOfContents ?: ""
-                                            val tocInfo = if (!result.tableOfContents.isNullOrBlank()) {
-                                                val count = result.tableOfContents.lines().count { it.isNotBlank() }
-                                                " · $count TOC chapters found"
-                                            } else {
-                                                " · No TOC available online (left empty)"
-                                            }
-                                            lookupBanner = "Populated via ${result.source ?: "API"}$tocInfo"
-                                        } else {
-                                            lookupBanner = "No metadata found for ISBN $isbn"
-                                        }
-                                    }
-                                },
-                                enabled = isbn.trim().length >= 8
+                        // Barcode scanner trigger at top of intake dialog
+                        if (!isEdit) {
+                            GlassSurface(
+                                shape = RoundedCornerShape(22.dp),
+                                nested = true,
+                                onClick = { showBarcodeScanner = true },
+                                border = BorderStroke(1.dp, accent.copy(alpha = 0.55f)),
+                                modifier = Modifier.fillMaxWidth()
                             ) {
-                                Text(
-                                    text = "Auto-Fill",
-                                    fontSize = 11.5.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = AppTheme.colors.primaryPurple
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(accent.copy(alpha = 0.14f))
+                                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.QrCodeScanner,
+                                        contentDescription = null,
+                                        tint = accent,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = "Scan Barcode",
+                                        fontWeight = FontWeight.Bold,
+                                        color = AppTheme.colors.textPrimary,
+                                        fontSize = 13.5.sp
+                                    )
+                                }
+                            }
+
+                            lookupBanner?.let { banner ->
+                                GlassSurface(
+                                    shape = RoundedCornerShape(16.dp),
+                                    nested = true,
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (banner.startsWith("Populated")) accent.copy(alpha = 0.55f) else AppTheme.colors.warningAmber.copy(alpha = 0.55f)
+                                    ),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        text = banner,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (banner.startsWith("Populated")) accent else AppTheme.colors.warningAmber,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        // ISBN with Auto-Fill button (placed above title for fast intake)
+                        AppTextField(
+                            value = isbn,
+                            onValueChange = { isbn = it },
+                            placeholder = { Text("ISBN *") },
+                            singleLine = true,
+                            shape = bookFieldShape,
+                            glass = true,
+                            colors = glassFieldColors,
+                            trailingIcon = {
+                                if (viewModel.isLookingUpBook) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(16.dp),
+                                        strokeWidth = 2.dp,
+                                        color = accent
+                                    )
+                                } else {
+                                    TextButton(
+                                        onClick = {
+                                            viewModel.lookupBook(isbn) { result ->
+                                                if (result != null) {
+                                                    title = result.title
+                                                    author = result.author
+                                                    edition = result.edition ?: edition
+                                                    shelfText = result.index ?: shelfText
+                                                    category = result.category
+                                                    overview = result.overview ?: overview
+                                                    tableOfContents = result.tableOfContents ?: ""
+                                                    val tocInfo = if (!result.tableOfContents.isNullOrBlank()) {
+                                                        val count = result.tableOfContents.lines().count { it.isNotBlank() }
+                                                        " · $count TOC chapters found"
+                                                    } else {
+                                                        " · No TOC available online (left empty)"
+                                                    }
+                                                    lookupBanner = "Populated via ${result.source ?: "API"}$tocInfo"
+                                                } else {
+                                                    lookupBanner = "No metadata found for ISBN $isbn"
+                                                }
+                                            }
+                                        },
+                                        enabled = isbn.trim().length >= 8
+                                    ) {
+                                        Text(
+                                            text = "Auto-Fill",
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = accent
+                                        )
+                                    }
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        // Book Title
+                        AppTextField(
+                            value = title,
+                            onValueChange = { title = it },
+                            placeholder = { Text("Book Title *") },
+                            singleLine = true,
+                            shape = bookFieldShape,
+                            glass = true,
+                            colors = glassFieldColors,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        // Author
+                        AppTextField(
+                            value = author,
+                            onValueChange = { author = it },
+                            placeholder = { Text("Author *") },
+                            singleLine = true,
+                            shape = bookFieldShape,
+                            glass = true,
+                            colors = glassFieldColors,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        // Category
+                        AppTextField(
+                            value = category,
+                            onValueChange = { category = it },
+                            placeholder = { Text("Category *") },
+                            singleLine = true,
+                            shape = bookFieldShape,
+                            glass = true,
+                            colors = glassFieldColors,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        // Copies (placed above edition)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            AppTextField(
+                                value = copiesText,
+                                onValueChange = { copiesText = it.filter { c -> c.isDigit() } },
+                                placeholder = { Text(if (isEdit) "Total Copies *" else "Copies *") },
+                                singleLine = true,
+                                shape = bookFieldShape,
+                                glass = true,
+                                colors = glassFieldColors,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (isEdit) {
+                                AppTextField(
+                                    value = availableText,
+                                    onValueChange = { availableText = it.filter { c -> c.isDigit() } },
+                                    placeholder = { Text("Available *") },
+                                    singleLine = true,
+                                    shape = bookFieldShape,
+                                    glass = true,
+                                    colors = glassFieldColors,
+                                    modifier = Modifier.weight(1f)
                                 )
                             }
                         }
-                    },
-                    colors = appTextFieldColors(unfocusedBorderColor = requiredBorderColor),
-                    modifier = Modifier.fillMaxWidth()
-                )
 
-                // Book Title
-                AppTextField(
-                    value = title,
-                    onValueChange = { title = it },
-                    placeholder = { Text("Book Title *") },
-                    singleLine = true,
-                    shape = RoundedCornerShape(12.dp),
-                    colors = appTextFieldColors(unfocusedBorderColor = requiredBorderColor),
-                    modifier = Modifier.fillMaxWidth()
-                )
-
-                // Author
-                AppTextField(
-                    value = author,
-                    onValueChange = { author = it },
-                    placeholder = { Text("Author *") },
-                    singleLine = true,
-                    shape = RoundedCornerShape(12.dp),
-                    colors = appTextFieldColors(unfocusedBorderColor = requiredBorderColor),
-                    modifier = Modifier.fillMaxWidth()
-                )
-
-                // Category
-                AppTextField(
-                    value = category,
-                    onValueChange = { category = it },
-                    placeholder = { Text("Category *") },
-                    singleLine = true,
-                    shape = RoundedCornerShape(12.dp),
-                    colors = appTextFieldColors(unfocusedBorderColor = requiredBorderColor),
-                    modifier = Modifier.fillMaxWidth()
-                )
-
-                // Copies (placed above edition)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    AppTextField(
-                        value = copiesText,
-                        onValueChange = { copiesText = it.filter { c -> c.isDigit() } },
-                        placeholder = { Text(if (isEdit) "Total Copies *" else "Copies *") },
-                        singleLine = true,
-                        shape = RoundedCornerShape(12.dp),
-                        colors = appTextFieldColors(unfocusedBorderColor = requiredBorderColor),
-                        modifier = Modifier.weight(1f)
-                    )
-                    if (isEdit) {
+                        // Edition
                         AppTextField(
-                            value = availableText,
-                            onValueChange = { availableText = it.filter { c -> c.isDigit() } },
-                            placeholder = { Text("Available *") },
+                            value = edition,
+                            onValueChange = { edition = it },
+                            placeholder = { Text("Edition") },
                             singleLine = true,
-                            shape = RoundedCornerShape(12.dp),
-                            colors = appTextFieldColors(unfocusedBorderColor = requiredBorderColor),
-                            modifier = Modifier.weight(1f)
+                            shape = bookFieldShape,
+                            glass = true,
+                            colors = glassFieldColors,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        // Index / Shelf Location
+                        AppTextField(
+                            value = shelfText,
+                            onValueChange = { shelfText = it },
+                            placeholder = { Text("Shelf Location") },
+                            singleLine = true,
+                            shape = bookFieldShape,
+                            glass = true,
+                            colors = glassFieldColors,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        // Overview
+                        AppTextField(
+                            value = overview,
+                            onValueChange = { overview = it },
+                            placeholder = { Text("Overview") },
+                            singleLine = false,
+                            shape = bookFieldShape,
+                            glass = true,
+                            colors = glassFieldColors,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        // Table of Contents
+                        AppTextField(
+                            value = tableOfContents,
+                            onValueChange = { tableOfContents = it },
+                            placeholder = { Text("Table of Contents") },
+                            singleLine = false,
+                            shape = bookFieldShape,
+                            glass = true,
+                            colors = glassFieldColors,
+                            modifier = Modifier.fillMaxWidth()
                         )
                     }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        TextButton(onClick = onDismiss) {
+                            Text("Cancel", color = AppTheme.colors.textSecondary)
+                        }
+                        GlassGlowButton(
+                            onClick = {
+                                onConfirm(
+                                    title,
+                                    author,
+                                    isbn,
+                                    category,
+                                    total ?: 0,
+                                    available ?: 0,
+                                    shelfText,
+                                    edition.ifBlank { null },
+                                    overview.ifBlank { null },
+                                    tableOfContents.ifBlank { null }
+                                )
+                            },
+                            enabled = inputsValid,
+                            minHeight = 44.dp,
+                            shape = RoundedCornerShape(22.dp),
+                            glowColor = accent,
+                            glowActive = inputsValid,
+                            contentPadding = PaddingValues(horizontal = 24.dp, vertical = 10.dp)
+                        ) {
+                            Text(
+                                text = if (isEdit) "Save" else "Add Book",
+                                fontWeight = FontWeight.Bold,
+                                color = if (inputsValid) AppTheme.colors.textPrimary else AppTheme.colors.textMuted
+                            )
+                        }
+                    }
                 }
-
-                // Edition
-                AppTextField(
-                    value = edition,
-                    onValueChange = { edition = it },
-                    placeholder = { Text("Edition") },
-                    singleLine = true,
-                    shape = RoundedCornerShape(12.dp),
-                    colors = appTextFieldColors(unfocusedBorderColor = AppTheme.colors.surfaceBorder),
-                    modifier = Modifier.fillMaxWidth()
-                )
-
-                // Index / Shelf Location
-                AppTextField(
-                    value = shelfText,
-                    onValueChange = { shelfText = it },
-                    placeholder = { Text("Shelf Location") },
-                    singleLine = true,
-                    shape = RoundedCornerShape(12.dp),
-                    colors = appTextFieldColors(unfocusedBorderColor = AppTheme.colors.surfaceBorder),
-                    modifier = Modifier.fillMaxWidth()
-                )
-
-                // Overview
-                AppTextField(
-                    value = overview,
-                    onValueChange = { overview = it },
-                    placeholder = { Text("Overview") },
-                    singleLine = false,
-                    shape = RoundedCornerShape(12.dp),
-                    colors = appTextFieldColors(unfocusedBorderColor = AppTheme.colors.surfaceBorder),
-                    modifier = Modifier.fillMaxWidth()
-                )
-
-                // Table of Contents
-                AppTextField(
-                    value = tableOfContents,
-                    onValueChange = { tableOfContents = it },
-                    placeholder = { Text("Table of Contents") },
-                    singleLine = false,
-                    shape = RoundedCornerShape(12.dp),
-                    colors = appTextFieldColors(unfocusedBorderColor = AppTheme.colors.surfaceBorder),
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-        },
-        confirmButton = {
-            GlassGlowButton(
-                onClick = {
-                    onConfirm(
-                        title,
-                        author,
-                        isbn,
-                        category,
-                        total ?: 0,
-                        available ?: 0,
-                        shelfText,
-                        edition.ifBlank { null },
-                        overview.ifBlank { null },
-                        tableOfContents.ifBlank { null }
-                    )
-                },
-                enabled = inputsValid,
-                minHeight = 40.dp,
-                shape = RoundedCornerShape(12.dp),
-                glowColor = profileAccentColor(),
-                glowActive = inputsValid,
-                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp)
-            ) {
-                Text(
-                    text = if (isEdit) "Save" else "Add Book",
-                    fontWeight = FontWeight.Bold,
-                    color = if (inputsValid) AppTheme.colors.textPrimary else AppTheme.colors.textMuted
-                )
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Cancel", color = AppTheme.colors.textSecondary)
             }
         }
-    )
+    }
 }
 

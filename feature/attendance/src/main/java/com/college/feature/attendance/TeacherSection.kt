@@ -4,6 +4,8 @@ import com.college.core.ui.components.AppDivider
 import com.college.core.ui.components.GlassDivider
 import com.college.core.ui.components.GlassGlowButton
 import com.college.core.ui.components.GlassSurface
+import com.college.core.ui.components.connectedCardSliceShape
+import com.college.core.ui.components.connectedSliceEdge
 import com.college.core.ui.components.glassButtonTransition
 import com.college.core.ui.components.oneUiSpringClickable
 import com.college.core.ui.components.profileAccentColor
@@ -54,6 +56,7 @@ import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.ripple.rememberRipple
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -91,6 +94,7 @@ import com.college.feature.attendance.viewmodel.TeacherViewMode
 import com.college.core.ui.components.AppSearchPill
 import com.college.core.ui.components.AppTextField
 import com.college.core.ui.components.appTextFieldColors
+import com.college.core.ui.components.verticalEdgeFade
 
 // Determines if a student record is marked Present (via BLE consensus or manual teacher verification)
 internal fun isRecordPresent(rec: AttendanceRecordItem): Boolean {
@@ -194,6 +198,7 @@ internal fun TeacherSection(
     onExportAttendance: () -> Unit = {},
     availableCourses: List<CourseResponse> = emptyList(),
     onRefreshCourses: () -> Unit = {},
+    onSnapHeaderUp: () -> Boolean = { false },
     // Leave requests (department queue)
     departmentLeaveApplications: List<LeaveApplicationResponse> = emptyList(),
     isLoadingDeptLeave: Boolean = false,
@@ -203,6 +208,9 @@ internal fun TeacherSection(
     // (applicationId, decision, feedback) — feedback optional on approve, required on reject
     onReviewLeave: (String, String, String?) -> Unit = { _, _, _ -> }
 ) {
+    val scrollState = rememberScrollState()
+    val scope = rememberCoroutineScope()
+
     if (finalizedRecords.isNotEmpty()) {
         val (presentCount, absentCount) = remember(finalizedRecords) {
             val v = finalizedRecords.count { getRecordAuditStatus(it) == "Present" }
@@ -225,7 +233,9 @@ internal fun TeacherSection(
         }
 
         Column(
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(scrollState),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             // Metric statistics: Present and Absent
@@ -288,153 +298,162 @@ internal fun TeacherSection(
                 }
             }
 
-            // Unified attendee roster container
-            GlassSurface(
-                shape = RoundedCornerShape(22.dp),
+            // Unified attendee roster as connected One UI horizontal-shrinking glass slices
+            val totalSlices = 1 + sortedDisplayList.size
+            val crystalAccent = profileAccentColor()
+            LazyColumn(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f)
+                    .verticalEdgeFade(topEdgeHeight = 16.dp, bottomEdgeHeight = 44.dp),
+                contentPadding = PaddingValues(top = 14.dp, bottom = 48.dp)
             ) {
-                Column(
-                    modifier = Modifier.fillMaxSize()
-                ) {
-                    // Header row with "Attendance list" title and "Export" action
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+                item(key = "audit_roster_header") {
+                    GlassSurface(
+                        shape = connectedCardSliceShape(0, totalSlices, 22.dp),
+                        sliceEdge = connectedSliceEdge(0, totalSlices),
+                        sliceCornerRadius = 22.dp,
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text(
-                            text = "Attendance list",
-                            fontSize = 16.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = AppTheme.colors.textPrimary
-                        )
-
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(12.dp))
-                                .oneUiSpringClickable(pressScale = 0.93f) { onExportAttendance() }
-                                .padding(horizontal = 8.dp, vertical = 4.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = "Export",
-                                fontSize = 13.5.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = AppTheme.colors.textSecondary
-                            )
-                        }
-                    }
-
-                    AppDivider(glass = true, startIndent = 16.dp)
-
-                    LazyColumn(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .weight(1f)
-                    ) {
-                        itemsIndexed(
-                            items = sortedDisplayList,
-                            key = { _, rec -> rec.id ?: rec.bleDeviceId }
-                        ) { index, rec ->
-                            if (index > 0) {
-                                AppDivider(glass = true)
-                            }
-
-                        val status = getRecordAuditStatus(rec)
-                        val isPresent = status == "Present"
-                        val isAbsent = status == "Absent"
-                        val isUnverified = status == "Unverified"
-                        val rollNo = getDisplayRollNo(rec)
-                        val twoDigitRoll = getRollNumberTwoDigits(rollNo)
-                        val studentName = getDisplayStudentName(rec)
-
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .animateItemPlacement()
-                                .oneUiSpringClickable(enabled = isUnverified, pressScale = 0.98f) { onVerifyStudent(rec) }
-                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Row(
-                                modifier = Modifier.weight(1f),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp)
-                            ) {
-                                GlassSurface(
-                                    shape = CircleShape,
-                                    nested = true,
-                                    modifier = Modifier.size(38.dp)
-                                ) {
-                                    Box(
-                                        modifier = Modifier.fillMaxSize(),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Text(
-                                            text = twoDigitRoll,
-                                            fontSize = 14.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            fontFamily = FontFamily.Monospace,
-                                            color = AppTheme.colors.textPrimary
-                                        )
-                                    }
-                                }
+                            Text(
+                                text = "Attendance list",
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = AppTheme.colors.textPrimary
+                            )
 
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .oneUiSpringClickable(pressScale = 0.93f) { onExportAttendance() }
+                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
                                 Text(
-                                    text = studentName,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 17.sp,
-                                    color = AppTheme.colors.textPrimary
+                                    text = "Export",
+                                    fontSize = 13.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = AppTheme.colors.textSecondary
                                 )
                             }
+                        }
+                    }
+                }
 
-                            when {
-                                isPresent -> {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                itemsIndexed(
+                    items = sortedDisplayList,
+                    key = { _, rec -> rec.id ?: rec.bleDeviceId }
+                ) { index, rec ->
+                    val status = getRecordAuditStatus(rec)
+                    val isPresent = status == "Present"
+                    val isAbsent = status == "Absent"
+                    val isUnverified = status == "Unverified"
+                    val rollNo = getDisplayRollNo(rec)
+                    val twoDigitRoll = getRollNumberTwoDigits(rollNo)
+                    val studentName = getDisplayStudentName(rec)
+                    val sliceIndex = index + 1
+
+                    GlassSurface(
+                        shape = connectedCardSliceShape(sliceIndex, totalSlices, 22.dp),
+                        sliceEdge = connectedSliceEdge(sliceIndex, totalSlices),
+                        sliceCornerRadius = 22.dp,
+                        onClick = if (isUnverified) ({ onVerifyStudent(rec) }) else null,
+                        enabled = isUnverified,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .animateItemPlacement()
+                    ) {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            AppDivider(glass = true, startIndent = 64.dp)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(
+                                    modifier = Modifier.weight(1f),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    GlassSurface(
+                                        shape = CircleShape,
+                                        nested = true,
+                                        modifier = Modifier.size(38.dp)
                                     ) {
-                                        Icon(
-                                            imageVector = Icons.Default.Check,
-                                            contentDescription = null,
-                                            tint = AppTheme.colors.primaryPurple,
-                                            modifier = Modifier.size(15.dp)
-                                        )
-                                        Text(
-                                            text = "Present",
-                                            fontSize = 12.5.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            color = AppTheme.colors.primaryPurple
-                                        )
+                                        Box(
+                                            modifier = Modifier.fillMaxSize(),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text(
+                                                text = twoDigitRoll,
+                                                fontSize = 14.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                fontFamily = FontFamily.Monospace,
+                                                color = AppTheme.colors.textPrimary
+                                            )
+                                        }
                                     }
-                                }
-                                isAbsent -> {
+
                                     Text(
-                                        text = "Absent",
-                                        fontSize = 12.5.sp,
+                                        text = studentName,
                                         fontWeight = FontWeight.Bold,
-                                        color = AppTheme.colors.textSecondary
+                                        fontSize = 17.sp,
+                                        color = AppTheme.colors.textPrimary
                                     )
                                 }
-                                else -> {
-                                    GlassGlowButton(
-                                        onClick = { onVerifyStudent(rec) },
-                                        minHeight = 32.dp,
-                                        shape = RoundedCornerShape(14.dp),
-                                        glowColor = AppTheme.colors.accentOrange,
-                                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 5.dp)
-                                    ) {
+
+                                when {
+                                    isPresent -> {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.Check,
+                                                contentDescription = null,
+                                                tint = AppTheme.colors.primaryPurple,
+                                                modifier = Modifier.size(15.dp)
+                                            )
+                                            Text(
+                                                text = "Present",
+                                                fontSize = 12.5.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = AppTheme.colors.primaryPurple
+                                            )
+                                        }
+                                    }
+                                    isAbsent -> {
                                         Text(
-                                            text = "Unverified",
-                                            fontSize = 12.sp,
+                                            text = "Absent",
+                                            fontSize = 12.5.sp,
                                             fontWeight = FontWeight.Bold,
-                                            color = AppTheme.colors.textPrimary
+                                            color = AppTheme.colors.textSecondary
                                         )
+                                    }
+                                    else -> {
+                                        GlassGlowButton(
+                                            onClick = { onVerifyStudent(rec) },
+                                            minHeight = 32.dp,
+                                            shape = RoundedCornerShape(22.dp),
+                                            glowColor = crystalAccent,
+                                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 5.dp)
+                                        ) {
+                                            Text(
+                                                text = "Unverified",
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = AppTheme.colors.textPrimary
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -442,7 +461,6 @@ internal fun TeacherSection(
                     }
                 }
             }
-        }
     }
 } else if (isSessionActive) {
         // Active session broadcasting view and progress countdown
@@ -629,14 +647,14 @@ internal fun TeacherSection(
 
             Spacer(modifier = Modifier.weight(1f))
 
-            // Cancel session button with inner glow
+            // Cancel session button with dynamic profile accent inner glow
             GlassGlowButton(
                 onClick = onResetSession,
                 enabled = !isCancelling,
                 fillMaxWidth = true,
                 minHeight = 52.dp,
                 shape = RoundedCornerShape(22.dp),
-                glowColor = AppTheme.colors.accentOrange,
+                glowColor = profileAccentColor(),
                 glowActive = true
             ) {
                 AnimatedContent(
@@ -667,17 +685,30 @@ internal fun TeacherSection(
             }
         }
 
+        val onSelectCourseWithScroll = { course: CourseResponse ->
+            onSelectCourse(course)
+            scope.launch { scrollState.scrollTo(0) }
+            Unit
+        }
+
+        val onSelectSessionMetadataWithScroll = { cls: String, batchType: String, unit: String?, topicCovered: String? ->
+            onSelectSessionMetadata(cls, batchType, unit, topicCovered)
+            scope.launch { scrollState.scrollTo(0) }
+            Unit
+        }
+
         when (teacherViewMode) {
             TeacherViewMode.MENU,
             TeacherViewMode.TAKE_ATTENDANCE -> {
                 // Course selection and session configuration view
                 TakeAttendanceSelectionView(
                     onStartSession = onStartSession,
-                    onSelectCourse = onSelectCourse,
-                    onSelectSessionMetadata = onSelectSessionMetadata,
+                    onSelectCourse = onSelectCourseWithScroll,
+                    onSelectSessionMetadata = onSelectSessionMetadataWithScroll,
                     isCloudSyncing = isCloudSyncing,
                     cloudStatusMessage = cloudStatusMessage,
-                    availableCourses = availableCourses
+                    availableCourses = availableCourses,
+                    onSnapHeaderUp = onSnapHeaderUp
                 )
             }
 

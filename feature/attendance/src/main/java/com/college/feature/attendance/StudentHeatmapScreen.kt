@@ -40,10 +40,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.FilterList
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -81,14 +79,17 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
 import com.college.core.model.UtcIsoDateFormat
 import com.college.core.ui.components.AppDivider
-import com.college.core.ui.components.AppHeader
+import com.college.core.ui.components.CollapsingHeaderScaffold
 import com.college.core.ui.components.GlassDivider
 import com.college.core.ui.components.GlassGlowButton
+import com.college.core.ui.components.GlassPullToRefreshContainer
 import com.college.core.ui.components.GlassSurface
 import com.college.core.ui.components.connectedCardSliceShape
 import com.college.core.ui.components.connectedSliceEdge
 import com.college.core.ui.components.mixGlassColor
 import com.college.core.ui.components.profileAccentColor
+import com.college.core.ui.components.rememberCollapsingHeaderState
+import com.college.core.ui.components.verticalEdgeFade
 import com.college.core.ui.theme.AppTheme
 import com.college.feature.attendance.network.StudentHeatmapCourseItem
 import com.college.feature.attendance.network.StudentHeatmapResponse
@@ -319,84 +320,99 @@ fun StudentAttendanceHeatmapScreen(
             .systemBarsPadding()
     ) {
         val viewingAreaHeight = (maxHeight * 0.28f).coerceIn(180.dp, 250.dp)
+        val headerState = rememberCollapsingHeaderState(
+            expandedHeight = viewingAreaHeight,
+            collapsedHeight = 56.dp
+        )
 
-        Column(modifier = Modifier.fillMaxSize()) {
-            when {
-                heatmap == null && isLoading -> {
-                    AppHeader(
-                        title = "My Attendance",
-                        areaHeight = viewingAreaHeight
-                    )
-                    Spacer(modifier = Modifier.height(14.dp))
-                    HeatmapSkeletonBody(modifier = Modifier.weight(1f))
-                }
+        GlassPullToRefreshContainer(
+            isRefreshing = isLoading,
+            onRefresh = { viewModel.loadStudentHeatmap() },
+            indicatorColor = accent,
+            modifier = Modifier.fillMaxSize()
+        ) {
+            CollapsingHeaderScaffold(
+                title = "My Attendance",
+                state = headerState,
+                onBack = onBack,
+                collapsedHeight = 56.dp
+            ) { headerSpacerHeight ->
+                Column(modifier = Modifier.fillMaxSize()) {
+                    Spacer(modifier = Modifier.height(headerSpacerHeight))
 
-                heatmap == null && errorMsg != null -> {
-                    AppHeader(
-                        title = "My Attendance",
-                        areaHeight = viewingAreaHeight
-                    )
-                    Spacer(modifier = Modifier.height(14.dp))
                     Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f)
-                        .padding(horizontal = 20.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    GlassSurface(
-                        shape = RoundedCornerShape(22.dp),
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f)
+                            .verticalEdgeFade(topEdgeHeight = 18.dp, bottomEdgeHeight = 44.dp)
                     ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 24.dp, vertical = 28.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(14.dp)
-                        ) {
-                            Text(
-                                text = errorMsg,
-                                fontSize = 14.5.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = colors.textSecondary
-                            )
-                            GlassGlowButton(
-                                onClick = { viewModel.loadStudentHeatmap() },
-                                glowColor = accent
-                            ) {
-                                Text(
-                                    text = "Retry",
-                                    fontSize = 14.5.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = colors.textPrimary
+                        when {
+                            heatmap == null && isLoading -> {
+                                HeatmapSkeletonBody(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .padding(top = 18.dp, bottom = 48.dp)
                                 )
                             }
-                        }
-                    }
-                }
-            }
 
-            heatmap != null && selection != null -> {
-                val monthBlocks = remember(heatmap.startDate, heatmap.endDate) {
-                    buildHeatmapMonthBlocks(heatmap.startDate, heatmap.endDate)
-                }
-                val activeDay = selectedDate ?: heatmap.endDate
-                val daySessions = selection.sessionsByDate[activeDay].orEmpty()
+                            heatmap == null && errorMsg != null -> {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .verticalScroll(rememberScrollState())
+                                        .padding(top = 18.dp, bottom = 48.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 20.dp, vertical = 48.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        GlassSurface(
+                                            shape = RoundedCornerShape(22.dp),
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Column(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(horizontal = 24.dp, vertical = 28.dp),
+                                                horizontalAlignment = Alignment.CenterHorizontally,
+                                                verticalArrangement = Arrangement.spacedBy(14.dp)
+                                            ) {
+                                                Text(
+                                                    text = errorMsg,
+                                                    fontSize = 14.5.sp,
+                                                    fontWeight = FontWeight.Medium,
+                                                    color = colors.textSecondary
+                                                )
+                                                GlassGlowButton(
+                                                    onClick = { viewModel.loadStudentHeatmap() },
+                                                    glowColor = accent
+                                                ) {
+                                                    Text(
+                                                        text = "Retry",
+                                                        fontSize = 14.5.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = colors.textPrimary
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
 
-                LazyColumn(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f),
-                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 0.dp, bottom = 28.dp)
-                ) {
-                    item(key = "my_attendance_header") {
-                        AppHeader(
-                            title = "My Attendance",
-                            areaHeight = viewingAreaHeight
-                        )
-                        Spacer(modifier = Modifier.height(14.dp))
-                    }
+                            heatmap != null && selection != null -> {
+                                val monthBlocks = remember(heatmap.startDate, heatmap.endDate) {
+                                    buildHeatmapMonthBlocks(heatmap.startDate, heatmap.endDate)
+                                }
+                                val activeDay = selectedDate ?: heatmap.endDate
+                                val daySessions = selection.sessionsByDate[activeDay].orEmpty()
+
+                                LazyColumn(
+                                    modifier = Modifier.fillMaxSize(),
+                                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 18.dp, bottom = 48.dp)
+                                ) {
 
                     if (errorMsg != null) {
                         item(key = "heatmap_banner_err") {
@@ -494,23 +510,11 @@ fun StudentAttendanceHeatmapScreen(
                         }
                     }
                 }
+                        }
+                    }
+                }
             }
         }
-        }
-
-        // Back button overlay pinned at top-left so "My Attendance" aligns with HomeScreen "Rotom"
-        IconButton(
-            onClick = onBack,
-            modifier = Modifier
-                .align(Alignment.TopStart)
-                .padding(horizontal = 8.dp, vertical = 8.dp)
-        ) {
-            Icon(
-                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                contentDescription = "Back",
-                tint = colors.textPrimary,
-                modifier = Modifier.size(26.dp)
-            )
         }
     }
 

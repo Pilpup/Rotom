@@ -8,6 +8,7 @@ import com.college.core.ui.components.connectedCardSliceShape
 import com.college.core.ui.components.connectedSliceEdge
 import com.college.core.ui.components.oneUiSpringClickable
 import com.college.core.ui.components.profileAccentColor
+import com.college.core.ui.components.verticalEdgeFade
 import com.college.core.ui.theme.AppTheme
 import androidx.compose.animation.core.FastOutLinearInEasing
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -464,7 +465,9 @@ internal fun OlderSessionsView(
             val skeletonPulse = rememberSkeletonPulse()
             val skeletonCount = 6
             LazyColumn(
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalEdgeFade(topEdgeHeight = 18.dp, bottomEdgeHeight = 72.dp),
                 contentPadding = PaddingValues(top = 48.dp, bottom = 84.dp)
             ) {
                 items(count = skeletonCount, key = { "history_skeleton_$it" }) { index ->
@@ -477,8 +480,10 @@ internal fun OlderSessionsView(
             }
         } else {
             LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(bottom = 84.dp)
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalEdgeFade(topEdgeHeight = 18.dp, bottomEdgeHeight = 72.dp),
+                contentPadding = PaddingValues(top = 18.dp, bottom = 84.dp)
             ) {
                 // Filter bar at the top with Filter button and All option
                 item(key = "filter_bar") {
@@ -688,8 +693,10 @@ internal fun SessionDetailScreen(
     }
 
     LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(bottom = 16.dp)
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalEdgeFade(topEdgeHeight = 18.dp, bottomEdgeHeight = 44.dp),
+        contentPadding = PaddingValues(top = 18.dp, bottom = 48.dp)
     ) {
         item(key = "session_academic_details") {
             // Details on top in same island format as while filling in before taking attendance

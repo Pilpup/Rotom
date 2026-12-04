@@ -5,6 +5,7 @@ import com.college.core.ui.components.GlassSurface
 import com.college.core.ui.components.glassButtonTransition
 import com.college.core.ui.components.oneUiSpringClickable
 import com.college.core.ui.components.profileAccentColor
+import com.college.core.ui.components.verticalEdgeFade
 import com.college.core.ui.theme.AppTheme
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.FastOutLinearInEasing
@@ -48,6 +49,9 @@ import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -93,10 +97,13 @@ internal fun GlassDropdownField(
     onSelect: (String) -> Unit,
     modifier: Modifier = Modifier,
     placeholder: String = "Select $label",
-    scrollable: Boolean = true
+    scrollable: Boolean = true,
+    onBeforeExpand: (() -> Boolean)? = null
 ) {
     var expanded by remember { mutableStateOf(false) }
     var anchorWidthPx by remember { mutableIntStateOf(0) }
+    val scope = rememberCoroutineScope()
+    var pendingOpenJob by remember { mutableStateOf<Job?>(null) }
 
     val accent = profileAccentColor()
     val shape = RoundedCornerShape(22.dp)
@@ -108,7 +115,24 @@ internal fun GlassDropdownField(
     ) {
         GlassSurface(
             shape = shape,
-            onClick = { expanded = !expanded },
+            onClick = {
+                pendingOpenJob?.cancel()
+                pendingOpenJob = null
+                if (expanded) {
+                    expanded = false
+                } else {
+                    val didSnap = onBeforeExpand?.invoke() ?: false
+                    if (didSnap) {
+                        pendingOpenJob = scope.launch {
+                            delay(150)
+                            expanded = true
+                            pendingOpenJob = null
+                        }
+                    } else {
+                        expanded = true
+                    }
+                }
+            },
             modifier = Modifier.fillMaxWidth()
         ) {
             Row(
@@ -155,7 +179,8 @@ internal fun GlassDropdownField(
 
         if (expanded) {
             val density = LocalDensity.current
-            val offsetDownPx = with(density) { 6.dp.roundToPx() }
+            val gapUpPx = (6f * density.density).toInt()
+            val safeTopPx = (8f * density.density).toInt()
             val positionProvider = remember(density) {
                 object : PopupPositionProvider {
                     override fun calculatePosition(
@@ -164,12 +189,7 @@ internal fun GlassDropdownField(
                         layoutDirection: LayoutDirection,
                         popupContentSize: IntSize
                     ): IntOffset {
-                        val spaceBelow = windowSize.height - (anchorBounds.bottom + offsetDownPx)
-                        val y = if (spaceBelow >= popupContentSize.height || anchorBounds.top < popupContentSize.height) {
-                            anchorBounds.bottom + offsetDownPx
-                        } else {
-                            (anchorBounds.top - offsetDownPx - popupContentSize.height).coerceAtLeast(0)
-                        }
+                        val y = (anchorBounds.bottom + gapUpPx).coerceAtMost(windowSize.height - popupContentSize.height - safeTopPx)
                         return IntOffset(x = anchorBounds.left, y = y)
                     }
                 }
@@ -195,29 +215,35 @@ internal fun GlassDropdownField(
                     val columnModifier = if (scrollable) {
                         Modifier
                             .fillMaxWidth()
-                            .heightIn(max = 240.dp)
+                            .heightIn(max = 200.dp)
                             .verticalScroll(rememberScrollState())
-                            .padding(vertical = 6.dp)
+                            .padding(horizontal = 6.dp, vertical = 6.dp)
                     } else {
                         Modifier
                             .fillMaxWidth()
-                            .padding(vertical = 6.dp)
+                            .padding(horizontal = 6.dp, vertical = 6.dp)
                     }
 
+                    val itemShape = RoundedCornerShape(16.dp)
                     Column(
-                        modifier = columnModifier
+                        modifier = columnModifier,
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
                         options.forEach { option ->
                             val isSelected = option == selectedValue
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .clip(itemShape)
                                     .oneUiSpringClickable(pressScale = 0.96f) {
                                         onSelect(option)
                                         expanded = false
                                     }
-                                    .background(if (isSelected) accent.copy(alpha = 0.22f) else Color.Transparent)
-                                    .padding(horizontal = 16.dp, vertical = 12.dp)
+                                    .background(
+                                        color = if (isSelected) accent.copy(alpha = 0.22f) else Color.Transparent,
+                                        shape = itemShape
+                                    )
+                                    .padding(horizontal = 12.dp, vertical = 11.dp)
                             ) {
                                 Text(
                                     text = option,
@@ -242,7 +268,8 @@ internal fun TakeAttendanceSelectionView(
     onSelectSessionMetadata: (classType: String, batchType: String, unit: String?, topicCovered: String?) -> Unit = { _, _, _, _ -> },
     isCloudSyncing: Boolean,
     cloudStatusMessage: String?,
-    availableCourses: List<CourseResponse> = emptyList()
+    availableCourses: List<CourseResponse> = emptyList(),
+    onSnapHeaderUp: () -> Boolean = { false }
 ) {
     var classType by remember { mutableStateOf("Regular") }
     var courseProgram by remember { mutableStateOf("") }
@@ -380,7 +407,9 @@ internal fun TakeAttendanceSelectionView(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .verticalScroll(rememberScrollState()),
+            .verticalEdgeFade(topEdgeHeight = 18.dp, bottomEdgeHeight = 44.dp)
+            .verticalScroll(rememberScrollState())
+            .padding(top = 18.dp, bottom = 48.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         val batchOptions = listOf("Lecture", "Lab", "Tutorial")
@@ -444,7 +473,8 @@ internal fun TakeAttendanceSelectionView(
                 onSelect = { batchType = it },
                 placeholder = "Select Batch",
                 modifier = Modifier.weight(1f),
-                scrollable = false
+                scrollable = false,
+                onBeforeExpand = onSnapHeaderUp
             )
             GlassDropdownField(
                 label = "Unit",
@@ -453,7 +483,8 @@ internal fun TakeAttendanceSelectionView(
                 onSelect = { selectedUnit = it },
                 placeholder = "Select Unit",
                 modifier = Modifier.weight(1f),
-                scrollable = false
+                scrollable = false,
+                onBeforeExpand = onSnapHeaderUp
             )
         }
 
@@ -464,7 +495,8 @@ internal fun TakeAttendanceSelectionView(
             onSelect = { subjectName = it },
             placeholder = "Select Subject",
             modifier = Modifier.fillMaxWidth(),
-            scrollable = true
+            scrollable = true,
+            onBeforeExpand = onSnapHeaderUp
         )
 
         GlassDropdownField(
@@ -474,7 +506,8 @@ internal fun TakeAttendanceSelectionView(
             onSelect = { topicCovered = it },
             placeholder = "Select Topic Covered",
             modifier = Modifier.fillMaxWidth(),
-            scrollable = false
+            scrollable = false,
+            onBeforeExpand = onSnapHeaderUp
         )
 
         // Cloud sync and audit status banner

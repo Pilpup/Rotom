@@ -30,6 +30,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -984,68 +985,90 @@ internal fun LeaveHistoryCardContent(
                     }
 
                     if (hasFeedback) {
-                        Surface(
-                            shape = RoundedCornerShape(16.dp),
-                            color = if (isRejected) AppTheme.colors.dangerRedBg else AppTheme.colors.background,
-                            border = BorderStroke(
-                                1.dp,
-                                (if (isRejected) AppTheme.colors.dangerRed else AppTheme.colors.surfaceBorder).copy(alpha = 0.4f)
-                            ),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { feedbackExpanded = !feedbackExpanded }
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(10.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
+                        val feedbackShape = RoundedCornerShape(16.dp)
+                        val feedbackModifier = Modifier.fillMaxWidth()
+                        val feedbackContent: @Composable ColumnScope.() -> Unit = {
+                            if (!isRejected) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Text(
-                                        text = if (isRejected) "Why it was rejected" else "HOD feedback",
+                                        text = "HOD feedback",
                                         fontSize = 12.sp,
                                         fontWeight = FontWeight.Bold,
-                                        color = if (isRejected) AppTheme.colors.dangerRed else AppTheme.colors.textSecondary
+                                        color = AppTheme.colors.textSecondary
                                     )
                                     Spacer(modifier = Modifier.weight(1f))
                                     Text(
                                         text = if (feedbackExpanded) "Show less" else "Show full feedback",
                                         fontSize = 10.sp,
                                         fontWeight = FontWeight.Medium,
-                                        color = if (isRejected) AppTheme.colors.dangerRed else AppTheme.colors.primaryPurple
+                                        color = AppTheme.colors.primaryPurple
                                     )
                                 }
-                                Text(
-                                    text = app.reviewComment.orEmpty(),
-                                    fontSize = 13.sp,
-                                    fontWeight = if (isRejected) FontWeight.SemiBold else FontWeight.Normal,
-                                    color = if (isRejected) AppTheme.colors.dangerRed else AppTheme.colors.textPrimary,
-                                    maxLines = if (feedbackExpanded) Int.MAX_VALUE else 2
-                                )
-                                AnimatedVisibility(
-                                    visible = feedbackExpanded,
-                                    enter = expandVertically(tween(150)) + fadeIn(tween(120)),
-                                    exit = shrinkVertically(tween(150)) + fadeOut(tween(120))
-                                ) {
-                                    val reviewerLine = remember(app.reviewerName, app.reviewedAt) {
-                                        buildString {
-                                            val reviewer = app.reviewerName
-                                            if (!reviewer.isNullOrBlank()) append("— $reviewer")
-                                            val reviewed = prettyLeaveTimestamp(app.reviewedAt)
-                                            if (reviewed.isNotBlank()) {
-                                                if (isNotBlank()) append(" · ")
-                                                append(reviewed)
-                                            }
+                            }
+                            Text(
+                                text = app.reviewComment.orEmpty(),
+                                fontSize = 13.sp,
+                                fontWeight = if (isRejected) FontWeight.SemiBold else FontWeight.Normal,
+                                color = if (isRejected) Color.White else AppTheme.colors.textPrimary,
+                                maxLines = if (feedbackExpanded) Int.MAX_VALUE else 2
+                            )
+                            AnimatedVisibility(
+                                visible = feedbackExpanded,
+                                enter = expandVertically(tween(150)) + fadeIn(tween(120)),
+                                exit = shrinkVertically(tween(150)) + fadeOut(tween(120))
+                            ) {
+                                val reviewerLine = remember(app.reviewerName, app.reviewedAt) {
+                                    buildString {
+                                        val reviewer = app.reviewerName
+                                        if (!reviewer.isNullOrBlank()) append("— $reviewer")
+                                        val reviewed = prettyLeaveTimestamp(app.reviewedAt)
+                                        if (reviewed.isNotBlank()) {
+                                            if (isNotBlank()) append(" · ")
+                                            append(reviewed)
                                         }
                                     }
-                                    Text(
-                                        text = reviewerLine,
-                                        fontSize = 11.sp,
-                                        color = AppTheme.colors.textMuted
-                                    )
                                 }
+                                Text(
+                                    text = reviewerLine,
+                                    fontSize = 11.sp,
+                                    color = if (isRejected) Color.White.copy(alpha = 0.72f) else AppTheme.colors.textMuted
+                                )
+                            }
+                        }
+
+                        if (isRejected) {
+                            GlassSurface(
+                                shape = feedbackShape,
+                                border = BorderStroke(2.dp, AppTheme.colors.dangerRed),
+                                onClick = { feedbackExpanded = !feedbackExpanded },
+                                modifier = feedbackModifier
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .matchParentSize()
+                                        .background(AppTheme.colors.dangerRed.copy(alpha = 0.12f))
+                                )
+                                Column(
+                                    modifier = Modifier.padding(10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                    content = feedbackContent
+                                )
+                            }
+                        } else {
+                            Surface(
+                                shape = feedbackShape,
+                                color = AppTheme.colors.background,
+                                border = BorderStroke(1.dp, AppTheme.colors.surfaceBorder.copy(alpha = 0.4f)),
+                                modifier = feedbackModifier.clickable { feedbackExpanded = !feedbackExpanded }
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                    content = feedbackContent
+                                )
                             }
                         }
                     }

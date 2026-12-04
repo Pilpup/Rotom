@@ -17,6 +17,7 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -54,7 +55,6 @@ import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -63,6 +63,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.getValue
@@ -103,6 +104,7 @@ import com.college.core.ui.components.AppDivider
 import com.college.core.ui.components.AppProfileCard
 import com.college.core.ui.components.AppSearchPill
 import com.college.core.ui.components.GlassSurface
+import com.college.core.ui.components.profileAccentColor
 import com.college.core.ui.components.OneUiPressSpring
 import com.college.core.ui.components.clearAvatarCache
 import com.college.core.ui.components.clearGlassCache
@@ -875,70 +877,119 @@ private fun PokemonTrainerCardDialog(
 @Composable
 private fun DevActingDialog(onDismiss: () -> Unit) {
     val colors = AppTheme.colors
-    // R8 (review §3.3): collected — the dialog's role checkmarks stay truthful
-    // while it is open (used to be plain getters read once at composition)
+    val accent = profileAccentColor()
     val acting by SessionManager.default.actingRole.collectAsState()
     val real by SessionManager.default.realUser.collectAsState()
-    AlertDialog(
+    val roles = listOf(Role.STUDENT, Role.TEACHER, Role.HOD, Role.STAFF, Role.DEVELOPER)
+
+    Dialog(
         onDismissRequest = onDismiss,
-        containerColor = colors.surface,
-        titleContentColor = colors.textPrimary,
-        textContentColor = colors.textPrimary,
-        shape = RoundedCornerShape(24.dp),
-        title = { Text("Dev: act as role") },
-        text = {
-            Column {
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        val window = (LocalView.current.parent as? DialogWindowProvider)?.window
+        SideEffect {
+            window?.setDimAmount(0.32f)
+        }
+
+        GlassSurface(
+            shape = RoundedCornerShape(22.dp),
+            frosted = true,
+            backdropBlur = true,
+            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.20f)),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 20.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
                 Text(
-                    "Local preview only — the server continues to authorize your real DEVELOPER account. A fresh login always presents the real role.",
-                    fontSize = 11.sp,
+                    text = "Dev: act as role",
+                    fontSize = 19.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = colors.textPrimary
+                )
+                Text(
+                    text = "Local preview only — the server continues to authorize your real DEVELOPER account.",
+                    fontSize = 12.sp,
                     color = colors.textSecondary
                 )
-                Spacer(Modifier.height(10.dp))
-                listOf(Role.STUDENT, Role.TEACHER, Role.HOD, Role.STAFF, Role.DEVELOPER).forEach { role ->
-                    val isActive = acting == role
-                    Surface(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 3.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .clickable {
+
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    roles.forEachIndexed { index, role ->
+                        val isActive = acting == role
+                        GlassSurface(
+                            shape = connectedCardSliceShape(index, roles.size, 22.dp),
+                            sliceEdge = connectedSliceEdge(index, roles.size),
+                            sliceCornerRadius = 22.dp,
+                            nested = true,
+                            onClick = {
                                 SessionManager.default.setActingRole(role)
                                 onDismiss()
                             },
-                        color = if (isActive) colors.primaryPurpleBg else colors.surface,
-                        shape = RoundedCornerShape(12.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                            modifier = Modifier.fillMaxWidth()
                         ) {
-                            val label = role.name.lowercase().replaceFirstChar { it.uppercase() }
-                            Text(
-                                if (isActive) "Acting: $label ✓" else "Act as $label",
-                                fontSize = 14.sp,
-                                color = if (isActive) colors.primaryPurple else colors.textPrimary
-                            )
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                if (index > 0) AppDivider(glass = true, startIndent = 16.dp)
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .then(
+                                            if (isActive) Modifier.background(accent.copy(alpha = 0.16f))
+                                            else Modifier
+                                        )
+                                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    val label = role.name.lowercase().replaceFirstChar { it.uppercase() }
+                                    Text(
+                                        text = if (isActive) "Acting: $label" else "Act as $label",
+                                        fontSize = 14.5.sp,
+                                        fontWeight = if (isActive) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (isActive) accent else colors.textPrimary
+                                    )
+                                    if (isActive) {
+                                        Text(
+                                            text = "✓",
+                                            fontSize = 14.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = accent
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }
-                Spacer(Modifier.height(8.dp))
+
                 Text(
-                    "Real account: ${real?.primaryRole?.name?.lowercase()?.replaceFirstChar { it.uppercase() } ?: "unknown"}",
-                    fontSize = 11.sp,
+                    text = "Real account: ${real?.primaryRole?.name?.lowercase()?.replaceFirstChar { it.uppercase() } ?: "unknown"}",
+                    fontSize = 11.5.sp,
                     color = colors.textSecondary
                 )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    TextButton(onClick = onDismiss) {
+                        Text("Close", color = colors.textSecondary)
+                    }
+                    TextButton(onClick = {
+                        SessionManager.default.setActingRole(null)
+                        onDismiss()
+                    }) {
+                        Text("Back to real role", color = accent, fontWeight = FontWeight.SemiBold)
+                    }
+                }
             }
-        },
-        confirmButton = {
-            TextButton(onClick = {
-                SessionManager.default.setActingRole(null)
-                onDismiss()
-            }) { Text("Back to real role") }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Close") }
         }
-    )
+    }
 }
 
 // Feature item for the campus features island

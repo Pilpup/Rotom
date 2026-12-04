@@ -1,0 +1,439 @@
+package com.college.core.ui.components
+
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.EaseOutCubic
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.SpringSpec
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollDispatcher
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.Velocity
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.college.core.ui.theme.AppTheme
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+import kotlin.math.abs
+import kotlin.math.roundToInt
+
+internal fun computeCollapseProgress(offsetPx: Float, maxCollapsePx: Float): Float {
+    if (maxCollapsePx <= 0.5f) return 0f
+    return (offsetPx / maxCollapsePx).coerceIn(0f, 1f)
+}
+
+internal fun resolveFlingSnapTarget(
+    progress: Float,
+    velocityY: Float,
+    maxCollapsePx: Float,
+    velocityThreshold: Float = 280f
+): Float {
+    if (maxCollapsePx <= 0.5f) return 0f
+    return when {
+        velocityY < -velocityThreshold -> maxCollapsePx
+        velocityY > velocityThreshold -> 0f
+        progress >= 0.42f -> maxCollapsePx
+        else -> 0f
+    }
+}
+
+private fun lerpFloat(start: Float, stop: Float, fraction: Float): Float =
+    start + (stop - start) * fraction
+
+/**
+ * Coordinates scroll-driven One UI header collapse across any child LazyColumn or vertically scrollable pane.
+ */
+@Stable
+class CollapsingHeaderState(
+    private val scope: CoroutineScope,
+    initialExpandedHeightPx: Float,
+    initialCollapsedHeightPx: Float
+) {
+    var expandedHeightPx by mutableFloatStateOf(initialExpandedHeightPx)
+    var collapsedHeightPx by mutableFloatStateOf(initialCollapsedHeightPx)
+
+    val maxCollapsePx: Float
+        get() = (expandedHeightPx - collapsedHeightPx).coerceAtLeast(0f)
+
+    var collapseOffsetPx by mutableFloatStateOf(0f)
+        private set
+
+    private val animatable = Animatable(0f)
+    private var settleJob: Job? = null
+
+    val progress: Float
+        get() = computeCollapseProgress(collapseOffsetPx, maxCollapsePx)
+
+    val currentHeightPx: Float
+        get() = (expandedHeightPx - collapseOffsetPx).coerceAtLeast(collapsedHeightPx)
+
+    fun updateBounds(newExpandedPx: Float, newCollapsedPx: Float) {
+        val oldProgress = progress
+        expandedHeightPx = newExpandedPx
+        collapsedHeightPx = newCollapsedPx
+        if (settleJob?.isActive != true) {
+            collapseOffsetPx = (oldProgress * maxCollapsePx).coerceIn(0f, maxCollapsePx)
+        }
+    }
+
+    fun resetExpanded() {
+        animateTo(0f)
+    }
+
+    fun collapseIfExpanded(): Boolean {
+        if (maxCollapsePx <= 0.5f || progress >= 0.96f) return false
+        animateTo(
+            targetPx = maxCollapsePx,
+            spec = spring(
+                stiffness = Spring.StiffnessMedium,
+                dampingRatio = Spring.DampingRatioNoBouncy
+            )
+        )
+        return true
+    }
+
+    internal fun onDragDelta(deltaY: Float): Float {
+        if (maxCollapsePx <= 0.5f) return 0f
+        if (deltaY < 0f && collapseOffsetPx < maxCollapsePx) {
+            settleJob?.cancel()
+            val consumed = (-deltaY).coerceAtMost(maxCollapsePx - collapseOffsetPx)
+            collapseOffsetPx = (collapseOffsetPx + consumed).coerceIn(0f, maxCollapsePx)
+            return -consumed
+        }
+        return 0f
+    }
+
+    internal fun onPostDragDown(availableDownY: Float): Float {
+        if (maxCollapsePx <= 0.5f || availableDownY <= 0f) return 0f
+        if (collapseOffsetPx > 0f) {
+            settleJob?.cancel()
+            val consumed = availableDownY.coerceAtMost(collapseOffsetPx)
+            collapseOffsetPx = (collapseOffsetPx - consumed).coerceIn(0f, maxCollapsePx)
+            return consumed
+        }
+        return 0f
+    }
+
+    internal fun onReleaseOrFling(velocityY: Float) {
+        val p = progress
+        if (p > 0.005f && p < 0.995f) {
+            val target = resolveFlingSnapTarget(p, velocityY, maxCollapsePx)
+            animateTo(target)
+        }
+    }
+
+    private fun animateTo(
+        targetPx: Float,
+        spec: SpringSpec<Float> = spring(
+            stiffness = Spring.StiffnessMediumLow,
+            dampingRatio = Spring.DampingRatioNoBouncy
+        )
+    ) {
+        settleJob?.cancel()
+        val start = collapseOffsetPx
+        val clamped = targetPx.coerceIn(0f, maxCollapsePx)
+        if (abs(start - clamped) < 0.5f) {
+            collapseOffsetPx = clamped
+            return
+        }
+        settleJob = scope.launch {
+            animatable.snapTo(start)
+            animatable.animateTo(clamped, animationSpec = spec) {
+                collapseOffsetPx = value
+            }
+        }
+    }
+
+    val nestedScrollConnection: NestedScrollConnection = object : NestedScrollConnection {
+        override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+            if (source != NestedScrollSource.Drag) return Offset.Zero
+            val consumedY = onDragDelta(available.y)
+            return Offset(0f, consumedY)
+        }
+
+        override fun onPostScroll(
+            consumed: Offset,
+            available: Offset,
+            source: NestedScrollSource
+        ): Offset {
+            if (source != NestedScrollSource.Drag) return Offset.Zero
+            val consumedY = onPostDragDown(available.y)
+            return Offset(0f, consumedY)
+        }
+
+        override suspend fun onPreFling(available: Velocity): Velocity {
+            onReleaseOrFling(available.y)
+            return Velocity.Zero
+        }
+    }
+}
+
+@Composable
+fun rememberCollapsingHeaderState(
+    expandedHeight: Dp,
+    collapsedHeight: Dp = 56.dp
+): CollapsingHeaderState {
+    val density = LocalDensity.current
+    val scope = rememberCoroutineScope()
+    val expandedPx = with(density) { expandedHeight.toPx() }
+    val collapsedPx = with(density) { collapsedHeight.toPx() }
+
+    val state = remember(scope) {
+        CollapsingHeaderState(
+            scope = scope,
+            initialExpandedHeightPx = expandedPx,
+            initialCollapsedHeightPx = collapsedPx
+        )
+    }
+    SideEffect {
+        state.updateBounds(expandedPx, collapsedPx)
+    }
+    return state
+}
+
+/**
+ * Samsung One UI collapsible header container where the centered hero heading glides smoothly
+ * along a curve to dock right next to the top-left Back button, with zero top background overlay.
+ */
+@Composable
+fun CollapsingHeaderScaffold(
+    title: String,
+    state: CollapsingHeaderState,
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier,
+    collapsedHeight: Dp = 56.dp,
+    topRightContent: @Composable RowScope.() -> Unit = {},
+    content: @Composable (headerSpacerHeight: Dp) -> Unit
+) {
+    val density = LocalDensity.current
+    val collapsedHeightPx = with(density) { collapsedHeight.toPx() }
+    val topBarCenterY = collapsedHeightPx * 0.5f
+    val collapsedLeftX = with(density) { 60.dp.toPx() }
+
+    var heroTitleWidthPx by remember { mutableIntStateOf(0) }
+    var heroTitleHeightPx by remember { mutableIntStateOf(0) }
+    val dragScope = rememberCoroutineScope()
+    val heroScrollDispatcher = remember { NestedScrollDispatcher() }
+    val passThroughNestedConnection = remember { object : NestedScrollConnection {} }
+
+    val heroDraggableState = rememberDraggableState { delta ->
+        if (delta < 0f) {
+            val consumed = state.onDragDelta(delta)
+            val leftover = delta - consumed
+            if (leftover < -0.5f) {
+                heroScrollDispatcher.dispatchPostScroll(
+                    consumed = Offset(0f, consumed),
+                    available = Offset(0f, leftover),
+                    source = NestedScrollSource.Drag
+                )
+            }
+        } else {
+            val consumed = state.onPostDragDown(delta)
+            val leftover = delta - consumed
+            if (leftover > 0.5f) {
+                heroScrollDispatcher.dispatchPostScroll(
+                    consumed = Offset(0f, consumed),
+                    available = Offset(0f, leftover),
+                    source = NestedScrollSource.Drag
+                )
+            }
+        }
+    }
+
+    BoxWithConstraints(modifier = modifier.fillMaxSize()) {
+        val maxWidthPx = with(density) { maxWidth.toPx() }
+        val p = state.progress
+        val headerSpacerDp = with(density) { state.currentHeightPx.toDp() }
+
+        // Main content receives the dynamic top spacing and forwards nested scrolls
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .nestedScroll(state.nestedScrollConnection)
+        ) {
+            content(headerSpacerDp)
+        }
+
+        // Invisible drag catch over the expanded hero zone so swiping the header area collapses or pulls to refresh
+        if (state.currentHeightPx > collapsedHeightPx + 4f) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(with(density) { (state.currentHeightPx - collapsedHeightPx).toDp() })
+                    .offset { IntOffset(0, collapsedHeightPx.roundToInt()) }
+                    .nestedScroll(passThroughNestedConnection, heroScrollDispatcher)
+                    .draggable(
+                        orientation = Orientation.Vertical,
+                        state = heroDraggableState,
+                        onDragStopped = { velocity ->
+                            state.onReleaseOrFling(velocity)
+                            dragScope.launch {
+                                heroScrollDispatcher.dispatchPreFling(Velocity(0f, velocity))
+                            }
+                        }
+                    )
+            )
+        }
+
+        // Pure One UI Glide: title moves along a curved trajectory from center hero to next to <-
+        val w = heroTitleWidthPx.toFloat()
+        val h = heroTitleHeightPx.toFloat()
+        val expandedCenterX = maxWidthPx * 0.5f
+        val expandedCenterY = state.expandedHeightPx * 0.5f
+        val compactScale = 20f / 30f
+        val collapsedCenterX = collapsedLeftX + (w * compactScale) * 0.5f
+
+        val yProgress = EaseOutCubic.transform(p)
+        val xProgress = FastOutSlowInEasing.transform(p)
+        val scale = lerpFloat(1f, compactScale, p)
+        val cx = if (w > 0f) lerpFloat(expandedCenterX, collapsedCenterX, xProgress) else expandedCenterX
+        val cy = lerpFloat(expandedCenterY, topBarCenterY, yProgress)
+
+        Text(
+            text = title,
+            fontSize = 30.sp,
+            fontWeight = FontWeight.Bold,
+            letterSpacing = lerpFloat(-0.6f, -0.25f, p).sp,
+            color = AppTheme.colors.textPrimary,
+            maxLines = 1,
+            modifier = Modifier
+                .onSizeChanged {
+                    heroTitleWidthPx = it.width
+                    heroTitleHeightPx = it.height
+                }
+                .graphicsLayer {
+                    alpha = if (w > 0f) 1f else 0f
+                    translationX = cx - w * 0.5f
+                    translationY = cy - h * 0.5f
+                    scaleX = scale
+                    scaleY = scale
+                }
+        )
+
+        // Fixed top action strip ("<-" on left, optional tools on right)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(collapsedHeight)
+                .padding(horizontal = 8.dp)
+                .align(Alignment.TopCenter),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(onClick = onBack) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                    contentDescription = "Back",
+                    tint = AppTheme.colors.textPrimary,
+                    modifier = Modifier.size(24.dp)
+                )
+            }
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                topRightContent()
+            }
+        }
+    }
+}
+
+/**
+ * Applies a pure alpha-destination mask along both top and bottom edges of a scroll viewport so
+ * scrolled items dissolve smoothly instead of clipping sharply against edge boundaries.
+ */
+fun Modifier.verticalEdgeFade(
+    topEdgeHeight: Dp = 18.dp,
+    bottomEdgeHeight: Dp = 44.dp
+): Modifier = this
+    .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+    .drawWithContent {
+        drawContent()
+        val topPx = topEdgeHeight.toPx().coerceAtMost(size.height * 0.45f)
+        if (topPx > 0.5f) {
+            drawRect(
+                brush = Brush.verticalGradient(
+                    0.0f to Color.Transparent,
+                    0.45f to Color.Black.copy(alpha = 0.45f),
+                    0.82f to Color.Black.copy(alpha = 0.90f),
+                    1.0f to Color.Black,
+                    startY = 0f,
+                    endY = topPx
+                ),
+                topLeft = Offset.Zero,
+                size = Size(size.width, topPx),
+                blendMode = BlendMode.DstIn
+            )
+        }
+        val bottomPx = bottomEdgeHeight.toPx().coerceAtMost(size.height * 0.45f)
+        if (bottomPx > 0.5f) {
+            val startY = size.height - bottomPx
+            drawRect(
+                brush = Brush.verticalGradient(
+                    0.0f to Color.Black,
+                    0.32f to Color.Black.copy(alpha = 0.72f),
+                    0.68f to Color.Black.copy(alpha = 0.24f),
+                    1.0f to Color.Transparent,
+                    startY = startY,
+                    endY = size.height
+                ),
+                topLeft = Offset(0f, startY),
+                size = Size(size.width, bottomPx),
+                blendMode = BlendMode.DstIn
+            )
+        }
+    }
+
+/**
+ * Convenience overload fading only the top edge.
+ */
+fun Modifier.topEdgeFade(
+    edgeHeight: Dp = 18.dp
+): Modifier = verticalEdgeFade(topEdgeHeight = edgeHeight, bottomEdgeHeight = 0.dp)
