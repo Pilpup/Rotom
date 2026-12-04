@@ -2,6 +2,8 @@ import asyncio
 import secrets
 import uuid
 from datetime import datetime, timedelta, timezone
+from typing import Optional
+import jwt
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response, status
 from sqlalchemy import delete, or_, select
 from sqlalchemy.exc import IntegrityError
@@ -24,7 +26,9 @@ from app.schemas.auth import (
     OtpSentResponse,
     ProfilePhotoUploadRequest,
     ProfilePalette,
+    RegisterCompleteRequest,
     RegisterRequest,
+    RegisterVerifyOtpResponse,
     ResendOtpRequest,
     TokenResponse,
     UserResponse,
@@ -86,6 +90,78 @@ async def _to_user_response(user: User, db: AsyncSession) -> UserResponse:
     )
 
 
+def _validate_role_and_passcode(raw_role: Optional[str], faculty_code: Optional[str]) -> str:
+    normalized_role = (raw_role or "STUDENT").strip().upper()
+    if normalized_role not in ["STUDENT", "TEACHER", "STAFF"]:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Role must be STUDENT, TEACHER, or STAFF",
+        )
+    if normalized_role in ["TEACHER", "STAFF"]:
+        if not secrets.compare_digest(faculty_code or "", settings.FACULTY_SIGNUP_SECRET):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Invalid faculty or staff registration passcode",
+            )
+    return normalized_role
+
+
+async def _issue_token_for_user(user: User, db: AsyncSession) -> TokenResponse:
+    token_data = {
+        "sub": str(user.id),
+        "name": user.full_name,
+        "role": user.role,
+        "roll_number": user.roll_number,
+        "tv": user.token_version or 0,
+    }
+    token = create_access_token(data=token_data)
+    return TokenResponse(
+        access_token=token,
+        token_type="bearer",
+        user=await _to_user_response(user, db),
+    )
+
+
+async def _finalize_user_creation(
+    *,
+    db: AsyncSession,
+    email: str,
+    hashed_password: str,
+    name: str,
+    role: str,
+    roll_number: str,
+    department: str,
+    program: Optional[str],
+    semester: Optional[int],
+    section: Optional[str],
+    consume_record: EmailOTP,
+) -> TokenResponse:
+    new_user = User(
+        id=uuid.uuid4(),
+        email=email,
+        hashed_password=hashed_password,
+        full_name=name,
+        roll_number=roll_number,
+        role=role,
+        department=department,
+        program=program,
+        semester=semester,
+        section=section,
+    )
+    db.add(new_user)
+    await db.delete(consume_record)
+    try:
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="User with this email or roll number is already registered",
+        )
+    await db.refresh(new_user)
+    return await _issue_token_for_user(new_user, db)
+
+
 # Initiate registration and send email OTP
 @router.post(
     "/register",
@@ -113,41 +189,37 @@ async def register_send_otp(
             detail="Too many registration attempts. Please try again later.",
         )
 
-    # Validate requested role
-    normalized_role = payload.role.strip().upper()
-    if normalized_role not in ["STUDENT", "TEACHER", "STAFF"]:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Role must be STUDENT, TEACHER, or STAFF",
-        )
-
-    # Enforce faculty or staff registration passcode
-    if normalized_role in ["TEACHER", "STAFF"]:
-        # H2/L7 (audit): constant-time compare — matches the OTP pattern.
-        if not secrets.compare_digest(payload.faculty_code or "", settings.FACULTY_SIGNUP_SECRET):
+    is_complete_payload = any(
+        val is not None and (not isinstance(val, str) or val.strip() != "")
+        for val in (payload.role, payload.roll_number, payload.department)
+    )
+    normalized_role: Optional[str] = None
+    if is_complete_payload:
+        if not payload.roll_number or not payload.department or not payload.department.strip():
             raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Invalid faculty or staff registration passcode",
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Roll number and department are required when completing registration upfront",
             )
+        normalized_role = _validate_role_and_passcode(payload.role, payload.faculty_code)
 
     # Reject common email typo domains
-    email_clean = payload.email.strip().lower()
-    if "@mgail.com" in email_clean or "@gamil.com" in email_clean:
+    if "@mgail.com" in email or "@gamil.com" in email:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Did you mean @gmail.com? Please check your email address spelling.",
         )
 
-    # Check if email or roll number is already registered
-    existing = await db.execute(
-        select(User).where(
-            or_(User.email == payload.email, User.roll_number == payload.roll_number)
-        )
-    )
+    # Check if email (or roll number for single-shot payloads) is already registered
+    dup_stmt = select(User).where(User.email == email)
+    if is_complete_payload and payload.roll_number:
+        dup_stmt = select(User).where(or_(User.email == email, User.roll_number == payload.roll_number))
+    existing = await db.execute(dup_stmt)
     if existing.scalars().first():
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="User with this email or roll number already registered",
+            detail="User with this email or roll number already registered"
+            if is_complete_payload
+            else "An account with this email is already registered",
         )
 
     # Cooldown between registration codes for one mailbox (mirrors resend):
@@ -174,20 +246,25 @@ async def register_send_otp(
     # Package temporary registration details
     temp_data = {
         "name": payload.name.strip(),
-        "email": payload.email.strip().lower(),
+        "email": email,
         "hashed_password": await asyncio.to_thread(hash_password, payload.password),
-        "roll_number": payload.roll_number.strip(),
-        "role": normalized_role,
-        "department": payload.department.strip() if payload.department else None,
-        "program": payload.program.strip() if payload.program else None,
-        "semester": payload.semester,
-        "section": payload.section.strip() if payload.section else None,
     }
+    if is_complete_payload:
+        temp_data.update(
+            {
+                "roll_number": payload.roll_number.strip(),
+                "role": normalized_role,
+                "department": payload.department.strip(),
+                "program": payload.program.strip() if payload.program else None,
+                "semester": payload.semester,
+                "section": payload.section.strip() if payload.section else None,
+            }
+        )
 
     # Delete prior registration OTPs for this email in bulk
     await db.execute(
         delete(EmailOTP).where(
-            EmailOTP.email == payload.email.strip().lower(),
+            EmailOTP.email == email,
             EmailOTP.purpose == "REGISTER",
         )
     )
@@ -195,7 +272,7 @@ async def register_send_otp(
     # Save new OTP with registration payload
     new_otp = EmailOTP(
         id=uuid.uuid4(),
-        email=payload.email.strip().lower(),
+        email=email,
         otp_code=otp_code,
         purpose="REGISTER",
         temp_payload=temp_data,
@@ -206,24 +283,26 @@ async def register_send_otp(
     await db.commit()
 
     # Dispatch verification email in background
-    background_tasks.add_task(dispatch_otp_email, payload.email.strip().lower(), otp_code, purpose="REGISTER")
+    background_tasks.add_task(dispatch_otp_email, email, otp_code, purpose="REGISTER")
 
     return OtpSentResponse(
         message=f"Verification code sent to {payload.email}",
-        email=payload.email.strip().lower(),
+        email=email,
         expires_in_seconds=settings.OTP_EXPIRE_MINUTES * 60,
         requires_otp=True,
     )
 
 
-# Verify registration OTP and create user account
+# Verify registration OTP: either completes account creation (legacy full payload)
+# or issues a short-lived completion token for Step 2 profile selection.
 @router.post(
     "/register/verify-otp",
-    response_model=TokenResponse,
+    response_model=RegisterVerifyOtpResponse,
     status_code=status.HTTP_201_CREATED,
 )
 async def register_verify_otp(
     payload: VerifyOtpRequest,
+    response: Response,
     db: AsyncSession = Depends(get_db),
 ):
     email = payload.email.strip().lower()
@@ -267,13 +346,11 @@ async def register_verify_otp(
             detail=f"Incorrect verification code ({remaining} attempts remaining).",
         )
 
-    # R4 (review §3.1): two pending registrations of the same account can both
-    # pass the send-OTP pre-check (it only sees committed users) and race into
-    # verify — the loser would hit the unique constraints and 500. Re-check at
-    # insert time with a precise conflict, consuming the now-void OTP record.
     data = otp_record.temp_payload or {}
     reg_email = (data.get("email", email) or "").strip().lower()
     reg_roll = data.get("roll_number")
+
+    # R4 (review §3.1): guard against concurrent registrations before finishing.
     dup_query = select(User).where(User.email == reg_email)
     if reg_roll:
         dup_query = select(User).where(or_(User.email == reg_email, User.roll_number == reg_roll))
@@ -284,45 +361,166 @@ async def register_verify_otp(
             status_code=status.HTTP_409_CONFLICT,
             detail="User with this email or roll number is already registered",
         )
-    new_user = User(
-        id=uuid.uuid4(),
-        email=data.get("email", email),
-        hashed_password=data["hashed_password"],
-        full_name=data["name"],
-        roll_number=data.get("roll_number"),
-        role=data.get("role", "STUDENT"),
-        department=data.get("department"),
-        program=data.get("program"),
-        semester=data.get("semester"),
-        section=data.get("section"),
-    )
-    db.add(new_user)
+
+    if reg_roll and data.get("role"):
+        token_resp = await _finalize_user_creation(
+            db=db,
+            email=reg_email,
+            hashed_password=data["hashed_password"],
+            name=data["name"],
+            role=data.get("role", "STUDENT"),
+            roll_number=reg_roll,
+            department=data.get("department"),
+            program=data.get("program"),
+            semester=data.get("semester"),
+            section=data.get("section"),
+            consume_record=otp_record,
+        )
+        response.status_code = status.HTTP_201_CREATED
+        return RegisterVerifyOtpResponse(
+            access_token=token_resp.access_token,
+            token_type=token_resp.token_type,
+            user=token_resp.user,
+            requires_profile_completion=False,
+            email=reg_email,
+        )
+
+    # Two-phase registration: OTP is verified, hand back a short-lived completion token
+    # backed by a dedicated EmailOTP row so hashed_password never leaves the server.
     await db.delete(otp_record)
+    await db.execute(
+        delete(EmailOTP).where(
+            EmailOTP.email == reg_email,
+            EmailOTP.purpose == "REGISTER_COMPLETE",
+        )
+    )
+    completion_id = uuid.uuid4()
+    completion_record = EmailOTP(
+        id=completion_id,
+        email=reg_email,
+        otp_code="VERIFIED",
+        purpose="REGISTER_COMPLETE",
+        temp_payload=data,
+        attempts=0,
+        expires_at=now + timedelta(minutes=30),
+    )
+    db.add(completion_record)
+    await db.commit()
+
+    registration_token = create_access_token(
+        data={
+            "purpose": "REGISTER_COMPLETE",
+            "email": reg_email,
+            "jti": str(completion_id),
+        },
+        expires_delta=timedelta(minutes=30),
+    )
+    response.status_code = status.HTTP_200_OK
+    return RegisterVerifyOtpResponse(
+        requires_profile_completion=True,
+        registration_token=registration_token,
+        email=reg_email,
+    )
+
+
+# Phase 2 registration: attach role + academic/staff details and create the user account.
+@router.post(
+    "/register/complete",
+    response_model=TokenResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+async def register_complete(
+    payload: RegisterCompleteRequest,
+    db: AsyncSession = Depends(get_db),
+):
     try:
+        claims = jwt.decode(
+            payload.registration_token,
+            settings.JWT_SECRET_KEY,
+            algorithms=[settings.JWT_ALGORITHM],
+        )
+    except jwt.ExpiredSignatureError:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Registration session expired. Please verify your email again.",
+        )
+    except jwt.InvalidTokenError:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid registration session.",
+        )
+
+    if claims.get("purpose") != "REGISTER_COMPLETE":
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid registration token purpose.",
+        )
+
+    try:
+        completion_id = uuid.UUID(claims.get("jti", ""))
+    except ValueError:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid registration token.",
+        )
+    reg_email = (claims.get("email") or "").strip().lower()
+    if not reg_email:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid registration token.",
+        )
+
+    # Validate role & passcode before consuming the completion record so a mistyped
+    # passcode can be corrected without restarting email OTP verification.
+    normalized_role = _validate_role_and_passcode(payload.role, payload.faculty_code)
+
+    completion_record = (
+        await db.execute(
+            select(EmailOTP).where(
+                EmailOTP.id == completion_id,
+                EmailOTP.email == reg_email,
+                EmailOTP.purpose == "REGISTER_COMPLETE",
+            )
+        )
+    ).scalars().first()
+    now = datetime.now(timezone.utc)
+    if not completion_record or now > ensure_utc(completion_record.expires_at):
+        if completion_record:
+            await db.delete(completion_record)
+            await db.commit()
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Registration session expired. Please verify your email again.",
+        )
+
+    # Check duplicates: if email is now taken consume record; if only roll_number collides,
+    # keep the completion record so the user can edit their roll/employee ID.
+    if (await db.execute(select(User).where(User.email == reg_email))).scalars().first():
+        await db.delete(completion_record)
         await db.commit()
-    except IntegrityError:
-        # Belt-and-braces for the TOCTOU gap the pre-check cannot see
-        await db.rollback()
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail="User with this email or roll number is already registered",
+            detail="An account with this email is already registered",
         )
-    await db.refresh(new_user)
+    if (await db.execute(select(User).where(User.roll_number == payload.roll_number))).scalars().first():
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This roll or ID number is already registered",
+        )
 
-    # Generate JWT access token
-    token_data = {
-        "sub": str(new_user.id),
-        "name": new_user.full_name,
-        "role": new_user.role,
-        "roll_number": new_user.roll_number,
-        "tv": new_user.token_version or 0,
-    }
-    token = create_access_token(data=token_data)
-
-    return TokenResponse(
-        access_token=token,
-        token_type="bearer",
-        user=await _to_user_response(new_user, db),
+    data = completion_record.temp_payload or {}
+    return await _finalize_user_creation(
+        db=db,
+        email=reg_email,
+        hashed_password=data["hashed_password"],
+        name=data["name"],
+        role=normalized_role,
+        roll_number=payload.roll_number.strip(),
+        department=payload.department.strip(),
+        program=payload.program.strip() if payload.program else None,
+        semester=payload.semester,
+        section=payload.section.strip() if payload.section else None,
+        consume_record=completion_record,
     )
 
 

@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -60,6 +61,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -99,6 +101,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntRect
@@ -113,8 +116,10 @@ import androidx.compose.ui.window.PopupProperties
 import com.college.core.model.Role
 import com.college.core.model.User
 import com.college.core.ui.theme.AppTheme
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 // Centered header area displaying page title and optional subtitle.
@@ -885,7 +890,181 @@ fun appTextFieldColors(
     )
 }
 
-// Reusable dropdown popup field for selection forms
+// Compact Crystal Glass dropdown selector matching Teacher setup & Auth forms.
+@Composable
+fun GlassDropdownField(
+    label: String,
+    selectedValue: String,
+    options: List<String>,
+    onSelect: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    placeholder: String = "Select $label",
+    scrollable: Boolean = true,
+    onBeforeExpand: (() -> Boolean)? = null
+) {
+    var expanded by remember { mutableStateOf(false) }
+    var anchorWidthPx by remember { mutableIntStateOf(0) }
+    val scope = rememberCoroutineScope()
+    var pendingOpenJob by remember { mutableStateOf<Job?>(null) }
+
+    val accent = profileAccentColor()
+    val shape = RoundedCornerShape(22.dp)
+
+    Box(
+        modifier = modifier.onGloballyPositioned { coordinates ->
+            if (coordinates.size.width != anchorWidthPx) anchorWidthPx = coordinates.size.width
+        }
+    ) {
+        GlassSurface(
+            shape = shape,
+            onClick = {
+                pendingOpenJob?.cancel()
+                pendingOpenJob = null
+                if (expanded) {
+                    expanded = false
+                } else {
+                    val didSnap = onBeforeExpand?.invoke() ?: false
+                    if (didSnap) {
+                        pendingOpenJob = scope.launch {
+                            delay(150)
+                            expanded = true
+                            pendingOpenJob = null
+                        }
+                    } else {
+                        expanded = true
+                    }
+                }
+            },
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 10.dp)
+                    .defaultMinSize(minHeight = 32.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    Text(
+                        text = label,
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = if (expanded) AppTheme.colors.textPrimary else AppTheme.colors.textSecondary
+                    )
+                    Spacer(modifier = Modifier.height(1.dp))
+                    Text(
+                        text = selectedValue.ifEmpty { placeholder },
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (selectedValue.isNotEmpty()) AppTheme.colors.textPrimary else AppTheme.colors.textMuted,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                Spacer(modifier = Modifier.width(6.dp))
+
+                Icon(
+                    imageVector = Icons.Filled.ArrowDropDown,
+                    contentDescription = "Select $label",
+                    tint = if (expanded) AppTheme.colors.textPrimary else AppTheme.colors.textSecondary,
+                    modifier = Modifier
+                        .size(20.dp)
+                        .rotate(if (expanded) 180f else 0f)
+                )
+            }
+        }
+
+        if (expanded) {
+            val density = LocalDensity.current
+            val gapUpPx = (6f * density.density).toInt()
+            val safeTopPx = (8f * density.density).toInt()
+            val positionProvider = remember(density) {
+                object : PopupPositionProvider {
+                    override fun calculatePosition(
+                        anchorBounds: IntRect,
+                        windowSize: IntSize,
+                        layoutDirection: LayoutDirection,
+                        popupContentSize: IntSize
+                    ): IntOffset {
+                        val maxY = (windowSize.height - popupContentSize.height - safeTopPx).coerceAtLeast(safeTopPx)
+                        val y = (anchorBounds.bottom + gapUpPx).coerceIn(safeTopPx, maxY)
+                        return IntOffset(x = anchorBounds.left, y = y)
+                    }
+                }
+            }
+
+            Popup(
+                popupPositionProvider = positionProvider,
+                onDismissRequest = { expanded = false },
+                properties = PopupProperties(
+                    focusable = true,
+                    dismissOnBackPress = true,
+                    dismissOnClickOutside = true
+                )
+            ) {
+                val anchorWidthDp = with(density) { anchorWidthPx.toDp() }
+                GlassSurface(
+                    shape = RoundedCornerShape(22.dp),
+                    border = BorderStroke(1.dp, accent.copy(alpha = 0.48f)),
+                    frosted = true,
+                    backdropBlur = true,
+                    modifier = Modifier.width(if (anchorWidthDp > 0.dp) anchorWidthDp else 280.dp)
+                ) {
+                    val columnModifier = if (scrollable) {
+                        Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 200.dp)
+                            .verticalScroll(rememberScrollState())
+                            .padding(horizontal = 6.dp, vertical = 6.dp)
+                    } else {
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 6.dp, vertical = 6.dp)
+                    }
+
+                    val itemShape = RoundedCornerShape(16.dp)
+                    Column(
+                        modifier = columnModifier,
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        options.forEach { option ->
+                            val isSelected = option == selectedValue
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(itemShape)
+                                    .oneUiSpringClickable(pressScale = 0.96f) {
+                                        onSelect(option)
+                                        expanded = false
+                                    }
+                                    .background(
+                                        color = if (isSelected) accent.copy(alpha = 0.22f) else Color.Transparent,
+                                        shape = itemShape
+                                    )
+                                    .padding(horizontal = 12.dp, vertical = 11.dp)
+                            ) {
+                                Text(
+                                    text = option,
+                                    fontSize = 14.5.sp,
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                    color = AppTheme.colors.textPrimary
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Reusable dropdown popup field matching OutlinedTextField / AppTextField styling with
+// screen-clamped frosted popup menu and optional header snap callback.
 @Composable
 fun AppDropdownField(
     label: String,
@@ -896,19 +1075,43 @@ fun AppDropdownField(
     placeholder: String = "Select $label",
     allowEmpty: Boolean = true,
     glass: Boolean = false,
-    colors: TextFieldColors = appTextFieldColors(glass = glass)
+    colors: TextFieldColors = appTextFieldColors(glass = glass),
+    scrollable: Boolean = true,
+    onBeforeExpand: (() -> Boolean)? = null
 ) {
     var expanded by remember { mutableStateOf(false) }
-    var anchorWidthPx by remember { mutableStateOf(0) }
+    var anchorWidthPx by remember { mutableIntStateOf(0) }
+    val scope = rememberCoroutineScope()
+    var pendingOpenJob by remember { mutableStateOf<Job?>(null) }
+    val accent = profileAccentColor()
 
     val allOptions = remember(options, allowEmpty) {
         if (allowEmpty && !options.contains("")) listOf("") + options else options
     }
 
+    val toggleDropdown: () -> Unit = {
+        pendingOpenJob?.cancel()
+        pendingOpenJob = null
+        if (expanded) {
+            expanded = false
+        } else {
+            val didSnap = onBeforeExpand?.invoke() ?: false
+            if (didSnap) {
+                pendingOpenJob = scope.launch {
+                    delay(150)
+                    expanded = true
+                    pendingOpenJob = null
+                }
+            } else {
+                expanded = true
+            }
+        }
+    }
+
     val fieldShape = RoundedCornerShape(if (glass) 18.dp else 12.dp)
     Box(
         modifier = modifier.onGloballyPositioned { coordinates ->
-            anchorWidthPx = coordinates.size.width
+            if (coordinates.size.width != anchorWidthPx) anchorWidthPx = coordinates.size.width
         }
     ) {
         OutlinedTextField(
@@ -920,11 +1123,11 @@ fun AppDropdownField(
             colors = colors,
             shape = fieldShape,
             trailingIcon = {
-                IconButton(onClick = { expanded = !expanded }) {
+                IconButton(onClick = toggleDropdown) {
                     Icon(
                         imageVector = Icons.Filled.ArrowDropDown,
                         contentDescription = "Select $label",
-                        tint = AppTheme.colors.textSecondary,
+                        tint = if (expanded) AppTheme.colors.textPrimary else AppTheme.colors.textSecondary,
                         modifier = Modifier.rotate(if (expanded) 180f else 0f)
                     )
                 }
@@ -932,15 +1135,17 @@ fun AppDropdownField(
             modifier = Modifier.fillMaxWidth()
         )
 
-        // Transparent overlay consuming clicks
+        // Transparent overlay consuming clicks across the read-only OutlinedTextField
         Surface(
-            onClick = { expanded = !expanded },
+            onClick = toggleDropdown,
             color = Color.Transparent,
             modifier = Modifier.matchParentSize()
         ) {}
 
         if (expanded) {
             val density = LocalDensity.current
+            val gapPx = (6f * density.density).toInt()
+            val safeTopPx = (8f * density.density).toInt()
             val positionProvider = remember(density) {
                 object : PopupPositionProvider {
                     override fun calculatePosition(
@@ -949,11 +1154,9 @@ fun AppDropdownField(
                         layoutDirection: LayoutDirection,
                         popupContentSize: IntSize
                     ): IntOffset {
-                        val offsetDown = with(density) { 4.dp.roundToPx() }
-                        return IntOffset(
-                            x = anchorBounds.left,
-                            y = anchorBounds.bottom + offsetDown
-                        )
+                        val maxY = (windowSize.height - popupContentSize.height - safeTopPx).coerceAtLeast(safeTopPx)
+                        val y = (anchorBounds.bottom + gapPx).coerceIn(safeTopPx, maxY)
+                        return IntOffset(x = anchorBounds.left, y = y)
                     }
                 }
             }
@@ -969,47 +1172,55 @@ fun AppDropdownField(
             ) {
                 val anchorWidthDp = with(density) { anchorWidthPx.toDp() }
                 val menuModifier = Modifier.width(if (anchorWidthDp > 0.dp) anchorWidthDp else 280.dp)
+                val itemShape = RoundedCornerShape(16.dp)
                 val menuContent: @Composable () -> Unit = {
-                    Column(
-                        modifier = Modifier
+                    val colModifier = if (scrollable) {
+                        Modifier
                             .fillMaxWidth()
                             .heightIn(max = 200.dp)
                             .verticalScroll(rememberScrollState())
-                            .padding(vertical = 4.dp)
+                            .padding(horizontal = 6.dp, vertical = 6.dp)
+                    } else {
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 6.dp, vertical = 6.dp)
+                    }
+                    Column(
+                        modifier = colModifier,
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
                         allOptions.forEach { option ->
                             val isSelected = option == selectedValue
-                            Surface(
-                                onClick = {
-                                    onSelect(option)
-                                    expanded = false
-                                },
-                                color = when {
-                                    !isSelected -> Color.Transparent
-                                    glass -> Color.White.copy(alpha = 0.12f)
-                                    else -> AppTheme.colors.primaryPurpleBg
-                                },
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        text = if (option.isEmpty()) "— None (Empty) —" else option,
-                                        fontSize = 14.sp,
-                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
-                                        color = if (option.isEmpty()) {
-                                            AppTheme.colors.textSecondary
-                                        } else if (isSelected) {
-                                            if (glass) AppTheme.colors.textPrimary else AppTheme.colors.primaryPurple
-                                        } else {
-                                            AppTheme.colors.textPrimary
-                                        }
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(itemShape)
+                                    .oneUiSpringClickable(pressScale = 0.96f) {
+                                        onSelect(option)
+                                        expanded = false
+                                    }
+                                    .background(
+                                        color = when {
+                                            !isSelected -> Color.Transparent
+                                            glass -> accent.copy(alpha = 0.22f)
+                                            else -> AppTheme.colors.primaryPurpleBg
+                                        },
+                                        shape = itemShape
                                     )
-                                }
+                                    .padding(horizontal = 12.dp, vertical = 11.dp)
+                            ) {
+                                Text(
+                                    text = if (option.isEmpty()) "— None (Empty) —" else option,
+                                    fontSize = 14.5.sp,
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (option.isEmpty()) {
+                                        AppTheme.colors.textSecondary
+                                    } else if (isSelected && !glass) {
+                                        AppTheme.colors.primaryPurple
+                                    } else {
+                                        AppTheme.colors.textPrimary
+                                    }
+                                )
                             }
                         }
                     }
@@ -1017,6 +1228,7 @@ fun AppDropdownField(
                 if (glass) {
                     GlassSurface(
                         shape = RoundedCornerShape(22.dp),
+                        border = BorderStroke(1.dp, accent.copy(alpha = 0.48f)),
                         frosted = true,
                         backdropBlur = true,
                         modifier = menuModifier

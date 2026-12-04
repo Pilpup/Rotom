@@ -10,14 +10,22 @@ def _normalize_email(val: Optional[str]) -> Optional[str]:
     return val
 
 
-# Request payload for user self-registration
+# Normalizes roll / employee ID by stripping whitespace and uppercasing
+def _normalize_roll_number(val: Optional[str]) -> Optional[str]:
+    if isinstance(val, str):
+        cleaned = val.strip().upper()
+        return cleaned or None
+    return val
+
+
+# Request payload for user self-registration (Phase 1 minimal or legacy single-shot)
 class RegisterRequest(BaseModel):
     name: str = Field(..., min_length=2, max_length=120)
     email: str = Field(..., min_length=3, max_length=255)
     password: str = Field(..., min_length=6)
-    role: str = Field(default="STUDENT", description="STUDENT, TEACHER, or STAFF")
-    roll_number: str = Field(..., min_length=2, max_length=50)
-    department: str = Field(..., description="Academic department (e.g. CSE, CIVIL)")
+    role: Optional[str] = Field(None, description="STUDENT, TEACHER, or STAFF")
+    roll_number: Optional[str] = Field(None, min_length=2, max_length=50)
+    department: Optional[str] = Field(None, description="Academic department (e.g. CSE, CIVIL)")
     program: Optional[str] = Field(None, description="B.Tech or BCA")
     semester: Optional[int] = Field(None, ge=1, le=8)
     section: Optional[str] = Field(None, max_length=10)
@@ -29,13 +37,29 @@ class RegisterRequest(BaseModel):
     def clean_email(cls, v: str) -> str:
         return _normalize_email(v) or v
 
-    # Normalizes roll number
+    # Normalizes roll number when provided
+    @field_validator("roll_number", mode="before")
+    @classmethod
+    def clean_roll_number(cls, v: Optional[str]) -> Optional[str]:
+        return _normalize_roll_number(v)
+
+
+# Phase 2 payload completing profile details after email OTP verification
+class RegisterCompleteRequest(BaseModel):
+    registration_token: str = Field(..., min_length=10)
+    role: str = Field(default="STUDENT", description="STUDENT, TEACHER, or STAFF")
+    roll_number: str = Field(..., min_length=2, max_length=50)
+    department: str = Field(..., min_length=1, description="Academic department (e.g. CSE, CIVIL)")
+    program: Optional[str] = Field(None, description="B.Tech or BCA")
+    semester: Optional[int] = Field(None, ge=1, le=8)
+    section: Optional[str] = Field(None, max_length=10)
+    faculty_code: Optional[str] = Field(None, description="Faculty registration passcode")
+
     @field_validator("roll_number", mode="before")
     @classmethod
     def clean_roll_number(cls, v: str) -> str:
-        if isinstance(v, str):
-            return v.strip().upper()
-        return v
+        normalized = _normalize_roll_number(v)
+        return normalized if normalized is not None else v
 
 
 # Request payload for logging in
@@ -86,6 +110,17 @@ class TokenResponse(BaseModel):
     access_token: str
     token_type: str = "bearer"
     user: UserResponse
+
+
+# Registration OTP verification response: returns either a finished session (legacy)
+# or a short-lived completion token when role/academic profile is collected in step 2.
+class RegisterVerifyOtpResponse(BaseModel):
+    access_token: Optional[str] = None
+    token_type: str = "bearer"
+    user: Optional[UserResponse] = None
+    requires_profile_completion: bool = False
+    registration_token: Optional[str] = None
+    email: Optional[str] = None
 
 
 # Request payload for verifying an email OTP

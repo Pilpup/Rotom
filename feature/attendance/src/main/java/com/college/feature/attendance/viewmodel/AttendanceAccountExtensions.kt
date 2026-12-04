@@ -172,7 +172,9 @@ internal fun AttendanceViewModel.performVerifyRegisterOtp(
             when (result) {
                 is NetworkResult.Success -> {
                     val user = result.data.user
-                    syncLocalSessionPrefs(user.rollNumber, user.name, user.role)
+                    if (user != null) {
+                        syncLocalSessionPrefs(user.rollNumber, user.name, user.role)
+                    }
                     if (isTeacherMode) {
                         loadCourses()
                     }

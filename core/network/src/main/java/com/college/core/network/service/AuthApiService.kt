@@ -4,7 +4,9 @@ import com.college.core.network.model.LoginRequest
 import com.college.core.network.model.LoginResponse
 import com.college.core.network.model.OtpSentResponse
 import com.college.core.network.model.ProfilePhotoUploadRequest
+import com.college.core.network.model.RegisterCompleteRequest
 import com.college.core.network.model.RegisterRequest
+import com.college.core.network.model.RegisterVerifyOtpResponse
 import com.college.core.network.model.ResendOtpRequest
 import com.college.core.network.model.TokenResponse
 import com.college.core.network.model.UserResponse
@@ -36,6 +38,11 @@ interface AuthApiService {
     @POST("api/v1/auth/register/verify-otp")
     suspend fun verifyRegisterOtp(
         @Body body: VerifyOtpRequest
+    ): Response<RegisterVerifyOtpResponse>
+
+    @POST("api/v1/auth/register/complete")
+    suspend fun completeRegistration(
+        @Body body: RegisterCompleteRequest
     ): Response<TokenResponse>
 
     @POST("api/v1/auth/otp/resend")

@@ -9,7 +9,9 @@ import com.college.core.network.model.LoginRequest
 import com.college.core.network.model.LoginResponse
 import com.college.core.network.model.OtpSentResponse
 import com.college.core.network.model.ProfilePhotoUploadRequest
+import com.college.core.network.model.RegisterCompleteRequest
 import com.college.core.network.model.RegisterRequest
+import com.college.core.network.model.RegisterVerifyOtpResponse
 import com.college.core.network.model.ResendOtpRequest
 import com.college.core.network.model.TokenResponse
 import com.college.core.network.model.UserResponse
@@ -22,7 +24,7 @@ class AuthRepository(
     private val sessionManager: SessionManager = SessionManager.default
 ) {
     suspend fun login(email: String, pass: String): NetworkResult<LoginResponse> {
-        val result = safeApiCall { authService.login(LoginRequest(email.trim(), pass)) }
+        val result = safeApiCall { authService.login(LoginRequest(email.trim(), pass.trimEnd())) }
         if (result is NetworkResult.Success) {
             val body = result.data
             if (!body.requiresOtp && body.accessToken != null && body.user != null) {
@@ -32,9 +34,13 @@ class AuthRepository(
         return result
     }
 
-    suspend fun verifyLoginOtp(email: String, otpCode: String): NetworkResult<TokenResponse> {
+    suspend fun verifyLoginOtp(
+        email: String,
+        otpCode: String,
+        applySession: Boolean = true
+    ): NetworkResult<TokenResponse> {
         val result = safeApiCall { authService.verifyLoginOtp(VerifyOtpRequest(email.trim(), otpCode.trim())) }
-        if (result is NetworkResult.Success) {
+        if (result is NetworkResult.Success && applySession) {
             applyAuthenticatedSession(result.data.accessToken, result.data.user)
         }
         return result
@@ -44,12 +50,35 @@ class AuthRepository(
         return safeApiCall { authService.register(request) }
     }
 
-    suspend fun verifyRegisterOtp(email: String, otpCode: String): NetworkResult<TokenResponse> {
+    suspend fun verifyRegisterOtp(
+        email: String,
+        otpCode: String,
+        applySession: Boolean = true
+    ): NetworkResult<RegisterVerifyOtpResponse> {
         val result = safeApiCall { authService.verifyRegisterOtp(VerifyOtpRequest(email.trim(), otpCode.trim())) }
-        if (result is NetworkResult.Success) {
+        if (result is NetworkResult.Success && applySession) {
+            val token = result.data.accessToken
+            val user = result.data.user
+            if (!result.data.requiresProfileCompletion && token != null && user != null) {
+                applyAuthenticatedSession(token, user)
+            }
+        }
+        return result
+    }
+
+    suspend fun completeRegistration(
+        request: RegisterCompleteRequest,
+        applySession: Boolean = true
+    ): NetworkResult<TokenResponse> {
+        val result = safeApiCall { authService.completeRegistration(request) }
+        if (result is NetworkResult.Success && applySession) {
             applyAuthenticatedSession(result.data.accessToken, result.data.user)
         }
         return result
+    }
+
+    fun commitAuthenticatedSession(tokenResponse: TokenResponse) {
+        applyAuthenticatedSession(tokenResponse.accessToken, tokenResponse.user)
     }
 
     suspend fun resendOtp(email: String, purpose: String = "LOGIN"): NetworkResult<OtpSentResponse> {

@@ -35,6 +35,17 @@ data class RegisterRequest(
     val name: String,
     val email: String,
     val password: String,
+    val role: String? = null,
+    @SerializedName("roll_number") val rollNumber: String? = null,
+    val department: String? = null,
+    val program: String? = null,
+    val semester: Int? = null,
+    val section: String? = null,
+    @SerializedName("faculty_code") val facultyCode: String? = null
+)
+
+data class RegisterCompleteRequest(
+    @SerializedName("registration_token") val registrationToken: String,
     val role: String,
     @SerializedName("roll_number") val rollNumber: String,
     val department: String,
@@ -42,6 +53,14 @@ data class RegisterRequest(
     val semester: Int? = null,
     val section: String? = null,
     @SerializedName("faculty_code") val facultyCode: String? = null
+)
+
+data class RegisterVerifyOtpResponse(
+    @SerializedName("access_token") val accessToken: String? = null,
+    val user: UserResponse? = null,
+    @SerializedName("requires_profile_completion") val requiresProfileCompletion: Boolean = false,
+    @SerializedName("registration_token") val registrationToken: String? = null,
+    val email: String? = null
 )
 
 data class UserResponse(

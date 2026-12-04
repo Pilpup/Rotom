@@ -5493,3 +5493,118 @@ async def test_cancel_session_deletes_from_db_and_excludes_from_history():
     finally:
         app.dependency_overrides.pop(get_db, None)
         await test_engine.dispose()
+
+
+@pytest.mark.anyio
+async def test_two_phase_registration_flow():
+    from httpx import ASGITransport, AsyncClient
+    from sqlalchemy import select
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+
+    from app.database import get_db
+    from app.models.attendance import Base, EmailOTP, User
+
+    test_engine = create_async_engine("sqlite+aiosqlite:///:memory:", echo=False)
+    async with test_engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    db_fac = async_sessionmaker(test_engine, class_=AsyncSession, expire_on_commit=False)
+
+    async def override_get_db():
+        async with db_fac() as s:
+            yield s
+
+    app.dependency_overrides[get_db] = override_get_db
+    try:
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            # Phase 1: send OTP with name, email, and password only
+            r1 = await client.post(
+                "/api/v1/auth/register",
+                json={
+                    "name": "Phase One User",
+                    "email": "phase.two@univ.edu",
+                    "password": "Password123!",
+                },
+            )
+            assert r1.status_code == 200, r1.text
+
+            async with db_fac() as s:
+                otp_row = (
+                    await s.execute(select(EmailOTP).where(EmailOTP.email == "phase.two@univ.edu"))
+                ).scalars().first()
+                assert otp_row is not None
+                otp_code = otp_row.otp_code
+
+            # Verify OTP -> completion token issued, user row not created yet
+            r2 = await client.post(
+                "/api/v1/auth/register/verify-otp",
+                json={"email": "phase.two@univ.edu", "otp_code": otp_code},
+            )
+            assert r2.status_code == 200, r2.text
+            body2 = r2.json()
+            assert body2["requires_profile_completion"] is True
+            reg_token = body2["registration_token"]
+            assert reg_token
+            assert body2["access_token"] is None
+
+            async with db_fac() as s:
+                user_yet = (
+                    await s.execute(select(User).where(User.email == "phase.two@univ.edu"))
+                ).scalars().first()
+                assert user_yet is None
+
+            # Registration token must never authorize authenticated endpoints
+            me_bad = await client.get(
+                "/api/v1/auth/me",
+                headers={"Authorization": f"Bearer {reg_token}"},
+            )
+            assert me_bad.status_code == 401
+
+            # Wrong faculty passcode returns 403 without burning completion token
+            bad_complete = await client.post(
+                "/api/v1/auth/register/complete",
+                json={
+                    "registration_token": reg_token,
+                    "role": "TEACHER",
+                    "roll_number": "EMP-404",
+                    "department": "Faculty",
+                    "faculty_code": "wrong-passcode",
+                },
+            )
+            assert bad_complete.status_code == 403
+
+            # Phase 2: complete as Student -> creates user & issues access token
+            r3 = await client.post(
+                "/api/v1/auth/register/complete",
+                json={
+                    "registration_token": reg_token,
+                    "role": "STUDENT",
+                    "roll_number": "251340101019",
+                    "department": "Computer Science",
+                    "program": "B-Tech",
+                    "semester": 4,
+                },
+            )
+            assert r3.status_code == 201, r3.text
+            body3 = r3.json()
+            assert body3["access_token"]
+            assert body3["user"]["email"] == "phase.two@univ.edu"
+            assert body3["user"]["roll_number"] == "251340101019"
+            assert body3["user"]["semester"] == 4
+
+            # Token is single-use
+            replay = await client.post(
+                "/api/v1/auth/register/complete",
+                json={
+                    "registration_token": reg_token,
+                    "role": "STUDENT",
+                    "roll_number": "251340101020",
+                    "department": "Computer Science",
+                    "program": "B-Tech",
+                    "semester": 4,
+                },
+            )
+            assert replay.status_code == 400
+    finally:
+        app.dependency_overrides.pop(get_db, None)
+        await test_engine.dispose()
