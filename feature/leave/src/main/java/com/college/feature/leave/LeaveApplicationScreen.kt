@@ -156,6 +156,10 @@ fun LeaveApplicationScreen(
                 animationSpec = tween(durationMillis = 140),
                 label = "leave_card_drag_scale"
             )
+            val dismissP = dragState.dismissProgress.value
+            val dismissScale = 1f - 0.24f * dismissP
+            val dismissLiftPx = with(density) { (30.dp * dismissP).toPx() }
+            val dismissAlpha = (1f - dismissP).coerceIn(0f, 1f)
             val widthDp = with(density) { dragState.cardSize.width.toDp() }
             val heightDp = with(density) { dragState.cardSize.height.toDp() }
 
@@ -164,13 +168,14 @@ fun LeaveApplicationScreen(
                     .size(width = widthDp, height = heightDp)
                     .graphicsLayer {
                         translationX = dragState.cardTopLeftInRoot.x - rootOriginInRoot.x + dragState.dragOffset.value.x
-                        translationY = dragState.cardTopLeftInRoot.y - rootOriginInRoot.y + dragState.dragOffset.value.y
-                        scaleX = floatingScale
-                        scaleY = floatingScale
+                        translationY = dragState.cardTopLeftInRoot.y - rootOriginInRoot.y + dragState.dragOffset.value.y - dismissLiftPx
+                        scaleX = floatingScale * dismissScale
+                        scaleY = floatingScale * dismissScale
+                        alpha = dismissAlpha
                         rotationZ = (dragState.dragOffset.value.x / 42f).coerceIn(-6f, 6f)
                     }
             ) {
-                LeaveHistoryCardContent(app = floatingApp)
+                LeaveHistoryCardContent(app = floatingApp, interactive = false)
             }
         }
     }

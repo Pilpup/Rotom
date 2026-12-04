@@ -59,24 +59,34 @@ class LeaveViewModel : ViewModel() {
     }
 
     fun loadMyLeaveApplications() {
+        fetchMyLeaveApplications(showSkeleton = true)
+    }
+
+    private fun fetchMyLeaveApplications(showSkeleton: Boolean) {
         if (!SessionManager.default.isLoggedIn) return
-        isLoading = true
+        if (showSkeleton) {
+            isLoading = true
+        }
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 val res = api.getMyLeaveApplications()
                 if (res.code() == 401) {
                     handleUnauthorized()
-                    withContext(Dispatchers.Main) { isLoading = false }
+                    withContext(Dispatchers.Main) {
+                        if (showSkeleton) isLoading = false
+                    }
                     return@launch
                 }
                 withContext(Dispatchers.Main) {
-                    isLoading = false
+                    if (showSkeleton) isLoading = false
                     if (res.isSuccessful) {
                         myLeaveApplications = res.body().orEmpty()
                     }
                 }
             } catch (_: Exception) {
-                withContext(Dispatchers.Main) { isLoading = false }
+                withContext(Dispatchers.Main) {
+                    if (showSkeleton) isLoading = false
+                }
             }
         }
     }
@@ -103,7 +113,14 @@ class LeaveViewModel : ViewModel() {
                 withContext(Dispatchers.Main) {
                     isSubmitting = false
                     if (res.isSuccessful) {
-                        loadMyLeaveApplications()
+                        val created = res.body()
+                        if (created != null) {
+                            // Insert immediately so the card animates in without flashing loading skeletons.
+                            myLeaveApplications = listOf(created) + myLeaveApplications.filterNot { it.id == created.id }
+                            fetchMyLeaveApplications(showSkeleton = false)
+                        } else {
+                            fetchMyLeaveApplications(showSkeleton = myLeaveApplications.isEmpty())
+                        }
                     } else {
                         message = detailOrFallback(res.errorBody()?.string(), "Could not submit application")
                     }
@@ -119,28 +136,34 @@ class LeaveViewModel : ViewModel() {
 
     fun cancelLeaveApplication(applicationId: String) {
         if (!SessionManager.default.isLoggedIn) return
+        val previous = myLeaveApplications
         isCancelling = true
         message = null
+        // Remove optimistically so the card gap collapses cleanly right as the dragged card dismisses.
+        myLeaveApplications = previous.filterNot { it.id == applicationId }
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 val res = api.cancelLeaveApplication(applicationId)
                 if (res.code() == 401) {
+                    withContext(Dispatchers.Main) {
+                        myLeaveApplications = previous
+                        isCancelling = false
+                    }
                     handleUnauthorized()
-                    withContext(Dispatchers.Main) { isCancelling = false }
                     return@launch
                 }
                 withContext(Dispatchers.Main) {
                     isCancelling = false
-                    if (res.isSuccessful) {
-                        loadMyLeaveApplications()
+                    if (res.isSuccessful || res.code() == 404) {
+                        fetchMyLeaveApplications(showSkeleton = false)
                     } else {
-                        message = detailOrFallback(res.errorBody()?.string(), "Could not cancel application")
+                        myLeaveApplications = previous
                     }
                 }
             } catch (_: Exception) {
                 withContext(Dispatchers.Main) {
                     isCancelling = false
-                    message = "Could not cancel application"
+                    myLeaveApplications = previous
                 }
             }
         }

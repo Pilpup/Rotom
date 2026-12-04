@@ -508,7 +508,7 @@ fun StudentAttendanceHeatmapScreen(
                                         text = if (heatmap.summary.totalSessions == 0) {
                                             "No finalized attendance sessions in the last 6 months yet."
                                         } else {
-                                            "No classes recorded on ${formatPrettyDayHeader(activeDay)}."
+                                            "No classes recorded."
                                         },
                                         fontSize = 13.5.sp,
                                         color = colors.textSecondary

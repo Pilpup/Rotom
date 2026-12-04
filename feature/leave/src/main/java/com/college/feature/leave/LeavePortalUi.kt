@@ -3,6 +3,7 @@ package com.college.feature.leave
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.AnimationVector1D
 import androidx.compose.animation.core.AnimationVector2D
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
@@ -17,6 +18,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
@@ -63,11 +65,15 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -749,6 +755,8 @@ internal class LeaveHistoryDragState(
     var cardTopLeftInRoot by mutableStateOf(Offset.Zero)
     var cardSize by mutableStateOf(IntSize.Zero)
     val dragOffset: Animatable<Offset, AnimationVector2D> = Animatable(Offset.Zero, Offset.VectorConverter)
+    val dismissProgress: Animatable<Float, AnimationVector1D> = Animatable(0f)
+    var dismissedCardIds by mutableStateOf<Set<String>>(emptySet())
 }
 
 private class CardLayoutBounds {
@@ -783,49 +791,168 @@ internal fun LeaveHistoryTracker(
         sortLeaveHistoryApplications(applications)
     }
 
-    if (!isLoading && ordered.isEmpty()) return
+    val animScope = rememberCoroutineScope()
+    var latestOrdered by remember { mutableStateOf(ordered) }
+    latestOrdered = ordered
 
-    Column(
-        modifier = modifier,
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+    var renderedItems by remember { mutableStateOf(ordered) }
+    var initialized by remember { mutableStateOf(false) }
+    val enteringIds = remember { mutableStateMapOf<String, Boolean>() }
+    val exitingIds = remember { mutableStateMapOf<String, Boolean>() }
+    val exitingHiddenIds = remember { mutableStateMapOf<String, Boolean>() }
+
+    LaunchedEffect(ordered, isLoading) {
+        if (isLoading && ordered.isEmpty()) return@LaunchedEffect
+
+        if (!initialized) {
+            renderedItems = ordered
+            initialized = true
+            return@LaunchedEffect
+        }
+
+        val currentIds = ordered.map { it.id }.toSet()
+        val prevIds = renderedItems.map { it.id }.toSet()
+        val addedIds = currentIds - prevIds
+        val removedIds = prevIds - currentIds - exitingIds.keys
+
+        // Keep cancelled items in their old index briefly so their slot collapses smoothly.
+        val merged = ordered.toMutableList()
+        for (oldIdx in renderedItems.indices) {
+            val oldItem = renderedItems[oldIdx]
+            val id = oldItem.id
+            if (id in removedIds || id in exitingIds) {
+                if (merged.none { it.id == id }) {
+                    merged.add(oldIdx.coerceAtMost(merged.size), oldItem)
+                }
+            }
+        }
+
+        addedIds.forEach { id ->
+            exitingIds.remove(id)
+            exitingHiddenIds.remove(id)
+            enteringIds[id] = false
+        }
+
+        removedIds.forEach { id ->
+            exitingIds[id] = true
+            if (id in dragState.dismissedCardIds || dragState.floatingApp?.id == id) {
+                exitingHiddenIds[id] = true
+            }
+            animScope.launch {
+                delay(280L)
+                exitingIds.remove(id)
+                exitingHiddenIds.remove(id)
+                if (latestOrdered.none { it.id == id }) {
+                    renderedItems = renderedItems.filterNot { it.id == id }
+                }
+            }
+        }
+
+        renderedItems = merged
+
+        if (addedIds.isNotEmpty()) {
+            animScope.launch {
+                withFrameNanos { }
+                addedIds.forEach { id -> enteringIds[id] = true }
+                delay(320L)
+                addedIds.forEach { id -> enteringIds.remove(id) }
+            }
+        }
+    }
+
+    val showSkeleton = isLoading && ordered.isEmpty() && exitingIds.isEmpty()
+    val hasListItems = renderedItems.isNotEmpty() || exitingIds.isNotEmpty()
+    val showSection = showSkeleton || hasListItems
+
+    AnimatedVisibility(
+        visible = showSection,
+        enter = expandVertically(
+            animationSpec = tween(220, easing = FastOutSlowInEasing),
+            expandFrom = Alignment.Top,
+            clip = false
+        ) + fadeIn(tween(180)),
+        exit = shrinkVertically(
+            animationSpec = tween(220, easing = FastOutSlowInEasing),
+            shrinkTowards = Alignment.Top,
+            clip = false
+        ) + fadeOut(tween(150))
     ) {
-        Text(
-            text = "My applications",
-            fontSize = 16.sp,
-            fontWeight = FontWeight.SemiBold,
-            color = AppTheme.colors.textPrimary
-        )
+        Column(modifier = modifier) {
+            Text(
+                text = "My applications",
+                fontSize = 16.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = AppTheme.colors.textPrimary
+            )
 
-        if (isLoading) {
-            repeat(3) { LeaveSkeletonCard() }
-        } else {
-            ordered.forEach { app ->
-                LeaveHistoryCard(
-                    app = app,
-                    isCancelling = isCancelling,
-                    dragState = dragState,
-                    dropZoneCenterY = dropZoneCenterY,
-                    onCancel = { onCancel(app.id) }
-                )
+            if (showSkeleton) {
+                repeat(3) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    LeaveSkeletonCard()
+                }
+            } else {
+                renderedItems.forEach { app ->
+                    key(app.id) {
+                        val isExiting = exitingIds.containsKey(app.id)
+                        val isEnteringVisible = enteringIds[app.id] ?: true
+                        val itemVisible = isEnteringVisible && !isExiting
+
+                        AnimatedVisibility(
+                            visible = itemVisible,
+                            enter = expandVertically(
+                                animationSpec = spring(
+                                    dampingRatio = 0.84f,
+                                    stiffness = Spring.StiffnessMediumLow
+                                ),
+                                expandFrom = Alignment.Top,
+                                clip = false
+                            ) + scaleIn(
+                                initialScale = 0.94f,
+                                animationSpec = spring(
+                                    dampingRatio = 0.78f,
+                                    stiffness = Spring.StiffnessMediumLow
+                                )
+                            ) + fadeIn(tween(220, easing = FastOutSlowInEasing)),
+                            exit = shrinkVertically(
+                                animationSpec = tween(260, easing = FastOutSlowInEasing),
+                                shrinkTowards = Alignment.Top,
+                                clip = false
+                            ) + fadeOut(tween(140))
+                        ) {
+                            Box(modifier = Modifier.padding(top = 10.dp)) {
+                                LeaveHistoryCard(
+                                    app = app,
+                                    isCancelling = isCancelling,
+                                    hideSlot = exitingHiddenIds.containsKey(app.id),
+                                    dragState = dragState,
+                                    dropZoneCenterY = dropZoneCenterY,
+                                    onCancel = { onCancel(app.id) }
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
     }
 }
 
 // One history entry: date range, status badge, applicant reason, and expandable
-// reviewer feedback. Pending cards can be held and dragged to the top edge to cancel.
+// reviewer feedback. Only pending cards can be held and dragged to the top edge to cancel.
 @Composable
 private fun LeaveHistoryCard(
     app: LeaveApplicationResponse,
     isCancelling: Boolean,
+    hideSlot: Boolean,
     dragState: LeaveHistoryDragState,
     dropZoneCenterY: Float,
     onCancel: () -> Unit
 ) {
     val haptic = LocalHapticFeedback.current
-    val canDragCancel = !isCancelling
+    val isPending = app.status.equals("PENDING", ignoreCase = true)
+    val canDragCancel = isPending && !isCancelling
     val bounds = remember { CardLayoutBounds() }
-    val isDetached = dragState.floatingApp?.id == app.id
+    val isDetached = dragState.floatingApp?.id == app.id || app.id in dragState.dismissedCardIds || hideSlot
 
     Box(
         modifier = Modifier
@@ -905,20 +1032,39 @@ private fun LeaveHistoryCard(
                         dragState.inDropZone = false
                         if (shouldCancel) {
                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            dragState.dismissedCardIds = dragState.dismissedCardIds + app.id
                             onCancel()
-                        }
-                        dragState.overlayScope.launch {
-                            try {
-                                dragState.dragOffset.animateTo(
-                                    targetValue = Offset.Zero,
-                                    animationSpec = spring(
-                                        dampingRatio = Spring.DampingRatioMediumBouncy,
-                                        stiffness = Spring.StiffnessMedium
+                            dragState.overlayScope.launch {
+                                try {
+                                    dragState.dismissProgress.snapTo(0f)
+                                    dragState.dismissProgress.animateTo(
+                                        targetValue = 1f,
+                                        animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing)
                                     )
-                                )
-                            } finally {
-                                if (dragState.floatingApp?.id == app.id) {
-                                    dragState.floatingApp = null
+                                } finally {
+                                    if (dragState.floatingApp?.id == app.id) {
+                                        dragState.floatingApp = null
+                                        dragState.dragOffset.snapTo(Offset.Zero)
+                                        dragState.dismissProgress.snapTo(0f)
+                                    }
+                                    delay(100L)
+                                    dragState.dismissedCardIds = dragState.dismissedCardIds - app.id
+                                }
+                            }
+                        } else {
+                            dragState.overlayScope.launch {
+                                try {
+                                    dragState.dragOffset.animateTo(
+                                        targetValue = Offset.Zero,
+                                        animationSpec = spring(
+                                            dampingRatio = Spring.DampingRatioMediumBouncy,
+                                            stiffness = Spring.StiffnessMedium
+                                        )
+                                    )
+                                } finally {
+                                    if (dragState.floatingApp?.id == app.id) {
+                                        dragState.floatingApp = null
+                                    }
                                 }
                             }
                         }
