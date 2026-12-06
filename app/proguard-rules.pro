@@ -41,9 +41,13 @@
 # LeaveApplicationResponse deserializes with nulls (crash on open/submit).
 -keep class com.college.feature.leave.network.** { *; }
 
-# Keep all serialized fields
+# Keep all serialized fields and TypeToken signatures under R8 fullMode
 -keepclassmembers class * {
     @com.google.gson.annotations.SerializedName <fields>;
+}
+-keep class * extends com.google.gson.reflect.TypeToken
+-keepclassmembers class * extends com.google.gson.reflect.TypeToken {
+    <init>(...);
 }
 
 # Retrofit service interfaces & HTTP annotations

@@ -246,4 +246,16 @@ data class TeacherStudentSummaryItem(
     @SerializedName("attendance_percentage") val attendancePercentage: Double? = null
 )
 
+@Immutable
+data class SavedStudentList(
+    @SerializedName("id") val id: String,
+    @SerializedName("name") val name: String,
+    @SerializedName("program") val program: String,
+    @SerializedName("department") val department: String,
+    @SerializedName("semester") val semester: String,
+    @SerializedName("checked_student_ids") val checkedStudentIds: List<String>? = emptyList()
+) {
+    fun checkedIdSet(): Set<String> = checkedStudentIds.orEmpty().toSet()
+}
+
 

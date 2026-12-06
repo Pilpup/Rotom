@@ -24,11 +24,13 @@ import com.college.feature.attendance.network.ManualSessionCreateRequest
 import com.college.feature.attendance.network.MeshAuditRunRequest
 import com.college.feature.attendance.network.RecordOverrideRequest
 import com.college.feature.attendance.network.RosterStudentItem
+import com.college.feature.attendance.network.SavedStudentList
 import com.college.feature.attendance.network.SessionCreateRequest
 import com.college.feature.attendance.network.SessionJoinRequest
 import com.college.feature.attendance.network.StudentHeatmapResponse
 import com.college.feature.attendance.network.SubmitNeighborsRequest
 import com.college.feature.attendance.network.TeacherStudentSummaryItem
+import com.google.gson.Gson
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.RequestBody.Companion.toRequestBody
 import kotlinx.coroutines.Dispatchers
@@ -99,6 +101,31 @@ internal fun sortTeacherStudents(
             if (cmp != 0) cmp else rollCompare(a, b)
         }
     }
+}
+
+private val savedListsGson by lazy { Gson() }
+
+internal fun encodeSavedStudentLists(lists: List<SavedStudentList>): String =
+    savedListsGson.toJson(lists.toTypedArray(), Array<SavedStudentList>::class.java)
+
+internal fun decodeSavedStudentLists(rawJson: String?): List<SavedStudentList> {
+    if (rawJson.isNullOrBlank()) return emptyList()
+    return try {
+        savedListsGson.fromJson(rawJson, Array<SavedStudentList>::class.java)
+            ?.map { it.copy(checkedStudentIds = it.checkedStudentIds.orEmpty()) }
+            .orEmpty()
+    } catch (_: Exception) {
+        emptyList()
+    }
+}
+
+internal fun toggleSavedListTick(
+    list: SavedStudentList,
+    studentId: String
+): SavedStudentList {
+    val current = list.checkedIdSet()
+    val updated = if (studentId in current) current - studentId else current + studentId
+    return list.copy(checkedStudentIds = updated.toList())
 }
 
 // Manages classroom attendance session state, BLE discovery, and cloud synchronization
@@ -202,6 +229,11 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
         internal set
     internal var teacherStudentHeatmapJob: Job? = null
 
+    var savedStudentLists by mutableStateOf<List<SavedStudentList>>(emptyList())
+        internal set
+    var activeSavedStudentList by mutableStateOf<SavedStudentList?>(null)
+        internal set
+
     var selectedSessionForDetails by mutableStateOf<AttendanceSessionResponse?>(null)
     var isLoadingSessionDetails by mutableStateOf(false)
     internal var detailFetchJob: Job? = null
@@ -238,6 +270,10 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
         get() = if (isSessionActive) {
             AttendanceBleProtocol.buildTeacherBeacon(sessionId, sessionSalt, selectedClassSemester())
         } else "IDLE"
+
+    init {
+        loadSavedStudentLists()
+    }
 
     companion object {
         // 60s timeline (server schedule). Kept for UI fallback only.
@@ -1155,10 +1191,96 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
         teacherStudentsJob?.cancel()
         teacherStudentsJob = null
         clearTeacherStudentHeatmap()
+        activeSavedStudentList = null
         showTeacherStudentsRoster = false
         teacherStudentsList = emptyList()
         teacherStudentsError = null
         isLoadingTeacherStudents = false
+        loadSavedStudentLists()
+    }
+
+    private fun savedListsPrefsKey(): String {
+        val uid = SessionManager.default.currentUser?.id?.takeIf { it.isNotBlank() } ?: "default"
+        return "saved_student_lists_$uid"
+    }
+
+    fun loadSavedStudentLists() {
+        savedStudentLists = decodeSavedStudentLists(prefs.getString(savedListsPrefsKey(), null))
+    }
+
+    private fun persistSavedStudentLists(updated: List<SavedStudentList>) {
+        savedStudentLists = updated
+        prefs.edit().putString(savedListsPrefsKey(), encodeSavedStudentLists(updated)).apply()
+    }
+
+    fun addSavedStudentList(name: String, program: String, department: String, semester: String) {
+        val trimmed = name.trim()
+        if (trimmed.isEmpty()) return
+        val newEntry = SavedStudentList(
+            id = UUID.randomUUID().toString(),
+            name = trimmed,
+            program = program.trim(),
+            department = department.trim(),
+            semester = semester.trim(),
+            checkedStudentIds = emptyList()
+        )
+        persistSavedStudentLists(savedStudentLists + newEntry)
+    }
+
+    fun deleteSavedStudentList(id: String) {
+        val updated = savedStudentLists.filterNot { it.id == id }
+        if (updated.size == savedStudentLists.size) return
+        if (activeSavedStudentList?.id == id) {
+            activeSavedStudentList = null
+        }
+        persistSavedStudentLists(updated)
+    }
+
+    fun openSavedStudentList(list: SavedStudentList) {
+        activeSavedStudentList = list
+        showTeacherStudentsRoster = false
+        clearTeacherStudentHeatmap()
+        teacherStudentsProgram = list.program
+        teacherStudentsDepartment = list.department
+        teacherStudentsSemester = list.semester
+        fetchTeacherClassStudents(list.program, list.department, list.semester)
+    }
+
+    fun refreshSavedListStudents() {
+        val list = activeSavedStudentList ?: return
+        fetchTeacherClassStudents(list.program, list.department, list.semester)
+    }
+
+    fun closeSavedStudentList() {
+        teacherStudentsJob?.cancel()
+        teacherStudentsJob = null
+        activeSavedStudentList = null
+        teacherStudentsList = emptyList()
+        teacherStudentsError = null
+        isLoadingTeacherStudents = false
+    }
+
+    fun toggleSavedListStudentTick(studentId: String) {
+        val currentList = activeSavedStudentList ?: return
+        val updatedList = toggleSavedListTick(currentList, studentId)
+        activeSavedStudentList = updatedList
+        persistSavedStudentLists(
+            savedStudentLists.map { if (it.id == updatedList.id) updatedList else it }
+        )
+    }
+
+    fun setAllSavedListStudentsTicked(ticked: Boolean) {
+        val currentList = activeSavedStudentList ?: return
+        val updatedIds = if (ticked) {
+            teacherStudentsList.map { it.studentId }
+        } else {
+            emptyList()
+        }
+        val updatedList = currentList.copy(checkedStudentIds = updatedIds)
+        activeSavedStudentList = updatedList
+        persistSavedStudentLists(
+            savedStudentLists.map { if (it.id == updatedList.id) updatedList else it }
+        )
     }
 
     // Realistic dummy sessions for reviewing historical attendance records

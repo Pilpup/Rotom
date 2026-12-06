@@ -340,6 +340,7 @@ internal fun AttendanceHeatmapBody(
     errorMsg: String?,
     accent: Color,
     emptySessionsText: String = "No attendance sessions recorded yet.",
+    alwaysShowStats: Boolean = false,
     onRetry: () -> Unit,
     contentHorizontalPadding: androidx.compose.ui.unit.Dp = 0.dp,
     modifier: Modifier = Modifier
@@ -347,7 +348,7 @@ internal fun AttendanceHeatmapBody(
     val colors = AppTheme.colors
     var selectedCourseCode by rememberSaveable { mutableStateOf<String?>(null) }
     var selectedDate by rememberSaveable { mutableStateOf<String?>(null) }
-    var isStatsExpanded by rememberSaveable { mutableStateOf(false) }
+    var isStatsExpanded by rememberSaveable { mutableStateOf(alwaysShowStats) }
     var showFilterDialog by remember { mutableStateOf(false) }
 
     val selection = remember(heatmap, selectedCourseCode) {
@@ -473,15 +474,19 @@ internal fun AttendanceHeatmapBody(
                         }
                     }
 
-                    // GitHub-style heatmap + collapsible attendance % summary merged into one island
+                    // GitHub-style heatmap + attendance % summary merged into one island
                     item(key = "heatmap_grid") {
+                        val effectiveStatsExpanded = alwaysShowStats || isStatsExpanded
                         HeatmapGridCard(
                             monthBlocks = monthBlocks,
                             snapshotsByDate = selection.daySnapshotsByDate,
                             selectedDate = activeDay,
                             summary = selection.summary,
-                            isStatsExpanded = isStatsExpanded,
-                            onToggleStats = { isStatsExpanded = !isStatsExpanded },
+                            isStatsExpanded = effectiveStatsExpanded,
+                            showStatsToggle = !alwaysShowStats,
+                            onToggleStats = {
+                                if (!alwaysShowStats) isStatsExpanded = !isStatsExpanded
+                            },
                             accent = accent,
                             onSelectDate = { tappedDate ->
                                 selectedDate = tappedDate
@@ -858,6 +863,7 @@ private fun HeatmapGridCard(
     selectedDate: String,
     summary: StudentHeatmapSummary,
     isStatsExpanded: Boolean,
+    showStatsToggle: Boolean = true,
     onToggleStats: () -> Unit,
     accent: Color,
     onSelectDate: (String) -> Unit,
@@ -901,10 +907,12 @@ private fun HeatmapGridCard(
     }
 
     GlassSurface(
-        onClick = {
-            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-            onToggleStats()
-        },
+        onClick = if (showStatsToggle) {
+            {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onToggleStats()
+            }
+        } else null,
         shape = RoundedCornerShape(22.dp),
         modifier = modifier.fillMaxWidth()
     ) {
@@ -1005,25 +1013,27 @@ private fun HeatmapGridCard(
 
             Spacer(modifier = Modifier.height(12.dp))
 
-            // Expand stats chevron + borderless legend row: Less -> More ramp
-            val chevronRotation by animateFloatAsState(
-                targetValue = if (isStatsExpanded) 180f else 0f,
-                animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
-                label = "heatmap_stats_chevron"
-            )
+            // Expand stats chevron (when collapsible) + borderless legend row: Less -> More ramp
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = if (showStatsToggle) Arrangement.SpaceBetween else Arrangement.End,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(
-                    imageVector = Icons.Default.KeyboardArrowDown,
-                    contentDescription = if (isStatsExpanded) "Collapse stats" else "Expand stats",
-                    tint = colors.textSecondary.copy(alpha = 0.65f),
-                    modifier = Modifier
-                        .size(16.dp)
-                        .rotate(chevronRotation)
-                )
+                if (showStatsToggle) {
+                    val chevronRotation by animateFloatAsState(
+                        targetValue = if (isStatsExpanded) 180f else 0f,
+                        animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
+                        label = "heatmap_stats_chevron"
+                    )
+                    Icon(
+                        imageVector = Icons.Default.KeyboardArrowDown,
+                        contentDescription = if (isStatsExpanded) "Collapse stats" else "Expand stats",
+                        tint = colors.textSecondary.copy(alpha = 0.65f),
+                        modifier = Modifier
+                            .size(16.dp)
+                            .rotate(chevronRotation)
+                    )
+                }
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(3.dp),
                     verticalAlignment = Alignment.CenterVertically

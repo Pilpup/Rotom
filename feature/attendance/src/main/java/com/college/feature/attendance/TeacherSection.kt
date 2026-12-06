@@ -92,6 +92,7 @@ import com.college.feature.attendance.network.AttendanceRecordItem
 import com.college.feature.attendance.network.AttendanceSessionResponse
 import com.college.feature.attendance.network.CourseResponse
 import com.college.feature.attendance.network.RosterStudentItem
+import com.college.feature.attendance.network.SavedStudentList
 import com.college.feature.attendance.network.StudentHeatmapResponse
 import com.college.feature.attendance.network.TeacherStudentSummaryItem
 import com.college.feature.leave.HodLeaveRequestsView
@@ -241,6 +242,8 @@ internal fun TeacherSection(
     teacherStudentsDepartment: String = "",
     teacherStudentsSemester: String = "",
     showTeacherStudentsRoster: Boolean = false,
+    savedStudentLists: List<SavedStudentList> = emptyList(),
+    activeSavedStudentList: SavedStudentList? = null,
     teacherStudentsList: List<TeacherStudentSummaryItem> = emptyList(),
     isLoadingTeacherStudents: Boolean = false,
     teacherStudentsError: String? = null,
@@ -251,8 +254,13 @@ internal fun TeacherSection(
     teacherStudentHeatmapError: String? = null,
     onSelectTeacherStudentSort: (TeacherStudentSortOption) -> Unit = {},
     onLoadTeacherStudents: (program: String, department: String, semester: String) -> Unit = { _, _, _ -> },
+    onAddSavedStudentList: (name: String, program: String, department: String, semester: String) -> Unit = { _, _, _, _ -> },
+    onDeleteSavedStudentList: (id: String) -> Unit = {},
+    onOpenSavedStudentList: (SavedStudentList) -> Unit = {},
+    onToggleSavedStudentListTick: (String) -> Unit = {},
+    onSetAllSavedStudentListTicked: (Boolean) -> Unit = {},
+    onRetrySavedStudentListStudents: () -> Unit = {},
     onRetryTeacherStudents: () -> Unit = {},
-    onBackToTeacherStudentClassPicker: () -> Unit = {},
     onSelectTeacherStudent: (TeacherStudentSummaryItem) -> Unit = {},
     onRetryTeacherStudentHeatmap: () -> Unit = {}
 ) {
@@ -777,6 +785,8 @@ internal fun TeacherSection(
                     initialDepartment = teacherStudentsDepartment,
                     initialSemester = teacherStudentsSemester,
                     showRoster = showTeacherStudentsRoster,
+                    savedLists = savedStudentLists,
+                    activeSavedList = activeSavedStudentList,
                     students = teacherStudentsList,
                     isLoadingStudents = isLoadingTeacherStudents,
                     studentsError = teacherStudentsError,
@@ -787,8 +797,13 @@ internal fun TeacherSection(
                     heatmapError = teacherStudentHeatmapError,
                     onSelectSortOption = onSelectTeacherStudentSort,
                     onLoadStudents = onLoadTeacherStudents,
+                    onAddSavedList = onAddSavedStudentList,
+                    onDeleteSavedList = onDeleteSavedStudentList,
+                    onOpenSavedList = onOpenSavedStudentList,
+                    onToggleSavedListTick = onToggleSavedStudentListTick,
+                    onSetAllSavedListTicked = onSetAllSavedStudentListTicked,
+                    onRetrySavedListStudents = onRetrySavedStudentListStudents,
                     onRetryStudents = onRetryTeacherStudents,
-                    onBackToClassPicker = onBackToTeacherStudentClassPicker,
                     onSelectStudent = onSelectTeacherStudent,
                     onRetryStudentHeatmap = onRetryTeacherStudentHeatmap,
                     onSnapHeaderUp = onSnapHeaderUp
