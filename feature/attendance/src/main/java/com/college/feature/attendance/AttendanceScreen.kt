@@ -2,6 +2,8 @@ package com.college.feature.attendance
 
 import android.view.HapticFeedbackConstants
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -17,7 +19,12 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -32,6 +39,7 @@ import com.college.core.ui.components.CollapsingHeaderScaffold
 import com.college.core.ui.components.GlassDivider
 import com.college.core.ui.components.GlassPullToRefreshContainer
 import com.college.core.ui.components.GlassSurface
+import com.college.core.ui.components.TopDangerAmbientOverlay
 import com.college.core.ui.components.rememberCollapsingHeaderState
 import com.college.core.ui.theme.AppTheme
 import com.college.feature.attendance.ui.theme.*
@@ -44,6 +52,7 @@ import com.college.feature.leave.viewmodel.LeaveViewModel
 data class AttendanceScreenCallbacks(
     val onStartTeacherSession: () -> Unit,
     val onShareAttendance: () -> Unit,
+    val onShareSavedList: () -> Unit = {},
     val onResetSession: () -> Unit,
     val onStartStudentScanning: () -> Unit,
     val onStopStudentScanning: () -> Unit,
@@ -190,7 +199,8 @@ fun AttendanceScreen(
                     viewModel.selectedTeacherStudentForHeatmap != null ->
                         viewModel.selectedTeacherStudentForHeatmap?.name ?: "Students"
                     viewModel.activeSavedStudentList != null ->
-                        viewModel.activeSavedStudentList?.name ?: "List"
+                        if (viewModel.activeSavedStudentList?.isCombinedList() == true) "Combined List"
+                        else viewModel.activeSavedStudentList?.name ?: "List"
                     viewModel.showTeacherStudentsRoster ->
                         formatTeacherStudentsClassHeading(
                             program = viewModel.teacherStudentsProgram,
@@ -205,16 +215,32 @@ fun AttendanceScreen(
         else -> "Attendance"
     }
 
+    val dragScope = rememberCoroutineScope()
+    val listsDragState = remember(dragScope) { TeacherListsDragState(dragScope) }
+    val density = LocalDensity.current
+    val statusBarTopPx = WindowInsets.statusBars.getTop(density).toFloat()
+    var rootOriginInRoot by remember { mutableStateOf(Offset.Zero) }
+
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
-            .systemBarsPadding()
+            .onGloballyPositioned { coords -> rootOriginInRoot = coords.positionInRoot() }
     ) {
-        val viewingAreaHeight = (maxHeight * 0.28f).coerceIn(180.dp, 250.dp)
-        val headerState = rememberCollapsingHeaderState(
-            expandedHeight = viewingAreaHeight,
-            collapsedHeight = 56.dp
-        )
+        val listsDropZoneCenterY = with(density) {
+            rootOriginInRoot.y + statusBarTopPx +
+                (constraints.maxHeight * 0.11f).coerceAtLeast(64.dp.toPx())
+        }
+
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxSize()
+                .systemBarsPadding()
+        ) {
+            val viewingAreaHeight = (maxHeight * 0.28f).coerceIn(180.dp, 250.dp)
+            val headerState = rememberCollapsingHeaderState(
+                expandedHeight = viewingAreaHeight,
+                collapsedHeight = 56.dp
+            )
 
         LaunchedEffect(
             screenTitle,
@@ -359,9 +385,12 @@ fun AttendanceScreen(
                         teacherStudentsProgram = viewModel.teacherStudentsProgram,
                         teacherStudentsDepartment = viewModel.teacherStudentsDepartment,
                         teacherStudentsSemester = viewModel.teacherStudentsSemester,
+                        teacherStudentsSubjectName = viewModel.teacherStudentsSubjectName,
                         showTeacherStudentsRoster = viewModel.showTeacherStudentsRoster,
                         savedStudentLists = viewModel.savedStudentLists,
                         activeSavedStudentList = viewModel.activeSavedStudentList,
+                        listsDragState = listsDragState,
+                        listsDropZoneCenterY = listsDropZoneCenterY,
                         teacherStudentsList = viewModel.teacherStudentsList,
                         isLoadingTeacherStudents = viewModel.isLoadingTeacherStudents,
                         teacherStudentsError = viewModel.teacherStudentsError,
@@ -371,11 +400,14 @@ fun AttendanceScreen(
                         isLoadingTeacherStudentHeatmap = viewModel.isLoadingTeacherStudentHeatmap,
                         teacherStudentHeatmapError = viewModel.teacherStudentHeatmapError,
                         onSelectTeacherStudentSort = { viewModel.teacherStudentsSortOption = it },
-                        onLoadTeacherStudents = { prog, dept, sem ->
-                            viewModel.loadTeacherStudents(prog, dept, sem)
+                        onLoadTeacherStudents = { prog, dept, sem, courseId, subj ->
+                            viewModel.loadTeacherStudents(prog, dept, sem, courseId, subj)
                         },
-                        onAddSavedStudentList = { name, prog, dept, sem ->
-                            viewModel.addSavedStudentList(name, prog, dept, sem)
+                        onAddSavedStudentList = { name, prog, dept, sem, subj, courseId ->
+                            viewModel.addSavedStudentList(name, prog, dept, sem, subj, courseId)
+                        },
+                        onCombineSavedStudentLists = { name, first, second ->
+                            viewModel.combineSavedStudentLists(name, first, second)
                         },
                         onDeleteSavedStudentList = { id ->
                             viewModel.deleteSavedStudentList(id)
@@ -386,10 +418,14 @@ fun AttendanceScreen(
                         onToggleSavedStudentListTick = { studentId ->
                             viewModel.toggleSavedListStudentTick(studentId)
                         },
+                        onToggleSavedStudentListColumnState = { columnId, studentId ->
+                            viewModel.toggleSavedListColumnStudentState(columnId, studentId)
+                        },
                         onSetAllSavedStudentListTicked = { ticked ->
                             viewModel.setAllSavedListStudentsTicked(ticked)
                         },
                         onRetrySavedStudentListStudents = { viewModel.refreshSavedListStudents() },
+                        onExportSavedList = callbacks.onShareSavedList,
                         onRetryTeacherStudents = { viewModel.refreshTeacherStudents() },
                         onSelectTeacherStudent = { viewModel.openTeacherStudentHeatmap(it) },
                         onRetryTeacherStudentHeatmap = { viewModel.refreshTeacherStudentHeatmap() }
@@ -430,6 +466,56 @@ fun AttendanceScreen(
             }
             }
         }
+        }
+        }
+
+        // Top ambient red danger wash + lifted floating list card (matching LeaveApplicationScreen)
+        TopDangerAmbientOverlay(
+            visible = listsDragState.isDraggingCard,
+            pullFraction = {
+                val startCenterY = listsDragState.cardTopLeftInRoot.y + listsDragState.cardSize.height * 0.5f
+                val minTravel = with(density) { 80.dp.toPx() }
+                val travelNeeded = (startCenterY - listsDropZoneCenterY).coerceAtLeast(minTravel)
+                ((-listsDragState.dragOffset.value.y) / travelNeeded).coerceIn(0f, 1f)
+            }
+        )
+
+        val floatingList = listsDragState.floatingList
+        if (floatingList != null && listsDragState.cardSize.width > 0 && listsDragState.cardSize.height > 0) {
+            val floatingScale by animateFloatAsState(
+                targetValue = when {
+                    listsDragState.isDraggingCard && listsDragState.inDropZone -> 0.92f
+                    listsDragState.isDraggingCard && listsDragState.mergeTargetList != null -> 0.96f
+                    listsDragState.isDraggingCard -> 1.04f
+                    else -> 1f
+                },
+                animationSpec = tween(durationMillis = 140),
+                label = "saved_list_drag_scale"
+            )
+            val dismissP = listsDragState.dismissProgress.value
+            val dismissScale = 1f - 0.24f * dismissP
+            val dismissLiftPx = with(density) { (30.dp * dismissP).toPx() }
+            val dismissAlpha = (1f - dismissP).coerceIn(0f, 1f)
+            val widthDp = with(density) { listsDragState.cardSize.width.toDp() }
+            val heightDp = with(density) { listsDragState.cardSize.height.toDp() }
+
+            Box(
+                modifier = Modifier
+                    .size(width = widthDp, height = heightDp)
+                    .graphicsLayer {
+                        translationX = listsDragState.cardTopLeftInRoot.x - rootOriginInRoot.x + listsDragState.dragOffset.value.x
+                        translationY = listsDragState.cardTopLeftInRoot.y - rootOriginInRoot.y + listsDragState.dragOffset.value.y - dismissLiftPx
+                        scaleX = floatingScale * dismissScale
+                        scaleY = floatingScale * dismissScale
+                        alpha = dismissAlpha
+                        rotationZ = (listsDragState.dragOffset.value.x / 42f).coerceIn(-6f, 6f)
+                    }
+            ) {
+                SavedListCardContent(
+                    listItem = floatingList,
+                    interactive = false
+                )
+            }
         }
     }
 }

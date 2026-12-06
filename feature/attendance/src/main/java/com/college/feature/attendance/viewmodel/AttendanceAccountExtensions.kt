@@ -411,12 +411,13 @@ internal fun AttendanceViewModel.fetchStudentHeatmap(days: Int) {
 internal fun AttendanceViewModel.fetchTeacherClassStudents(
     program: String,
     department: String,
-    semester: String
+    semester: String,
+    courseId: String? = null
 ) {
     val semNum = semester.filter { it.isDigit() }.toIntOrNull()
     if (!SessionManager.default.isLoggedIn || program.isBlank() || semNum == null) {
         isLoadingTeacherStudents = false
-        teacherStudentsError = "Select program and semester."
+        teacherStudentsError = "Select course and semester."
         return
     }
     teacherStudentsJob?.cancel()
@@ -428,7 +429,8 @@ internal fun AttendanceViewModel.fetchTeacherClassStudents(
             val res = api.getTeacherClassStudents(
                 program = queryProgram,
                 semester = semNum,
-                department = department.takeIf { it.isNotBlank() }
+                department = department.takeIf { it.isNotBlank() },
+                courseId = courseId?.takeIf { it.isNotBlank() }
             )
             withContext(Dispatchers.Main) {
                 isLoadingTeacherStudents = false

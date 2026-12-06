@@ -925,6 +925,7 @@ fun GlassDropdownField(
     modifier: Modifier = Modifier,
     placeholder: String = "Select $label",
     scrollable: Boolean = true,
+    maxDropdownHeight: Dp = 200.dp,
     onBeforeExpand: (() -> Boolean)? = null
 ) {
     var expanded by remember { mutableStateOf(false) }
@@ -1028,7 +1029,7 @@ fun GlassDropdownField(
                     val columnModifier = if (scrollable) {
                         Modifier
                             .fillMaxWidth()
-                            .heightIn(max = 200.dp)
+                            .heightIn(max = maxDropdownHeight)
                             .verticalScroll(rememberScrollState())
                             .padding(horizontal = 6.dp, vertical = 6.dp)
                     } else {

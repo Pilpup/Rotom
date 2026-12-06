@@ -5,7 +5,10 @@ import com.college.feature.attendance.getDisplayStudentName
 import com.college.feature.attendance.getRecordAuditStatus
 import com.college.feature.attendance.network.AttendanceRecordItem
 import com.college.feature.attendance.network.AttendanceSessionResponse
+import com.college.feature.attendance.network.ChecklistMarkState
 import com.college.feature.attendance.network.CourseResponse
+import com.college.feature.attendance.network.SavedStudentList
+import com.college.feature.attendance.network.TeacherStudentSummaryItem
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -116,6 +119,73 @@ internal object AttendanceCsvExporter {
             val studentName = getDisplayStudentName(rec)
             val status = getRecordAuditStatus(rec)
             sb.append("$roll,\"$studentName\",$status\n")
+        }
+        return sb.toString()
+    }
+
+    private fun escapeCsvCell(raw: String): String {
+        val escaped = raw.replace("\"", "\"\"")
+        return if (escaped.any { it == ',' || it == '"' || it == '\n' || it == '\r' }) {
+            "\"$escaped\""
+        } else {
+            escaped
+        }
+    }
+
+    private fun ChecklistMarkState.toCsvLabel(): String = when (this) {
+        ChecklistMarkState.TICKED -> "Ticked"
+        ChecklistMarkState.MARKED -> "Marked"
+        ChecklistMarkState.UNMARKED -> "Unmarked"
+    }
+
+    fun buildSavedListCsvReport(
+        savedList: SavedStudentList,
+        students: List<TeacherStudentSummaryItem>,
+        sortOption: TeacherStudentSortOption = TeacherStudentSortOption.ROLL_ASC
+    ): String {
+        val sb = StringBuilder()
+        sb.append("List Details\n")
+        sb.append("List Name,${escapeCsvCell(savedList.name)}\n")
+        if (savedList.program.isNotBlank()) {
+            sb.append("Course,${escapeCsvCell(savedList.program)}\n")
+        }
+        if (savedList.department.isNotBlank()) {
+            sb.append("Branch,${escapeCsvCell(savedList.department)}\n")
+        }
+        if (savedList.semester.isNotBlank()) {
+            sb.append("Semester,${escapeCsvCell(savedList.semester)}\n")
+        }
+        sb.append("Exported At,${escapeCsvCell(AttendanceExportDateFormats.formatExportNow())}\n\n")
+
+        val isCombined = savedList.isCombinedList()
+        val ordered = sortTeacherStudents(
+            students,
+            if (isCombined) sortOption else TeacherStudentSortOption.ROLL_ASC
+        )
+
+        if (!isCombined) {
+            sb.append("Roll Number,Student Name,Status\n")
+            for (st in ordered) {
+                val roll = st.rollNumber?.takeIf { it.isNotBlank() } ?: st.bleDeviceId
+                val status = savedList.stateFor(st.studentId).toCsvLabel()
+                sb.append("${escapeCsvCell(roll)},${escapeCsvCell(st.name)},$status\n")
+            }
+        } else {
+            val cols = savedList.effectiveColumns()
+            sb.append("Roll Number,Student Name")
+            for (col in cols) {
+                sb.append(",${escapeCsvCell(col.name)}")
+            }
+            sb.append('\n')
+            for (st in ordered) {
+                val roll = st.rollNumber?.takeIf { it.isNotBlank() } ?: st.bleDeviceId
+                sb.append("${escapeCsvCell(roll)},${escapeCsvCell(st.name)}")
+                for (col in cols) {
+                    val status = col.stateFor(st.studentId).toCsvLabel()
+                    sb.append(",$status")
+                }
+                sb.append('\n')
+            }
         }
         return sb.toString()
     }

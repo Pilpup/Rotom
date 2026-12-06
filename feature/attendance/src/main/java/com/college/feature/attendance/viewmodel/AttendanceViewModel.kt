@@ -23,7 +23,9 @@ import com.college.feature.attendance.network.CourseResponse
 import com.college.feature.attendance.network.ManualSessionCreateRequest
 import com.college.feature.attendance.network.MeshAuditRunRequest
 import com.college.feature.attendance.network.RecordOverrideRequest
+import com.college.feature.attendance.network.ChecklistMarkState
 import com.college.feature.attendance.network.RosterStudentItem
+import com.college.feature.attendance.network.SavedListColumn
 import com.college.feature.attendance.network.SavedStudentList
 import com.college.feature.attendance.network.SessionCreateRequest
 import com.college.feature.attendance.network.SessionJoinRequest
@@ -112,7 +114,18 @@ internal fun decodeSavedStudentLists(rawJson: String?): List<SavedStudentList> {
     if (rawJson.isNullOrBlank()) return emptyList()
     return try {
         savedListsGson.fromJson(rawJson, Array<SavedStudentList>::class.java)
-            ?.map { it.copy(checkedStudentIds = it.checkedStudentIds.orEmpty()) }
+            ?.map { list ->
+                list.copy(
+                    checkedStudentIds = list.checkedStudentIds.orEmpty(),
+                    markedStudentIds = list.markedStudentIds.orEmpty(),
+                    columns = list.columns?.map { col ->
+                        col.copy(
+                            tickedIds = col.tickedIds.orEmpty(),
+                            markedIds = col.markedIds.orEmpty()
+                        )
+                    }
+                )
+            }
             .orEmpty()
     } catch (_: Exception) {
         emptyList()
@@ -123,9 +136,94 @@ internal fun toggleSavedListTick(
     list: SavedStudentList,
     studentId: String
 ): SavedStudentList {
-    val current = list.checkedIdSet()
-    val updated = if (studentId in current) current - studentId else current + studentId
-    return list.copy(checkedStudentIds = updated.toList())
+    val ticked = list.checkedIdSet().toMutableSet()
+    val marked = list.markedIdSet().toMutableSet()
+    when (list.stateFor(studentId).next()) {
+        ChecklistMarkState.TICKED -> {
+            ticked.add(studentId)
+            marked.remove(studentId)
+        }
+        ChecklistMarkState.MARKED -> {
+            ticked.remove(studentId)
+            marked.add(studentId)
+        }
+        ChecklistMarkState.UNMARKED -> {
+            ticked.remove(studentId)
+            marked.remove(studentId)
+        }
+    }
+    return list.copy(
+        checkedStudentIds = ticked.toList(),
+        markedStudentIds = marked.toList()
+    )
+}
+
+internal fun toggleSavedListColumnTick(
+    list: SavedStudentList,
+    columnId: String,
+    studentId: String
+): SavedStudentList {
+    val cols = list.effectiveColumns().map { col ->
+        if (col.id != columnId) {
+            col
+        } else {
+            val ticked = col.tickedIdSet().toMutableSet()
+            val marked = col.markedIdSet().toMutableSet()
+            when (col.stateFor(studentId).next()) {
+                ChecklistMarkState.TICKED -> {
+                    ticked.add(studentId)
+                    marked.remove(studentId)
+                }
+                ChecklistMarkState.MARKED -> {
+                    ticked.remove(studentId)
+                    marked.add(studentId)
+                }
+                ChecklistMarkState.UNMARKED -> {
+                    ticked.remove(studentId)
+                    marked.remove(studentId)
+                }
+            }
+            col.copy(tickedIds = ticked.toList(), markedIds = marked.toList())
+        }
+    }
+    return list.copy(columns = cols)
+}
+
+internal fun buildCombinedSavedStudentList(
+    id: String,
+    name: String,
+    firstList: SavedStudentList,
+    secondList: SavedStudentList,
+    columnIdGenerator: () -> String = { UUID.randomUUID().toString() }
+): SavedStudentList {
+    val combinedColumns = (firstList.effectiveColumns() + secondList.effectiveColumns()).map { col ->
+        col.copy(
+            id = columnIdGenerator(),
+            tickedIds = col.tickedIds.orEmpty(),
+            markedIds = col.markedIds.orEmpty()
+        )
+    }
+    val combinedSubject = listOfNotNull(
+        firstList.subjectName?.trim()?.takeIf { it.isNotBlank() },
+        secondList.subjectName?.trim()?.takeIf { it.isNotBlank() }
+    ).distinct().joinToString(" & ").takeIf { it.isNotBlank() }
+    val combinedCourseId = if (firstList.courseId != null && firstList.courseId == secondList.courseId) {
+        firstList.courseId
+    } else {
+        null
+    }
+    return SavedStudentList(
+        id = id,
+        name = name.trim(),
+        program = secondList.program.ifBlank { firstList.program },
+        department = secondList.department.ifBlank { firstList.department },
+        semester = secondList.semester.ifBlank { firstList.semester },
+        subjectName = combinedSubject,
+        courseId = combinedCourseId,
+        checkedStudentIds = emptyList(),
+        markedStudentIds = emptyList(),
+        columns = combinedColumns
+    )
 }
 
 // Manages classroom attendance session state, BLE discovery, and cloud synchronization
@@ -213,6 +311,8 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
     var teacherStudentsProgram by mutableStateOf("")
     var teacherStudentsDepartment by mutableStateOf("")
     var teacherStudentsSemester by mutableStateOf("")
+    var teacherStudentsSubjectName by mutableStateOf("")
+    var teacherStudentsCourseId by mutableStateOf<String?>(null)
     var showTeacherStudentsRoster by mutableStateOf(false)
     var teacherStudentsList by mutableStateOf<List<TeacherStudentSummaryItem>>(emptyList())
     var isLoadingTeacherStudents by mutableStateOf(false)
@@ -658,6 +758,15 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
         selectedTopicCovered = selectedTopicCovered,
         selectedClassSemester = selectedClassSemester()
     )
+
+    fun generateSavedListCsvReport(): String {
+        val list = activeSavedStudentList ?: return ""
+        return AttendanceCsvExporter.buildSavedListCsvReport(
+            savedList = list,
+            students = teacherStudentsList,
+            sortOption = teacherStudentsSortOption
+        )
+    }
 
     // One-shot upload after game (60s timeline). Returns true on accepted submit.
     private suspend fun submitNeighborsOnceAwaitingVerdict(): Boolean {
@@ -1151,20 +1260,28 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
     // Loads finalized attendance heatmap data for the authenticated student.
     fun loadStudentHeatmap(days: Int = 180) = fetchStudentHeatmap(days)
 
-    fun loadTeacherStudents(program: String, department: String, semester: String) {
+    fun loadTeacherStudents(
+        program: String,
+        department: String,
+        semester: String,
+        courseId: String? = null,
+        subjectName: String = ""
+    ) {
         teacherStudentsProgram = program
         teacherStudentsDepartment = department
         teacherStudentsSemester = semester
+        teacherStudentsCourseId = courseId
+        teacherStudentsSubjectName = subjectName
         showTeacherStudentsRoster = true
         clearTeacherStudentHeatmap()
-        fetchTeacherClassStudents(program, department, semester)
+        fetchTeacherClassStudents(program, department, semester, courseId)
     }
 
     fun refreshTeacherStudents() {
         val prog = teacherStudentsProgram
         val sem = teacherStudentsSemester
         if (prog.isNotBlank() && sem.isNotBlank()) {
-            fetchTeacherClassStudents(prog, teacherStudentsDepartment, sem)
+            fetchTeacherClassStudents(prog, teacherStudentsDepartment, sem, teacherStudentsCourseId)
         }
     }
 
@@ -1213,7 +1330,14 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
         prefs.edit().putString(savedListsPrefsKey(), encodeSavedStudentLists(updated)).apply()
     }
 
-    fun addSavedStudentList(name: String, program: String, department: String, semester: String) {
+    fun addSavedStudentList(
+        name: String,
+        program: String,
+        department: String,
+        semester: String,
+        subjectName: String? = null,
+        courseId: String? = null
+    ) {
         val trimmed = name.trim()
         if (trimmed.isEmpty()) return
         val newEntry = SavedStudentList(
@@ -1222,6 +1346,8 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
             program = program.trim(),
             department = department.trim(),
             semester = semester.trim(),
+            subjectName = subjectName?.trim()?.takeIf { it.isNotBlank() },
+            courseId = courseId?.trim()?.takeIf { it.isNotBlank() },
             checkedStudentIds = emptyList()
         )
         persistSavedStudentLists(savedStudentLists + newEntry)
@@ -1243,12 +1369,14 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
         teacherStudentsProgram = list.program
         teacherStudentsDepartment = list.department
         teacherStudentsSemester = list.semester
-        fetchTeacherClassStudents(list.program, list.department, list.semester)
+        teacherStudentsCourseId = list.courseId
+        teacherStudentsSubjectName = list.subjectName.orEmpty()
+        fetchTeacherClassStudents(list.program, list.department, list.semester, list.courseId)
     }
 
     fun refreshSavedListStudents() {
         val list = activeSavedStudentList ?: return
-        fetchTeacherClassStudents(list.program, list.department, list.semester)
+        fetchTeacherClassStudents(list.program, list.department, list.semester, list.courseId)
     }
 
     fun closeSavedStudentList() {
@@ -1269,6 +1397,27 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
         )
     }
 
+    fun toggleSavedListColumnStudentState(columnId: String, studentId: String) {
+        val currentList = activeSavedStudentList ?: return
+        val updatedList = toggleSavedListColumnTick(currentList, columnId, studentId)
+        activeSavedStudentList = updatedList
+        persistSavedStudentLists(
+            savedStudentLists.map { if (it.id == updatedList.id) updatedList else it }
+        )
+    }
+
+    fun combineSavedStudentLists(name: String, firstList: SavedStudentList, secondList: SavedStudentList) {
+        val trimmed = name.trim()
+        if (trimmed.isEmpty()) return
+        val combined = buildCombinedSavedStudentList(
+            id = UUID.randomUUID().toString(),
+            name = trimmed,
+            firstList = firstList,
+            secondList = secondList
+        )
+        persistSavedStudentLists(savedStudentLists + combined)
+    }
+
     fun setAllSavedListStudentsTicked(ticked: Boolean) {
         val currentList = activeSavedStudentList ?: return
         val updatedIds = if (ticked) {
@@ -1276,7 +1425,10 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
         } else {
             emptyList()
         }
-        val updatedList = currentList.copy(checkedStudentIds = updatedIds)
+        val updatedList = currentList.copy(
+            checkedStudentIds = updatedIds,
+            markedStudentIds = emptyList()
+        )
         activeSavedStudentList = updatedList
         persistSavedStudentLists(
             savedStudentLists.map { if (it.id == updatedList.id) updatedList else it }

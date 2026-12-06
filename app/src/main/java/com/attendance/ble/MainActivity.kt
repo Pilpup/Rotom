@@ -210,7 +210,27 @@ class MainActivity : ComponentActivity() {
                         }
                     },
                     onShareAttendance = {
-                        shareAttendanceCsv(viewModel.generateCsvReport(), viewModel.sessionId)
+                        shareCsvFile(
+                            csvContent = viewModel.generateCsvReport(),
+                            fileName = "attendance_${viewModel.sessionId.lowercase().ifBlank { "session" }}.csv",
+                            subject = "Attendance - Session ${viewModel.sessionId}",
+                            chooserTitle = "Export Attendance CSV"
+                        )
+                    },
+                    onShareSavedList = {
+                        val list = viewModel.activeSavedStudentList
+                        if (list != null) {
+                            val safeName = list.name.lowercase()
+                                .replace(Regex("[^a-z0-9]+"), "_")
+                                .trim('_')
+                                .ifBlank { "student_list" }
+                            shareCsvFile(
+                                csvContent = viewModel.generateSavedListCsvReport(),
+                                fileName = "$safeName.csv",
+                                subject = list.name,
+                                chooserTitle = "Export List CSV"
+                            )
+                        }
                     },
                     onResetSession = {
                         viewModel.resetSession()
@@ -305,11 +325,15 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    // Exports attendance records and session details as a .csv file
-    private fun shareAttendanceCsv(csvContent: String, sessionId: String) {
+    // Exports generated CSV reports as a .csv file via FileProvider
+    private fun shareCsvFile(
+        csvContent: String,
+        fileName: String,
+        subject: String,
+        chooserTitle: String
+    ) {
         try {
             val exportDir = java.io.File(cacheDir, "exports").apply { mkdirs() }
-            val fileName = "attendance_${sessionId.lowercase().ifBlank { "session" }}.csv"
             val file = java.io.File(exportDir, fileName)
             file.writeText(csvContent)
 
@@ -322,21 +346,21 @@ class MainActivity : ComponentActivity() {
             val sendIntent = Intent().apply {
                 action = Intent.ACTION_SEND
                 putExtra(Intent.EXTRA_STREAM, uri)
-                putExtra(Intent.EXTRA_SUBJECT, "Attendance - Session $sessionId")
+                putExtra(Intent.EXTRA_SUBJECT, subject)
                 type = "text/csv"
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
-            val shareIntent = Intent.createChooser(sendIntent, "Export Attendance CSV")
+            val shareIntent = Intent.createChooser(sendIntent, chooserTitle)
             startActivity(shareIntent)
         } catch (_: Exception) {
             // Fallback: share content directly when file/URI export is unavailable.
             val fallbackIntent = Intent().apply {
                 action = Intent.ACTION_SEND
                 putExtra(Intent.EXTRA_TEXT, csvContent)
-                putExtra(Intent.EXTRA_SUBJECT, "Attendance - Session $sessionId")
+                putExtra(Intent.EXTRA_SUBJECT, subject)
                 type = "text/plain"
             }
-            startActivity(Intent.createChooser(fallbackIntent, "Export Attendance"))
+            startActivity(Intent.createChooser(fallbackIntent, chooserTitle))
         }
     }
 

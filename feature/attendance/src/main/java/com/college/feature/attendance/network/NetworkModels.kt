@@ -246,6 +246,35 @@ data class TeacherStudentSummaryItem(
     @SerializedName("attendance_percentage") val attendancePercentage: Double? = null
 )
 
+enum class ChecklistMarkState {
+    UNMARKED,
+    TICKED,
+    MARKED;
+
+    fun next(): ChecklistMarkState = when (this) {
+        UNMARKED -> TICKED
+        TICKED -> MARKED
+        MARKED -> UNMARKED
+    }
+}
+
+@Immutable
+data class SavedListColumn(
+    @SerializedName("id") val id: String,
+    @SerializedName("name") val name: String,
+    @SerializedName("ticked_ids") val tickedIds: List<String>? = emptyList(),
+    @SerializedName("marked_ids") val markedIds: List<String>? = emptyList()
+) {
+    fun tickedIdSet(): Set<String> = tickedIds.orEmpty().toSet()
+    fun markedIdSet(): Set<String> = markedIds.orEmpty().toSet()
+
+    fun stateFor(studentId: String): ChecklistMarkState = when {
+        studentId in tickedIdSet() -> ChecklistMarkState.TICKED
+        studentId in markedIdSet() -> ChecklistMarkState.MARKED
+        else -> ChecklistMarkState.UNMARKED
+    }
+}
+
 @Immutable
 data class SavedStudentList(
     @SerializedName("id") val id: String,
@@ -253,9 +282,38 @@ data class SavedStudentList(
     @SerializedName("program") val program: String,
     @SerializedName("department") val department: String,
     @SerializedName("semester") val semester: String,
-    @SerializedName("checked_student_ids") val checkedStudentIds: List<String>? = emptyList()
+    @SerializedName("subject_name") val subjectName: String? = null,
+    @SerializedName("course_id") val courseId: String? = null,
+    @SerializedName("checked_student_ids") val checkedStudentIds: List<String>? = emptyList(),
+    @SerializedName("marked_student_ids") val markedStudentIds: List<String>? = emptyList(),
+    @SerializedName("columns") val columns: List<SavedListColumn>? = null
 ) {
     fun checkedIdSet(): Set<String> = checkedStudentIds.orEmpty().toSet()
+    fun markedIdSet(): Set<String> = markedStudentIds.orEmpty().toSet()
+
+    fun stateFor(studentId: String): ChecklistMarkState = when {
+        studentId in checkedIdSet() -> ChecklistMarkState.TICKED
+        studentId in markedIdSet() -> ChecklistMarkState.MARKED
+        else -> ChecklistMarkState.UNMARKED
+    }
+
+    fun isCombinedList(): Boolean = !columns.isNullOrEmpty() && columns.size > 1
+
+    fun effectiveColumns(): List<SavedListColumn> {
+        val cols = columns
+        return if (!cols.isNullOrEmpty()) {
+            cols
+        } else {
+            listOf(
+                SavedListColumn(
+                    id = id,
+                    name = name,
+                    tickedIds = checkedStudentIds.orEmpty(),
+                    markedIds = markedStudentIds.orEmpty()
+                )
+            )
+        }
+    }
 }
 
 

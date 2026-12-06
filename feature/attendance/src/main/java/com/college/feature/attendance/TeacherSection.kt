@@ -241,9 +241,12 @@ internal fun TeacherSection(
     teacherStudentsProgram: String = "",
     teacherStudentsDepartment: String = "",
     teacherStudentsSemester: String = "",
+    teacherStudentsSubjectName: String = "",
     showTeacherStudentsRoster: Boolean = false,
     savedStudentLists: List<SavedStudentList> = emptyList(),
     activeSavedStudentList: SavedStudentList? = null,
+    listsDragState: TeacherListsDragState? = null,
+    listsDropZoneCenterY: Float = 0f,
     teacherStudentsList: List<TeacherStudentSummaryItem> = emptyList(),
     isLoadingTeacherStudents: Boolean = false,
     teacherStudentsError: String? = null,
@@ -253,13 +256,16 @@ internal fun TeacherSection(
     isLoadingTeacherStudentHeatmap: Boolean = false,
     teacherStudentHeatmapError: String? = null,
     onSelectTeacherStudentSort: (TeacherStudentSortOption) -> Unit = {},
-    onLoadTeacherStudents: (program: String, department: String, semester: String) -> Unit = { _, _, _ -> },
-    onAddSavedStudentList: (name: String, program: String, department: String, semester: String) -> Unit = { _, _, _, _ -> },
+    onLoadTeacherStudents: (program: String, department: String, semester: String, courseId: String?, subjectName: String) -> Unit = { _, _, _, _, _ -> },
+    onAddSavedStudentList: (name: String, program: String, department: String, semester: String, subjectName: String?, courseId: String?) -> Unit = { _, _, _, _, _, _ -> },
+    onCombineSavedStudentLists: (name: String, first: SavedStudentList, second: SavedStudentList) -> Unit = { _, _, _ -> },
     onDeleteSavedStudentList: (id: String) -> Unit = {},
     onOpenSavedStudentList: (SavedStudentList) -> Unit = {},
     onToggleSavedStudentListTick: (String) -> Unit = {},
+    onToggleSavedStudentListColumnState: (columnId: String, studentId: String) -> Unit = { _, _ -> },
     onSetAllSavedStudentListTicked: (Boolean) -> Unit = {},
     onRetrySavedStudentListStudents: () -> Unit = {},
+    onExportSavedList: () -> Unit = {},
     onRetryTeacherStudents: () -> Unit = {},
     onSelectTeacherStudent: (TeacherStudentSummaryItem) -> Unit = {},
     onRetryTeacherStudentHeatmap: () -> Unit = {}
@@ -779,14 +785,21 @@ internal fun TeacherSection(
             }
 
             TeacherViewMode.STUDENTS -> {
+                val fallbackScope = rememberCoroutineScope()
+                val effectiveDragState = listsDragState ?: remember(fallbackScope) {
+                    TeacherListsDragState(fallbackScope)
+                }
                 TeacherStudentsView(
                     availableCourses = availableCourses,
                     initialProgram = teacherStudentsProgram,
                     initialDepartment = teacherStudentsDepartment,
                     initialSemester = teacherStudentsSemester,
+                    initialSubjectName = teacherStudentsSubjectName,
                     showRoster = showTeacherStudentsRoster,
                     savedLists = savedStudentLists,
                     activeSavedList = activeSavedStudentList,
+                    listsDragState = effectiveDragState,
+                    dropZoneCenterY = listsDropZoneCenterY,
                     students = teacherStudentsList,
                     isLoadingStudents = isLoadingTeacherStudents,
                     studentsError = teacherStudentsError,
@@ -798,11 +811,14 @@ internal fun TeacherSection(
                     onSelectSortOption = onSelectTeacherStudentSort,
                     onLoadStudents = onLoadTeacherStudents,
                     onAddSavedList = onAddSavedStudentList,
+                    onCombineSavedLists = onCombineSavedStudentLists,
                     onDeleteSavedList = onDeleteSavedStudentList,
                     onOpenSavedList = onOpenSavedStudentList,
                     onToggleSavedListTick = onToggleSavedStudentListTick,
+                    onToggleSavedListColumnState = onToggleSavedStudentListColumnState,
                     onSetAllSavedListTicked = onSetAllSavedStudentListTicked,
                     onRetrySavedListStudents = onRetrySavedStudentListStudents,
+                    onExportSavedList = onExportSavedList,
                     onRetryStudents = onRetryTeacherStudents,
                     onSelectStudent = onSelectTeacherStudent,
                     onRetryStudentHeatmap = onRetryTeacherStudentHeatmap,
