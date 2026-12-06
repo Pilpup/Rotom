@@ -143,9 +143,11 @@ fun AttendanceScreen(
     BackHandler(
         enabled = (user.hasRole(Role.STUDENT) && viewModel.studentPhase != StudentPhase.STANDBY) ||
             viewModel.isSessionActive ||
+            viewModel.isManualMode ||
             (isTeacherPrivileged && viewModel.finalizedRecords.isNotEmpty())
     ) {
         when {
+            viewModel.isManualMode -> viewModel.closeManualAttendance()
             viewModel.isSessionActive -> guardActiveSessionExit { viewModel.resetSession() }
             isTeacherPrivileged && viewModel.finalizedRecords.isNotEmpty() -> {
                 // Leaving Audit Results clears teacher state so re-entry is fresh
@@ -158,6 +160,7 @@ fun AttendanceScreen(
 
     val screenTitle = when {
         viewModel.selectedSessionForDetails != null -> "Session Details"
+        viewModel.isManualMode -> "Manual Attendance"
         viewModel.finalizedRecords.isNotEmpty() -> "Audit Results"
         user.canTakeAttendance() -> {
             when (viewModel.teacherViewMode) {
@@ -187,6 +190,8 @@ fun AttendanceScreen(
         val handleTopBack: () -> Unit = {
             if (viewModel.selectedSessionForDetails != null) {
                 viewModel.selectedSessionForDetails = null
+            } else if (viewModel.isManualMode) {
+                viewModel.closeManualAttendance()
             } else if (viewModel.isSessionActive) {
                 guardActiveSessionExit { viewModel.resetSession() }
             } else if (viewModel.finalizedRecords.isNotEmpty()) {
@@ -253,6 +258,16 @@ fun AttendanceScreen(
                             viewModel.selectedTopicCovered = topic
                         },
                         onStartSession = callbacks.onStartTeacherSession,
+                        onOpenManualAttendance = { viewModel.openManualAttendance() },
+                        isManualMode = viewModel.isManualMode,
+                        manualRoster = viewModel.manualRoster,
+                        manualPresentIds = viewModel.manualPresentIds,
+                        isLoadingManualRoster = viewModel.isLoadingManualRoster,
+                        isSavingManual = viewModel.isSavingManual,
+                        manualErrorMessage = viewModel.manualErrorMessage,
+                        onToggleManualStudent = { viewModel.toggleManualStudent(it) },
+                        onMarkAllManualPresent = { viewModel.markAllManualPresent(it) },
+                        onSaveManualAttendance = { viewModel.saveManualAttendance() },
                         onResetSession = callbacks.onResetSession,
                         onVerifyStudent = { rec -> viewModel.markStudentVerified(rec.id ?: rec.bleDeviceId) },
                         teacherViewMode = viewModel.teacherViewMode,

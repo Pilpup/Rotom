@@ -79,7 +79,7 @@ class CourseResponse(BaseModel):
     periods_l: Optional[int] = 3
     periods_t: Optional[int] = 1
     periods_p: Optional[int] = 0
-    rssi_cutoff: int = -82
+    rssi_cutoff: int = -86
     created_at: Optional[datetime] = None
     units: list[CourseUnitResponse] = Field(default_factory=list)
 
@@ -216,6 +216,28 @@ class SessionCreateRequest(BaseModel):
     topic_covered: Optional[str] = Field(None, max_length=500)
 
 
+class RosterStudentItem(BaseModel):
+    student_id: UUID
+    name: str
+    roll_number: Optional[str] = None
+    ble_device_id: str
+    approved_leave: bool = False
+    leave_remarks: Optional[str] = None
+
+
+class ManualSessionCreateRequest(BaseModel):
+    course_id: Optional[str] = Field(None, max_length=64)
+    course_code: Optional[str] = Field(None, max_length=50)
+    course_name: Optional[str] = Field(None, max_length=200)
+    course_program: Optional[str] = Field(None, max_length=30)
+    course_semester: Optional[int] = Field(None, ge=1, le=10)
+    class_type: Optional[str] = Field(None, max_length=30)
+    batch_type: Optional[str] = Field(None, max_length=30)
+    unit: Optional[str] = Field(None, max_length=64)
+    topic_covered: Optional[str] = Field(None, max_length=500)
+    present_student_ids: list[UUID] = Field(default_factory=list)
+
+
 # Session finalization request containing complete mesh audit records
 class SessionFinalizeRequest(BaseModel):
     records: list[BLEAuditRecordItem] = Field(
@@ -255,7 +277,7 @@ class SubmitNeighborsRequest(BaseModel):
     neighbors: list[NeighborId] = Field(
         ...,
         max_length=MAX_NEIGHBORS,
-        description="Top-3 discovered peer IDs or roll numbers (median RSSI >= -82 dBm)",
+        description="Top-3 discovered peer IDs or roll numbers (median RSSI >= -86 dBm)",
     )
     close_neighbors: Optional[list[NeighborId]] = Field(
         default=None,
@@ -321,7 +343,7 @@ class AttendanceSessionResponse(BaseModel):
     total_enrolled: int
     total_verified: int
     total_unverified: int
-    rssi_cutoff: int = -82
+    rssi_cutoff: int = -86
     records: Optional[list[AttendanceRecordResponse]] = None
     course_code: Optional[str] = None
     course_name: Optional[str] = None
@@ -352,7 +374,7 @@ class AttendanceSessionSummaryResponse(BaseModel):
     total_enrolled: int
     total_verified: int
     total_unverified: int
-    rssi_cutoff: int = -82
+    rssi_cutoff: int = -86
     course_code: Optional[str] = None
     course_name: Optional[str] = None
     subject_name: Optional[str] = None
@@ -386,7 +408,7 @@ class AttendanceSessionDetailResponse(BaseModel):
     total_enrolled: int
     total_verified: int
     total_unverified: int
-    rssi_cutoff: int = -82
+    rssi_cutoff: int = -86
     records: Optional[list[AttendanceRecordDisplayResponse]] = None
     course_code: Optional[str] = None
     course_name: Optional[str] = None
@@ -427,7 +449,7 @@ class SessionJoinResponse(BaseModel):
         ..., description="Server UTC time at response; client computes offset = server_time - local_now"
     )
     rssi_cutoff: int = Field(
-        default=-82,
+        default=-86,
         ge=-86,
         le=-78,
         description="Dynamic receiver RSSI floor in dBm for this classroom session (-86 to -78)",

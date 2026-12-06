@@ -57,6 +57,29 @@ data class SessionCreateRequest(
 )
 
 @Immutable
+data class RosterStudentItem(
+    @SerializedName("student_id") val studentId: String,
+    val name: String,
+    @SerializedName("roll_number") val rollNumber: String? = null,
+    @SerializedName("ble_device_id") val bleDeviceId: String,
+    @SerializedName("approved_leave") val approvedLeave: Boolean = false,
+    @SerializedName("leave_remarks") val leaveRemarks: String? = null
+)
+
+data class ManualSessionCreateRequest(
+    @SerializedName("course_id") val courseId: String? = null,
+    @SerializedName("course_code") val courseCode: String? = null,
+    @SerializedName("course_name") val courseName: String? = null,
+    @SerializedName("course_program") val courseProgram: String? = null,
+    @SerializedName("course_semester") val courseSemester: Int? = null,
+    @SerializedName("class_type") val classType: String? = null,
+    @SerializedName("batch_type") val batchType: String? = null,
+    @SerializedName("unit") val unit: String? = null,
+    @SerializedName("topic_covered") val topicCovered: String? = null,
+    @SerializedName("present_student_ids") val presentStudentIds: List<String> = emptyList()
+)
+
+@Immutable
 data class AttendanceRecordItem(
     val id: String? = null,
     @SerializedName("ble_device_id") val bleDeviceId: String,

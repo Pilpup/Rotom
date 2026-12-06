@@ -82,7 +82,7 @@ class Course(Base):
     periods_t: Mapped[Optional[int]] = mapped_column(Integer, default=1, nullable=True)
     periods_p: Mapped[Optional[int]] = mapped_column(Integer, default=0, nullable=True)
     # Bounded dynamic BLE neighbor RSSI floor [-86, -78] dBm tuned per course.
-    rssi_cutoff: Mapped[int] = mapped_column(Integer, default=-82, nullable=False, server_default="-82")
+    rssi_cutoff: Mapped[int] = mapped_column(Integer, default=-86, nullable=False, server_default="-86")
     rssi_calibrated_session_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
@@ -182,7 +182,7 @@ class AttendanceSession(Base):
     # (witnessed offline students, isolated, spoofers, proxy flags). The old
     # name promised "spoofers" but the flag statuses are a superset.
     total_unverified: Mapped[int] = mapped_column(default=0)
-    rssi_cutoff: Mapped[int] = mapped_column(Integer, default=-82, nullable=False, server_default="-82")
+    rssi_cutoff: Mapped[int] = mapped_column(Integer, default=-86, nullable=False, server_default="-86")
 
     # Composite indexes for instructor session listings and query acceleration
     __table_args__ = (

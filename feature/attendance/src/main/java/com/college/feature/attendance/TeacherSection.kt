@@ -91,6 +91,7 @@ import androidx.compose.ui.window.PopupProperties
 import com.college.feature.attendance.network.AttendanceRecordItem
 import com.college.feature.attendance.network.AttendanceSessionResponse
 import com.college.feature.attendance.network.CourseResponse
+import com.college.feature.attendance.network.RosterStudentItem
 import com.college.feature.leave.HodLeaveRequestsView
 import com.college.feature.leave.network.LeaveApplicationResponse
 import com.college.feature.attendance.ui.theme.*
@@ -104,6 +105,7 @@ import com.college.core.ui.components.verticalEdgeFade
 internal fun isRecordPresent(rec: AttendanceRecordItem): Boolean {
     // Two-flag era (graph engine v3.1): VERIFIED (new) / VERIFIED_PRESENT (legacy).
     if (rec.status == "VERIFIED" || rec.status == "VERIFIED_PRESENT" || rec.status.equals("PRESENT", ignoreCase = true)) return true
+    if (rec.status == "ABSENT" || rec.status == "LEAVE") return false
     if (rec.verificationMethod == "MANUAL_OVERRIDE" || rec.verificationMethod == "TEACHER_MANUAL") return true
     return false
 }
@@ -191,6 +193,16 @@ internal fun TeacherSection(
     onSelectCourse: (CourseResponse) -> Unit,
     onSelectSessionMetadata: (classType: String, batchType: String, unit: String?, topicCovered: String?) -> Unit = { _, _, _, _ -> },
     onStartSession: () -> Unit,
+    onOpenManualAttendance: () -> Unit = {},
+    isManualMode: Boolean = false,
+    manualRoster: List<RosterStudentItem> = emptyList(),
+    manualPresentIds: Set<String> = emptySet(),
+    isLoadingManualRoster: Boolean = false,
+    isSavingManual: Boolean = false,
+    manualErrorMessage: String? = null,
+    onToggleManualStudent: (String) -> Unit = {},
+    onMarkAllManualPresent: (Boolean) -> Unit = {},
+    onSaveManualAttendance: () -> Unit = {},
     onResetSession: () -> Unit,
     onVerifyStudent: (AttendanceRecordItem) -> Unit,
     teacherViewMode: TeacherViewMode,
@@ -646,6 +658,18 @@ internal fun TeacherSection(
                 }
             }
         }
+    } else if (isManualMode) {
+        ManualAttendanceChecklistView(
+            roster = manualRoster,
+            presentIds = manualPresentIds,
+            isLoadingRoster = isLoadingManualRoster,
+            isSaving = isSavingManual,
+            errorMessage = manualErrorMessage,
+            onToggleStudent = onToggleManualStudent,
+            onMarkAllPresent = onMarkAllManualPresent,
+            onRetryLoad = onOpenManualAttendance,
+            onSave = onSaveManualAttendance
+        )
     } else if (selectedSessionForDetails != null) {
         SessionDetailScreen(
             session = selectedSessionForDetails,
@@ -678,6 +702,7 @@ internal fun TeacherSection(
                 // Course selection and session configuration view
                 TakeAttendanceSelectionView(
                     onStartSession = onStartSession,
+                    onOpenManualAttendance = onOpenManualAttendance,
                     onSelectCourse = onSelectCourseWithScroll,
                     onSelectSessionMetadata = onSelectSessionMetadataWithScroll,
                     isCloudSyncing = isCloudSyncing,
@@ -706,6 +731,296 @@ internal fun TeacherSection(
                     onReview = onReviewLeave
                 )
             }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun ManualAttendanceChecklistView(
+    roster: List<RosterStudentItem>,
+    presentIds: Set<String>,
+    isLoadingRoster: Boolean,
+    isSaving: Boolean,
+    errorMessage: String?,
+    onToggleStudent: (String) -> Unit,
+    onMarkAllPresent: (Boolean) -> Unit,
+    onRetryLoad: () -> Unit,
+    onSave: () -> Unit
+) {
+    val view = LocalView.current
+    val presentCount = remember(roster, presentIds) {
+        roster.count { it.studentId in presentIds }
+    }
+    val absentCount = (roster.size - presentCount).coerceAtLeast(0)
+    val nonLeaveCount = remember(roster) { roster.count { !it.approvedLeave } }
+    val allNonLeavePresent = nonLeaveCount > 0 && roster.filter { !it.approvedLeave }.all { it.studentId in presentIds }
+
+    Column(
+        modifier = Modifier.fillMaxSize(),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            GlassSurface(
+                modifier = Modifier.weight(1f),
+                shape = RoundedCornerShape(22.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 11.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center
+                ) {
+                    Text(
+                        text = "$presentCount",
+                        fontSize = 26.sp,
+                        fontWeight = FontWeight.Black,
+                        color = Color.White
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "Present",
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = AppTheme.colors.textSecondary
+                    )
+                }
+            }
+
+            GlassSurface(
+                modifier = Modifier.weight(1f),
+                shape = RoundedCornerShape(22.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 11.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center
+                ) {
+                    Text(
+                        text = "$absentCount",
+                        fontSize = 26.sp,
+                        fontWeight = FontWeight.Black,
+                        color = Color.White
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "Absent",
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = AppTheme.colors.textSecondary
+                    )
+                }
+            }
+        }
+
+        if (!errorMessage.isNullOrBlank()) {
+            GlassSurface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(22.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = errorMessage,
+                        fontSize = 12.5.sp,
+                        color = AppTheme.colors.accentOrange,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (roster.isEmpty() && !isLoadingRoster) {
+                        Text(
+                            text = "Retry",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = profileAccentColor(),
+                            modifier = Modifier
+                                .clickable { onRetryLoad() }
+                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+            }
+        }
+
+        if (isLoadingRoster) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+                contentAlignment = Alignment.Center
+            ) {
+                CircularProgressIndicator(color = profileAccentColor())
+            }
+        } else {
+            val totalSlices = 1 + roster.size
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .verticalEdgeFade(topEdgeHeight = 16.dp, bottomEdgeHeight = 20.dp),
+                contentPadding = PaddingValues(top = 6.dp, bottom = 12.dp)
+            ) {
+                item(key = "manual_roster_header") {
+                    GlassSurface(
+                        shape = connectedCardSliceShape(0, totalSlices, 22.dp),
+                        sliceEdge = connectedSliceEdge(0, totalSlices),
+                        sliceCornerRadius = 22.dp,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "Tap student to mark",
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = AppTheme.colors.textPrimary
+                            )
+
+                            if (roster.isNotEmpty()) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(16.dp))
+                                        .oneUiSpringClickable(pressScale = 0.93f) {
+                                            view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                            onMarkAllPresent(!allNonLeavePresent)
+                                        }
+                                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = if (allNonLeavePresent) "Clear all" else "All present",
+                                        fontSize = 13.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = AppTheme.colors.textSecondary
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                itemsIndexed(
+                    items = roster,
+                    key = { _, student -> student.studentId }
+                ) { index, student ->
+                    val isPresent = student.studentId in presentIds
+                    val statusColor = when {
+                        isPresent -> AppTheme.colors.successGreen
+                        student.approvedLeave -> AppTheme.colors.warningAmber
+                        else -> AppTheme.colors.dangerRed
+                    }
+                    val roll = student.rollNumber?.takeIf { it.isNotBlank() } ?: student.bleDeviceId
+                    val twoDigitRoll = getRollNumberTwoDigits(roll)
+                    val sliceIndex = index + 1
+
+                    GlassSurface(
+                        shape = connectedCardSliceShape(sliceIndex, totalSlices, 22.dp),
+                        sliceEdge = connectedSliceEdge(sliceIndex, totalSlices),
+                        sliceCornerRadius = 22.dp,
+                        onClick = {
+                            view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                            onToggleStudent(student.studentId)
+                        },
+                        enabled = !isSaving,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            AppDivider(glass = true, startIndent = 64.dp)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .glassStatusAccent(statusColor)
+                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                GlassSurface(
+                                    shape = CircleShape,
+                                    nested = true,
+                                    modifier = Modifier.size(38.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier.fillMaxSize(),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = twoDigitRoll,
+                                            fontSize = 14.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            fontFamily = FontFamily.Monospace,
+                                            color = AppTheme.colors.textPrimary
+                                        )
+                                    }
+                                }
+
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = student.name,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 16.5.sp,
+                                        color = AppTheme.colors.textPrimary
+                                    )
+                                    if (student.approvedLeave && !isPresent) {
+                                        Text(
+                                            text = student.leaveRemarks ?: "Approved leave",
+                                            fontSize = 11.5.sp,
+                                            color = AppTheme.colors.warningAmber
+                                        )
+                                    }
+                                }
+
+                                Text(
+                                    text = when {
+                                        isPresent -> "Present"
+                                        student.approvedLeave -> "Leave"
+                                        else -> "Absent"
+                                    },
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = statusColor
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            GlassGlowButton(
+                onClick = {
+                    view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                    onSave()
+                },
+                enabled = roster.isNotEmpty() && !isSaving,
+                fillMaxWidth = true,
+                minHeight = 52.dp,
+                shape = RoundedCornerShape(22.dp),
+                glowColor = profileAccentColor(),
+                glowActive = roster.isNotEmpty() && !isSaving
+            ) {
+                Text(
+                    text = if (isSaving) "Saving…" else "Save Attendance",
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = if (roster.isNotEmpty() && !isSaving) AppTheme.colors.textPrimary else AppTheme.colors.textMuted
+                )
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
         }
     }
 }

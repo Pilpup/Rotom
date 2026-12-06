@@ -18,8 +18,10 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -58,6 +60,8 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -67,6 +71,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -98,6 +103,7 @@ import androidx.core.view.WindowCompat
 import com.college.core.model.Role
 import com.college.core.model.User
 import com.college.core.network.NetworkResult
+import com.college.core.network.ServerConfigManager
 import com.college.core.network.SessionManager
 import com.college.core.network.repository.AuthRepository
 import com.college.core.ui.components.AppDivider
@@ -123,6 +129,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 // Main dashboard home screen
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun HomeScreen(
     user: User?,
@@ -134,10 +141,12 @@ fun HomeScreen(
 ) {
     var showAccountDialog by remember { mutableStateOf(false) }
     var isAboutExpanded by remember { mutableStateOf(false) }
+    var aboutSecretTaps by remember { mutableIntStateOf(0) }
+    var showServerUrlDialog by remember { mutableStateOf(false) }
     var showDevActingDialog by remember { mutableStateOf(false) }
     var showPhotoPreview by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
-    val backdropBlurred = showAccountDialog || showPhotoPreview || showDevActingDialog
+    val backdropBlurred = showAccountDialog || showPhotoPreview || showDevActingDialog || showServerUrlDialog
 
     // R8 (review §3.3): the unmasked account is collected state now — the old
     // direct getter re-parsed Gson JSON from prefs on every recomposition and
@@ -398,7 +407,10 @@ fun HomeScreen(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(22.dp),
                 interactionSource = aboutInteraction,
-                onClick = { isAboutExpanded = !isAboutExpanded }
+                onClick = {
+                    isAboutExpanded = !isAboutExpanded
+                    if (!isAboutExpanded) aboutSecretTaps = 0
+                }
             ) {
                 Column(modifier = Modifier.fillMaxWidth()) {
                     Row(
@@ -478,12 +490,28 @@ fun HomeScreen(
                         ) {
                             GlassDivider(modifier = Modifier.padding(bottom = 12.dp))
 
-                            // Gratitude message
+                            // Gratitude message (5 taps or long-press opens hidden server URL override)
+                            val secretInteraction = remember { MutableInteractionSource() }
                             Text(
                                 text = "Thank you for using our app",
                                 fontSize = 14.5.sp,
                                 fontWeight = FontWeight.Medium,
-                                color = AppTheme.colors.textSecondary
+                                color = AppTheme.colors.textSecondary,
+                                modifier = Modifier.combinedClickable(
+                                    interactionSource = secretInteraction,
+                                    indication = null,
+                                    onClick = {
+                                        aboutSecretTaps++
+                                        if (aboutSecretTaps >= 5) {
+                                            aboutSecretTaps = 0
+                                            showServerUrlDialog = true
+                                        }
+                                    },
+                                    onLongClick = {
+                                        aboutSecretTaps = 0
+                                        showServerUrlDialog = true
+                                    }
+                                )
                             )
                         }
                     }
@@ -531,6 +559,12 @@ fun HomeScreen(
     if (showDevActingDialog) {
         DevActingDialog(
             onDismiss = { showDevActingDialog = false }
+        )
+    }
+
+    if (showServerUrlDialog) {
+        TemporaryServerUrlDialog(
+            onDismiss = { showServerUrlDialog = false }
         )
     }
 
@@ -985,6 +1019,120 @@ private fun DevActingDialog(onDismiss: () -> Unit) {
                         onDismiss()
                     }) {
                         Text("Back to real role", color = accent, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TemporaryServerUrlDialog(onDismiss: () -> Unit) {
+    val colors = AppTheme.colors
+    val accent = profileAccentColor()
+    val currentUrl by ServerConfigManager.default.activeBaseUrlFlow.collectAsState()
+    var urlInput by remember(currentUrl) {
+        mutableStateOf(if (ServerConfigManager.default.isOverrideActive) currentUrl else "")
+    }
+    var errorText by remember { mutableStateOf<String?>(null) }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        val window = (LocalView.current.parent as? DialogWindowProvider)?.window
+        SideEffect {
+            window?.setDimAmount(0.32f)
+        }
+
+        GlassSurface(
+            shape = RoundedCornerShape(22.dp),
+            frosted = true,
+            backdropBlur = true,
+            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.20f)),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 20.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text(
+                    text = "Server URL (Temporary)",
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = colors.textPrimary
+                )
+                Text(
+                    text = if (ServerConfigManager.default.isOverrideActive) {
+                        "Custom override active (falls back to Render if unavailable). Default: ${ServerConfigManager.DEFAULT_BASE_URL}"
+                    } else {
+                        "Default: Render server. Enter an https:// tunnel URL below (falls back to Render if unreachable)."
+                    },
+                    fontSize = 12.sp,
+                    color = colors.textSecondary
+                )
+
+                OutlinedTextField(
+                    value = urlInput,
+                    onValueChange = {
+                        urlInput = it
+                        errorText = null
+                    },
+                    singleLine = true,
+                    placeholder = { Text("https://....trycloudflare.com", fontSize = 13.sp) },
+                    isError = errorText != null,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = accent,
+                        unfocusedBorderColor = colors.textSecondary.copy(alpha = 0.35f),
+                        focusedTextColor = colors.textPrimary,
+                        unfocusedTextColor = colors.textPrimary,
+                        cursorColor = accent
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                errorText?.let { err ->
+                    Text(
+                        text = err,
+                        fontSize = 12.sp,
+                        color = Color(0xFFF87171)
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    TextButton(onClick = {
+                        ServerConfigManager.default.clearOverrideUrl()
+                        clearAvatarCache()
+                        onDismiss()
+                    }) {
+                        Text("Reset", color = colors.textSecondary)
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TextButton(onClick = onDismiss) {
+                            Text("Cancel", color = colors.textSecondary)
+                        }
+                        Button(
+                            onClick = {
+                                val res = ServerConfigManager.default.setOverrideUrl(urlInput)
+                                if (res.isSuccess) {
+                                    clearAvatarCache()
+                                    onDismiss()
+                                } else {
+                                    errorText = res.exceptionOrNull()?.message ?: "Invalid URL"
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = accent)
+                        ) {
+                            Text("Save", color = Color.Black, fontWeight = FontWeight.SemiBold)
+                        }
                     }
                 }
             }

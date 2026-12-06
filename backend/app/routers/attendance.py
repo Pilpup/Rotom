@@ -60,8 +60,10 @@ from app.schemas.attendance import (
     CourseResponse,
     CourseUnitCreate,
     CourseUnitResponse,
+    ManualSessionCreateRequest,
     MeshAuditRunRequest,
     RecordOverrideRequest,
+    RosterStudentItem,
     SessionCreateRequest,
     SessionFinalizeRequest,
     SessionJoinRequest,
@@ -85,6 +87,7 @@ from app.services.face_engine import FaceCheckResult, face_registry
 from app.services import face_enrollment
 from app.services.rate_limiter import face_lab_limiter, submit_rate_limiter
 from app.services.session_audit import (
+    RSSI_CUTOFF_DEFAULT,
     _recompute_session_counters,
     calibrate_course_rssi_cutoff,
     clamp_rssi_cutoff,
@@ -825,6 +828,233 @@ async def list_teacher_sessions_history(
     return sessions
 
 
+async def _resolve_session_course_target(
+    db: AsyncSession,
+    course_id: Optional[str],
+    course_code: Optional[str],
+    course_name: Optional[str],
+    teacher_id: uuid.UUID,
+) -> tuple[uuid.UUID, Course]:
+    target_uuid = None
+    if course_id:
+        try:
+            target_uuid = uuid.UUID(course_id)
+        except (ValueError, AttributeError):
+            target_uuid = None
+
+    if target_uuid:
+        course_res = await db.execute(select(Course).where(Course.id == target_uuid))
+        course = course_res.scalars().first()
+        if course:
+            return course.id, course
+
+    raw_code = course_code or (course_id if not target_uuid else None) or "CS101"
+    code_to_check = raw_code.strip()[:30].upper()
+    course_obj = await _resolve_or_create_course(
+        db,
+        code_to_check,
+        course_name=(course_name or "General Lecture & Attendance")[:200],
+        teacher_id=teacher_id,
+        new_course_id=target_uuid,
+    )
+    return course_obj.id, course_obj
+
+
+def _roll_sort_key(roll: Optional[str], name: str) -> tuple[int, int, str, str]:
+    digits = "".join(ch for ch in (roll or "") if ch.isdigit())
+    if digits:
+        return (0, int(digits), (roll or "").upper(), name.lower())
+    return (1, 0, (roll or "").upper(), name.lower())
+
+
+async def _load_roster_with_leaves(
+    db: AsyncSession,
+    program: Optional[str],
+    semester: Optional[int],
+    now_utc: datetime,
+) -> list[tuple[User, Optional[LeaveApplication]]]:
+    prog = (program or "").strip()
+    if semester is None or not prog:
+        return []
+    candidates = await db.execute(
+        select(User).where(
+            User.semester == semester,
+            User.is_active.is_(True),
+            User.role == "STUDENT",
+        )
+    )
+    prog_key = _program_key(prog)
+    students = [u for u in candidates.scalars().all() if _program_key(u.program) == prog_key]
+    if not students:
+        return []
+
+    student_ids = [u.id for u in students]
+    session_date = now_utc.date()
+    session_date_ist = (now_utc + timedelta(hours=5, minutes=30)).date()
+    coverage = [and_(LeaveApplication.from_date <= session_date, LeaveApplication.to_date >= session_date)]
+    if session_date_ist != session_date:
+        coverage.append(and_(LeaveApplication.from_date <= session_date_ist, LeaveApplication.to_date >= session_date_ist))
+    leave_res = await db.execute(
+        select(LeaveApplication).where(
+            LeaveApplication.student_id.in_(student_ids),
+            LeaveApplication.status == "APPROVED",
+            or_(*coverage),
+        ).order_by(LeaveApplication.created_at)
+    )
+    leave_by_student: dict[uuid.UUID, LeaveApplication] = {}
+    for lr in leave_res.scalars().all():
+        leave_by_student[lr.student_id] = lr
+
+    students.sort(key=lambda u: _roll_sort_key(u.roll_number, u.full_name))
+    return [(u, leave_by_student.get(u.id)) for u in students]
+
+
+def _format_leave_remarks(leave_row: LeaveApplication) -> str:
+    range_text = (
+        f"{leave_row.from_date.isoformat()}"
+        if leave_row.from_date == leave_row.to_date
+        else f"{leave_row.from_date.isoformat()}..{leave_row.to_date.isoformat()}"
+    )
+    return f"Approved leave {range_text}"
+
+
+@router.get("/roster", response_model=List[RosterStudentItem])
+async def get_eligible_roster(
+    program: Optional[str] = Query(None, max_length=30),
+    semester: Optional[int] = Query(None, ge=1, le=10),
+    course_id: Optional[str] = Query(None, max_length=64),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_teacher),
+):
+    eff_program = program
+    eff_semester = semester
+    if course_id and (not eff_program or eff_semester is None):
+        try:
+            cid = uuid.UUID(course_id)
+            c_res = await db.execute(select(Course).where(Course.id == cid))
+            c_obj = c_res.scalars().first()
+            if c_obj:
+                if not eff_program:
+                    eff_program = c_obj.program
+                if eff_semester is None:
+                    eff_semester = c_obj.semester
+        except ValueError:
+            pass
+
+    roster = await _load_roster_with_leaves(db, eff_program, eff_semester, datetime.now(timezone.utc))
+    items: list[RosterStudentItem] = []
+    for u, leave_row in roster:
+        items.append(
+            RosterStudentItem(
+                student_id=u.id,
+                name=u.full_name,
+                roll_number=u.roll_number,
+                ble_device_id=user_device_key(u),
+                approved_leave=leave_row is not None,
+                leave_remarks=_format_leave_remarks(leave_row) if leave_row is not None else None,
+            )
+        )
+    return items
+
+
+@router.post(
+    "/sessions/manual",
+    response_model=AttendanceSessionResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+async def create_manual_attendance_session(
+    payload: ManualSessionCreateRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_teacher),
+):
+    target_course_id, course_obj = await _resolve_session_course_target(
+        db,
+        payload.course_id,
+        payload.course_code,
+        payload.course_name,
+        current_user.id,
+    )
+    eligibility_program = (payload.course_program or (course_obj.program if course_obj else None) or "").strip() or None
+    eligibility_semester = payload.course_semester if payload.course_semester is not None else (course_obj.semester if course_obj else None)
+    eligibility_department = course_obj.department if course_obj else None
+
+    now_utc = datetime.now(timezone.utc)
+    roster = await _load_roster_with_leaves(db, eligibility_program, eligibility_semester, now_utc)
+    present_ids = set(payload.present_student_ids or [])
+
+    parsed_cls, parsed_batch, parsed_unit, parsed_topic = _parse_packed_course_name(payload.course_name)
+    session_class_type = _clean_meta_text(payload.class_type, 30) or parsed_cls
+    session_batch_type = _clean_meta_text(payload.batch_type, 30) or parsed_batch
+    session_unit = _clean_meta_text(payload.unit, 64) or parsed_unit
+    session_topic_covered = _clean_meta_text(payload.topic_covered) or parsed_topic
+
+    session = AttendanceSession(
+        id=uuid.uuid4(),
+        course_id=target_course_id,
+        teacher_id=current_user.id,
+        session_token=secrets.token_hex(2).upper(),
+        session_salt=secrets.token_hex(16),
+        eligibility_program=eligibility_program,
+        eligibility_department=eligibility_department,
+        eligibility_semester=eligibility_semester,
+        class_type=session_class_type,
+        batch_type=session_batch_type,
+        unit=session_unit,
+        topic_covered=session_topic_covered,
+        status="COMPLETED",
+        total_enrolled=len(roster),
+        rssi_cutoff=RSSI_CUTOFF_DEFAULT,
+        started_at=now_utc,
+        ended_at=now_utc,
+        audit_run_at=None,
+    )
+    db.add(session)
+    await db.flush()
+
+    created_records: list[AttendanceRecord] = []
+    for u, leave_row in roster:
+        is_present = u.id in present_ids
+        if is_present:
+            rec_status = "VERIFIED"
+            rec_method = "MANUAL_OVERRIDE"
+            rec_score = 1.0
+            rec_remarks = "Marked present manually"
+        elif leave_row is not None:
+            rec_status = "LEAVE"
+            rec_method = "APPROVED_LEAVE"
+            rec_score = 0.0
+            rec_remarks = _format_leave_remarks(leave_row)
+        else:
+            rec_status = "ABSENT"
+            rec_method = "NONE"
+            rec_score = 0.0
+            rec_remarks = "Marked absent manually"
+
+        rec = AttendanceRecord(
+            id=uuid.uuid4(),
+            session_id=session.id,
+            student_id=u.id,
+            ble_device_id=user_device_key(u),
+            status=rec_status,
+            verification_method=rec_method,
+            affinity_score=rec_score,
+            reported_neighbors=[],
+            remarks=rec_remarks,
+            recorded_at=now_utc,
+        )
+        db.add(rec)
+        created_records.append(rec)
+
+    await _recompute_session_counters(session, db)
+    await db.commit()
+    await db.refresh(session)
+    set_committed_value(session, "records", created_records)
+    await _populate_course_metadata(session, db)
+    await _populate_record_student_details(session, db)
+    _attach_wire_salt(session)
+    return session
+
+
 # Create an attendance session
 @router.post(
     "/sessions",
@@ -836,35 +1066,13 @@ async def create_attendance_session(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_teacher),
 ):
-    target_course_id = None
-    target_uuid = None
-    course_obj: Optional[Course] = None
-
-    if payload.course_id:
-        try:
-            target_uuid = uuid.UUID(payload.course_id)
-        except (ValueError, AttributeError):
-            target_uuid = None
-
-    if target_uuid:
-        course_res = await db.execute(select(Course).where(Course.id == target_uuid))
-        course = course_res.scalars().first()
-        if course:
-            course_obj = course
-            target_course_id = course.id
-
-    if not target_course_id:
-        # Resolve or auto-create course
-        raw_code = payload.course_code or (payload.course_id if not target_uuid else None) or "CS101"
-        code_to_check = raw_code.strip()[:30].upper()
-        course_obj = await _resolve_or_create_course(
-            db,
-            code_to_check,
-            course_name=(payload.course_name or "General Lecture & Attendance")[:200],
-            teacher_id=current_user.id,
-            new_course_id=target_uuid,
-        )
-        target_course_id = course_obj.id
+    target_course_id, course_obj = await _resolve_session_course_target(
+        db,
+        payload.course_id,
+        payload.course_code,
+        payload.course_name,
+        current_user.id,
+    )
 
     # Eligibility snapshot: the teacher's declared class wins (their UI selection
     # is the class actually being taught), the course row is the fallback.
@@ -928,7 +1136,7 @@ async def create_attendance_session(
         )
 
     # Dynamic RSSI calibration from completed/overridden sessions for this course.
-    session_rssi_cutoff = -82
+    session_rssi_cutoff = RSSI_CUTOFF_DEFAULT
     if course_obj is not None:
         session_rssi_cutoff = await calibrate_course_rssi_cutoff(course_obj, db)
 

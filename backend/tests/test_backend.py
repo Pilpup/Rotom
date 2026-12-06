@@ -4733,13 +4733,12 @@ def test_compute_next_rssi_cutoff_bounds_and_signals():
     assert compute_next_rssi_cutoff(-82, [(40, 2, 0)]) == -83
     assert compute_next_rssi_cutoff(-86, [(40, 5, 0)]) == -86
     # Teacher false-positive unmark tightens +1 dBm, bounded at -78.
-    assert compute_next_rssi_cutoff(-82, [(40, 0, 1)]) == -81
+    assert compute_next_rssi_cutoff(-86, [(40, 0, 1)]) == -85
     assert compute_next_rssi_cutoff(-78, [(40, 0, 1)]) == -78
-    # 3 clean sessions with 0 overrides relax back toward -82.
-    assert compute_next_rssi_cutoff(-85, [(40, 0, 0), (40, 0, 0), (40, 0, 0)]) == -84
-    assert compute_next_rssi_cutoff(-82, [(40, 0, 0), (40, 0, 0), (40, 0, 0)]) == -82
+    # Clean sessions stay at -86 when already at the -86 default.
+    assert compute_next_rssi_cutoff(-86, [(40, 0, 0), (40, 0, 0), (40, 0, 0)]) == -86
     # Too few submitters (< 3) ignored.
-    assert compute_next_rssi_cutoff(-82, [(2, 1, 0)]) == -82
+    assert compute_next_rssi_cutoff(-86, [(2, 1, 0)]) == -86
 
 
 @pytest.mark.anyio
@@ -4775,18 +4774,22 @@ async def test_dynamic_rssi_calibration_preserves_pre_override_and_returns_on_jo
         )
         assert c_res.status_code == 201, c_res.text
         course_id = c_res.json()["id"]
+        assert c_res.json()["rssi_cutoff"] == -86
 
-        # Create session 1 (default cutoff = -82), seed an audited session with 1 graph-only
-        # fail + 1 cognitive-challenge fail, and verify only graph-only override shifts cutoff.
+        # Session 1 starts at default -86 dBm. Seed a false-positive unmark after tightening setup
+        # and verify graph-only vs cognitive overrides + calibration within [-86, -78].
         s1_res = await client.post(
             "/api/v1/attendance/sessions",
             headers={"Authorization": f"Bearer {tok_teacher}"},
             json={"course_id": course_id, "session_token": "DY01", "total_enrolled": 4},
         )
         assert s1_res.status_code == 201, s1_res.text
+        assert s1_res.json()["rssi_cutoff"] == -86
         s1_id = uuid.UUID(s1_res.json()["id"])
 
         async with dyn_db() as s:
+            c_obj = (await s.execute(select(Course).where(Course.id == uuid.UUID(course_id)))).scalars().first()
+            c_obj.rssi_cutoff = -82
             sess = (await s.execute(select(AttendanceSession).where(AttendanceSession.id == s1_id))).scalars().first()
             sess.audit_run_at = datetime.now(timezone.utc)
             sess.status = "COMPLETED"
@@ -4826,7 +4829,7 @@ async def test_dynamic_rssi_calibration_preserves_pre_override_and_returns_on_jo
             assert rg.pre_override_status == "UNVERIFIED"
             assert rg.pre_override_method == "BELOW_THRESHOLD"
 
-        # Session 2 picks up -83 dBm and returns it in /join.
+        # Session 2 loosens -82 -> -83 dBm and returns it in /join.
         s2_res = await client.post(
             "/api/v1/attendance/sessions",
             headers={"Authorization": f"Bearer {tok_teacher}"},
@@ -5138,7 +5141,7 @@ async def test_teacher_history_omits_records_and_paginates():
 @pytest.mark.anyio
 async def test_query_cleanups_dedup_counters_and_batch_finalize():
     import uuid
-    from datetime import date, datetime, timezone
+    from datetime import date, datetime, timedelta, timezone
     from httpx import ASGITransport, AsyncClient
     from sqlalchemy import event, select
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
@@ -5605,6 +5608,106 @@ async def test_two_phase_registration_flow():
                 },
             )
             assert replay.status_code == 400
+    finally:
+        app.dependency_overrides.pop(get_db, None)
+        await test_engine.dispose()
+
+
+@pytest.mark.anyio
+async def test_manual_attendance_roster_and_create_session():
+    import uuid
+    from datetime import date, datetime, timedelta, timezone
+    from httpx import ASGITransport, AsyncClient
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+
+    from app.core.security import create_access_token
+    from app.database import get_db
+    from app.models.attendance import Base, Course, LeaveApplication, User
+
+    test_engine = create_async_engine("sqlite+aiosqlite:///:memory:", echo=False)
+    async with test_engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    db_fac = async_sessionmaker(test_engine, class_=AsyncSession, expire_on_commit=False)
+
+    teacher_id = uuid.uuid4()
+    s1_id, s2_id, s3_id = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+    course_id = uuid.uuid4()
+    today = (datetime.now(timezone.utc) + timedelta(hours=5, minutes=30)).date()
+
+    async with db_fac() as s:
+        s.add_all([
+            User(id=teacher_id, email="t.manual@u.edu", hashed_password="h", full_name="Prof M", role="TEACHER"),
+            User(id=s1_id, email="s1@u.edu", hashed_password="h", full_name="Stu 1", role="STUDENT", program="B.Tech", semester=3, roll_number="23BTCSE01"),
+            User(id=s2_id, email="s2@u.edu", hashed_password="h", full_name="Stu 2", role="STUDENT", program="B-Tech", semester=3, roll_number="23BTCSE02"),
+            User(id=s3_id, email="s3@u.edu", hashed_password="h", full_name="Stu 3", role="STUDENT", program="B.Tech", semester=3, roll_number="23BTCSE03"),
+            User(id=uuid.uuid4(), email="s4@u.edu", hashed_password="h", full_name="Other Sem", role="STUDENT", program="B.Tech", semester=5, roll_number="22BTCSE01"),
+            Course(id=course_id, course_code="CST-201", course_name="DS", program="B.Tech", semester=3, teacher_id=teacher_id),
+            LeaveApplication(
+                id=uuid.uuid4(),
+                student_id=s3_id,
+                department="CSE",
+                from_date=today,
+                to_date=today,
+                reason="Medical",
+                status="APPROVED",
+            ),
+        ])
+        await s.commit()
+
+    tok_t = create_access_token({"sub": str(teacher_id), "role": "TEACHER"})
+    tok_s = create_access_token({"sub": str(s1_id), "role": "STUDENT"})
+
+    async def override_get_db():
+        async with db_fac() as s:
+            yield s
+
+    app.dependency_overrides[get_db] = override_get_db
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            # Students must not read teacher roster or create manual sessions
+            r_forb = await client.get(
+                "/api/v1/attendance/roster?program=B.Tech&semester=3",
+                headers={"Authorization": f"Bearer {tok_s}"},
+            )
+            assert r_forb.status_code == 403
+
+            r_roster = await client.get(
+                f"/api/v1/attendance/roster?program=B-Tech&semester=3&course_id={course_id}",
+                headers={"Authorization": f"Bearer {tok_t}"},
+            )
+            assert r_roster.status_code == 200, r_roster.text
+            roster = r_roster.json()
+            assert [r["roll_number"] for r in roster] == ["23BTCSE01", "23BTCSE02", "23BTCSE03"]
+            assert roster[2]["approved_leave"] is True
+
+            # Save manual session marking only s1 present
+            r_save = await client.post(
+                "/api/v1/attendance/sessions/manual",
+                headers={"Authorization": f"Bearer {tok_t}"},
+                json={
+                    "course_id": str(course_id),
+                    "course_program": "B.Tech",
+                    "course_semester": 3,
+                    "class_type": "Regular",
+                    "batch_type": "Lecture",
+                    "unit": "Unit 1",
+                    "topic_covered": "Arrays",
+                    "present_student_ids": [str(s1_id)],
+                },
+            )
+            assert r_save.status_code == 201, r_save.text
+            body = r_save.json()
+            assert body["status"] == "COMPLETED"
+            assert body["total_enrolled"] == 3
+            assert body["total_verified"] == 1
+            assert body["total_unverified"] == 1
+            assert body["unit"] == "Unit 1"
+            assert body["topic_covered"] == "Arrays"
+            by_roll = {r["roll_number"]: r for r in body["records"]}
+            assert by_roll["23BTCSE01"]["status"] == "VERIFIED"
+            assert by_roll["23BTCSE01"]["verification_method"] == "MANUAL_OVERRIDE"
+            assert by_roll["23BTCSE02"]["status"] == "ABSENT"
+            assert by_roll["23BTCSE03"]["status"] == "LEAVE"
     finally:
         app.dependency_overrides.pop(get_db, None)
         await test_engine.dispose()

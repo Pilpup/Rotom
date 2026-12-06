@@ -20,8 +20,10 @@ import com.college.feature.attendance.network.AttendanceApiClient
 import com.college.feature.attendance.network.AttendanceRecordItem
 import com.college.feature.attendance.network.AttendanceSessionResponse
 import com.college.feature.attendance.network.CourseResponse
+import com.college.feature.attendance.network.ManualSessionCreateRequest
 import com.college.feature.attendance.network.MeshAuditRunRequest
 import com.college.feature.attendance.network.RecordOverrideRequest
+import com.college.feature.attendance.network.RosterStudentItem
 import com.college.feature.attendance.network.SessionCreateRequest
 import com.college.feature.attendance.network.SessionJoinRequest
 import com.college.feature.attendance.network.StudentHeatmapResponse
@@ -36,6 +38,8 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.UUID
+
+private const val DEFAULT_RSSI_CUTOFF = -86
 
 enum class StudentPhase {
     STANDBY,
@@ -148,6 +152,14 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
     var cloudStatusMessage: String? by mutableStateOf(null)
     var studentStatusMessage: String? by mutableStateOf(null)
 
+    // Manual attendance state (pre-save roster sheet)
+    var isManualMode by mutableStateOf(false)
+    var manualRoster by mutableStateOf<List<RosterStudentItem>>(emptyList())
+    var manualPresentIds by mutableStateOf<Set<String>>(emptySet())
+    var isLoadingManualRoster by mutableStateOf(false)
+    var isSavingManual by mutableStateOf(false)
+    var manualErrorMessage: String? by mutableStateOf(null)
+
     // Class semester parsed from the selected course ("Semester 3" -> 3), null
     // when no class is picked. Drives the beacon tag and the create-payload
     // class identity used by the server eligibility gate.
@@ -185,7 +197,7 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
     var isChimpChallengeActive by mutableStateOf(false)
         private set
     // Server-provided per-course BLE receiver RSSI floor (clamped [-86, -78] dBm).
-    private var activeRssiCutoff by mutableIntStateOf(-82)
+    private var activeRssiCutoff by mutableIntStateOf(DEFAULT_RSSI_CUTOFF)
     // Audit/verdict result deferred while game is mid-round (finish round first)
     private var deferredStudentPhase: StudentPhase? = null
     private var deferredStudentStatusMessage: String? = null
@@ -436,6 +448,7 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
         val tokenId = sessionId
         val wasSessionActive = isSessionActive
         pendingFinalizeAfterSync = false
+        closeManualAttendance()
         stopTeacherSession()
         stopAirVerdicts()
         pastSessions = pastSessions.filter {
@@ -467,6 +480,7 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
     // re-entering the feature starts fresh (history stays persisted).
     fun clearTeacherResults() {
         teacherResultsEpoch++
+        closeManualAttendance()
         finalizedRefreshJob?.cancel()
         finalizedRefreshJob = null
         finalizedRecords = emptyList()
@@ -739,7 +753,18 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
         val resultsEpoch = teacherResultsEpoch
         viewModelScope.launch(Dispatchers.IO) {
             val reportPayload = MeshAuditRunRequest()
-            val result = safeApiCall { api.auditAndFinalize(sessId, reportPayload) }
+            val result = finalizeSessionWithRecovery(
+                isCancelled = { teacherResultsEpoch != resultsEpoch },
+                onRetryAttempt = { attempt ->
+                    withContext(Dispatchers.Main) {
+                        if (teacherResultsEpoch == resultsEpoch) {
+                            cloudStatusMessage = "Network glitch — retrying finalization ($attempt)..."
+                        }
+                    }
+                },
+                runAuditAndFinalize = { safeApiCall { api.auditAndFinalize(sessId, reportPayload) } },
+                fetchSessionDetails = { safeApiCall { api.getSessionDetails(sessId) } }
+            )
             withContext(Dispatchers.Main) {
                 isCloudSyncing = false
                 pendingFinalizeAfterSync = false
@@ -887,6 +912,117 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
+    fun openManualAttendance() {
+        val course = selectedCourse
+        val sem = selectedClassSemester()
+        val prog = course?.program?.trim()
+        val token = SessionManager.default.activeToken
+        val hasRealCloudJwt = token?.contains(".") == true && !token.contains("mock")
+        if (!SessionManager.default.isLoggedIn || !hasRealCloudJwt) {
+            cloudStatusMessage = "Sign in to load class roster."
+            return
+        }
+        if (course == null || sem == null || prog.isNullOrBlank()) {
+            cloudStatusMessage = "Select a course before taking manual attendance."
+            return
+        }
+        cloudStatusMessage = null
+        isManualMode = true
+        manualRoster = emptyList()
+        manualPresentIds = emptySet()
+        manualErrorMessage = null
+        isLoadingManualRoster = true
+        viewModelScope.launch(Dispatchers.IO) {
+            val result = safeApiCall { api.getCourseRoster(prog, sem, course.id) }
+            withContext(Dispatchers.Main) {
+                isLoadingManualRoster = false
+                if (!isManualMode) return@withContext
+                when (result) {
+                    is NetworkResult.Success -> {
+                        manualRoster = result.data
+                        if (result.data.isEmpty()) {
+                            manualErrorMessage = "No enrolled students found for $prog Semester $sem."
+                        }
+                    }
+                    is NetworkResult.Error -> {
+                        manualErrorMessage = "Failed to load roster (HTTP ${result.code} - ${result.message})"
+                    }
+                    is NetworkResult.Exception -> {
+                        manualErrorMessage = "Network error: ${result.throwable.localizedMessage ?: "Offline"}"
+                    }
+                }
+            }
+        }
+    }
+
+    fun toggleManualStudent(studentId: String) {
+        manualPresentIds = if (studentId in manualPresentIds) {
+            manualPresentIds - studentId
+        } else {
+            manualPresentIds + studentId
+        }
+    }
+
+    fun markAllManualPresent(present: Boolean) {
+        manualPresentIds = if (present) {
+            manualRoster.filter { !it.approvedLeave }.map { it.studentId }.toSet()
+        } else {
+            emptySet()
+        }
+    }
+
+    fun closeManualAttendance() {
+        isManualMode = false
+        manualRoster = emptyList()
+        manualPresentIds = emptySet()
+        isLoadingManualRoster = false
+        isSavingManual = false
+        manualErrorMessage = null
+    }
+
+    fun saveManualAttendance() {
+        if (isSavingManual) return
+        val course = selectedCourse ?: return
+        isSavingManual = true
+        manualErrorMessage = null
+        val req = ManualSessionCreateRequest(
+            courseId = course.id,
+            courseCode = course.courseCode,
+            courseName = course.courseName,
+            courseProgram = course.program,
+            courseSemester = selectedClassSemester(),
+            classType = selectedClassType,
+            batchType = selectedBatchType,
+            unit = selectedUnit,
+            topicCovered = selectedTopicCovered,
+            presentStudentIds = manualPresentIds.toList()
+        )
+        viewModelScope.launch(Dispatchers.IO) {
+            val result = safeApiCall { api.createManualSession(req) }
+            withContext(Dispatchers.Main) {
+                isSavingManual = false
+                when (result) {
+                    is NetworkResult.Success -> {
+                        val body = result.data
+                        closeManualAttendance()
+                        backendSessionId = body.id
+                        finalizedSession = body
+                        finalizedRecords = body.records ?: emptyList()
+                        recordSessionToHistory(finalizedRecords)
+                        val verifiedCount = finalizedRecords.count { isVerified(it.status) }
+                        cloudStatusMessage = "Completed • $verifiedCount present"
+                    }
+                    is NetworkResult.Error -> {
+                        manualErrorMessage = "Save failed (HTTP ${result.code} - ${result.message})"
+                    }
+                    is NetworkResult.Exception -> {
+                        manualErrorMessage = "Save error: ${result.throwable.localizedMessage ?: "Offline"}"
+                    }
+                }
+            }
+        }
+    }
+
     fun selectSessionForDetails(session: AttendanceSessionResponse) = fetchSessionDetails(session)
 
     fun loadSessionHistory() = fetchSessionHistory()
@@ -907,7 +1043,7 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
     // Student scanning start
     fun startStudentScanning() {
         rawDiscoveredPeers.clear()
-        activeRssiCutoff = -82
+        activeRssiCutoff = DEFAULT_RSSI_CUTOFF
         studentStatusMessage = null
         capturedFaceBase64 = null
         capturedFaceBytes = null
@@ -1183,7 +1319,7 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
                 serverTimeOffsetMs = serverNow - System.currentTimeMillis()
                 gameStartsAtIso = joinData.gameStartsAt
                 gameEndsAtIso = joinData.gameEndsAt
-                activeRssiCutoff = (joinData.rssiCutoff ?: -82).coerceIn(-86, -78)
+                activeRssiCutoff = (joinData.rssiCutoff ?: DEFAULT_RSSI_CUTOFF).coerceIn(-86, -78)
                 listeningCapJob?.cancel(); listeningCapJob = null
                 studentStatusMessage = null
                 // Join OK: enter probing/game phase per server schedule
@@ -1222,7 +1358,7 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
         onStopBroadcasting?.invoke()
         studentPhase = StudentPhase.STANDBY
         studentStatusMessage = reason
-        activeRssiCutoff = -82
+        activeRssiCutoff = DEFAULT_RSSI_CUTOFF
         detectedSessionId = "----"; detectedSessionSalt = "------"
         isChimpChallengeActive = false
     }
@@ -1654,4 +1790,44 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
         // [ULTRASONIC-DISABLED] audio engine removed.
         // proximityManager.release()
     }
+}
+
+/**
+ * Retries session finalization across transient network/DNS drops and falls back
+ * to reading session details when the server's scheduled timer has already completed it.
+ */
+internal suspend fun finalizeSessionWithRecovery(
+    retryDelaysMs: List<Long> = listOf(1200L, 2500L, 4000L),
+    isCancelled: () -> Boolean = { false },
+    onRetryAttempt: suspend (attemptNumber: Int) -> Unit = {},
+    delayFn: suspend (Long) -> Unit = { ms -> delay(ms) },
+    runAuditAndFinalize: suspend () -> NetworkResult<AttendanceSessionResponse>,
+    fetchSessionDetails: suspend () -> NetworkResult<AttendanceSessionResponse>
+): NetworkResult<AttendanceSessionResponse> {
+    var result = runAuditAndFinalize()
+    for ((index, waitMs) in retryDelaysMs.withIndex()) {
+        if (isCancelled() || !isTransientFinalizationFailure(result)) break
+        onRetryAttempt(index + 1)
+        delayFn(waitMs)
+        if (isCancelled()) return result
+        result = runAuditAndFinalize()
+    }
+
+    if (!isCancelled() && isTransientFinalizationFailure(result)) {
+        val detailsResult = fetchSessionDetails()
+        if (detailsResult is NetworkResult.Success) {
+            if (detailsResult.data.status.equals("COMPLETED", ignoreCase = true)) {
+                return detailsResult
+            }
+            if (!isCancelled()) {
+                return runAuditAndFinalize()
+            }
+        }
+    }
+    return result
+}
+
+private fun <T> isTransientFinalizationFailure(result: NetworkResult<T>): Boolean {
+    return result is NetworkResult.Exception ||
+        (result as? NetworkResult.Error)?.code?.let { it in 500..599 || it == 408 || it == 429 } == true
 }

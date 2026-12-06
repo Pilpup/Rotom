@@ -60,7 +60,7 @@ BEGIN
     ALTER TABLE courses ADD COLUMN IF NOT EXISTS periods_l INTEGER DEFAULT 3;
     ALTER TABLE courses ADD COLUMN IF NOT EXISTS periods_t INTEGER DEFAULT 1;
     ALTER TABLE courses ADD COLUMN IF NOT EXISTS periods_p INTEGER DEFAULT 0;
-    ALTER TABLE courses ADD COLUMN IF NOT EXISTS rssi_cutoff INTEGER NOT NULL DEFAULT -82;
+    ALTER TABLE courses ADD COLUMN IF NOT EXISTS rssi_cutoff INTEGER NOT NULL DEFAULT -86;
     ALTER TABLE courses ADD COLUMN IF NOT EXISTS rssi_calibrated_session_id UUID;
     -- Full-row ORM loads (create route etc.) select created_at on every Course load
     ALTER TABLE courses ADD COLUMN IF NOT EXISTS created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW();
@@ -112,7 +112,7 @@ BEGIN
     ALTER TABLE attendance_sessions ADD COLUMN IF NOT EXISTS total_enrolled INTEGER DEFAULT 0;
     ALTER TABLE attendance_sessions ADD COLUMN IF NOT EXISTS total_verified INTEGER DEFAULT 0;
     ALTER TABLE attendance_sessions ADD COLUMN IF NOT EXISTS total_unverified INTEGER DEFAULT 0;
-    ALTER TABLE attendance_sessions ADD COLUMN IF NOT EXISTS rssi_cutoff INTEGER NOT NULL DEFAULT -82;
+    ALTER TABLE attendance_sessions ADD COLUMN IF NOT EXISTS rssi_cutoff INTEGER NOT NULL DEFAULT -86;
     ALTER TABLE attendance_sessions DROP COLUMN IF EXISTS total_spoofers;
     ALTER TABLE attendance_sessions ALTER COLUMN status TYPE VARCHAR(50) USING status::text;
     CREATE INDEX IF NOT EXISTS ix_attendance_sessions_session_token ON attendance_sessions(session_token);

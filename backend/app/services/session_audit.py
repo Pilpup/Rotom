@@ -16,8 +16,8 @@ from app.services.graph_engine import audit_classroom_mesh
 
 logger = logging.getLogger(__name__)
 
-# Bounded dynamic RSSI calibration corridor [-86, -78] dBm around -82 dBm default.
-RSSI_CUTOFF_DEFAULT = -82
+# Bounded dynamic RSSI calibration corridor [-86, -78] dBm around -86 dBm default.
+RSSI_CUTOFF_DEFAULT = -86
 RSSI_CUTOFF_MIN = -86
 RSSI_CUTOFF_MAX = -78
 _GRAPH_ONLY_METHODS = {"NONE", "BELOW_THRESHOLD", "MESH_UNANCHORED"}
@@ -49,7 +49,7 @@ def compute_next_rssi_cutoff(
     fn_trigger = max(1, (submitted * 5 + 99) // 100)
     if graph_fn >= fn_trigger:
         return clamp_rssi_cutoff(cur - 1)
-    # Self-heal back toward -82 dBm after 3 clean zero-override classes.
+    # Self-heal back toward RSSI_CUTOFF_DEFAULT after 3 clean zero-override classes.
     if (
         cur < RSSI_CUTOFF_DEFAULT
         and len(session_summaries) >= 3

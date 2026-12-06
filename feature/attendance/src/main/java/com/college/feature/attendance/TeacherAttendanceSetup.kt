@@ -23,6 +23,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -96,6 +97,7 @@ import com.college.core.ui.components.appTextFieldColors
 @Composable
 internal fun TakeAttendanceSelectionView(
     onStartSession: () -> Unit,
+    onOpenManualAttendance: () -> Unit = {},
     onSelectCourse: (CourseResponse) -> Unit,
     onSelectSessionMetadata: (classType: String, batchType: String, unit: String?, topicCovered: String?) -> Unit = { _, _, _, _ -> },
     isCloudSyncing: Boolean,
@@ -369,34 +371,69 @@ internal fun TakeAttendanceSelectionView(
 
         Spacer(modifier = Modifier.height(6.dp))
 
-        // Start Attendance Button matching rounded island styling
+        // Start button + plain-text Manual attendance action (no island on manual trigger)
         val canStart = selectedCourseObj != null &&
             subjectName != "NONE" &&
             selectedUnit != "NONE" &&
             (availableTopics.isEmpty() || topicCovered != "NONE")
-        GlassGlowButton(
-            onClick = {
-                view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-                onStartSession()
-            },
-            enabled = canStart,
-            fillMaxWidth = true,
-            minHeight = 52.dp,
-            shape = RoundedCornerShape(22.dp),
-            glowColor = profileAccentColor(),
-            glowActive = canStart
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            AnimatedContent(
-                targetState = canStart,
-                transitionSpec = glassButtonTransition(),
-                label = "start_attendance_state"
-            ) { ready ->
-                Text(
-                    text = "Start Attendance",
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = if (ready) AppTheme.colors.textPrimary else AppTheme.colors.textMuted
-                )
+            val manualInteraction = remember { MutableInteractionSource() }
+            Text(
+                text = "Manual attendance",
+                fontSize = 14.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = if (canStart) AppTheme.colors.textPrimary else AppTheme.colors.textMuted.copy(alpha = 0.55f),
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center,
+                modifier = Modifier
+                    .weight(1f)
+                    .then(
+                        if (canStart) {
+                            Modifier.clickable(
+                                interactionSource = manualInteraction,
+                                indication = null
+                            ) {
+                                view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                onOpenManualAttendance()
+                            }
+                        } else {
+                            Modifier
+                        }
+                    )
+                    .padding(vertical = 14.dp, horizontal = 4.dp)
+            )
+
+            GlassGlowButton(
+                onClick = {
+                    view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                    onStartSession()
+                },
+                enabled = canStart,
+                fillMaxWidth = true,
+                minHeight = 52.dp,
+                shape = RoundedCornerShape(22.dp),
+                glowColor = profileAccentColor(),
+                glowActive = canStart,
+                modifier = Modifier.weight(1f)
+            ) {
+                AnimatedContent(
+                    targetState = canStart,
+                    transitionSpec = glassButtonTransition(),
+                    label = "start_attendance_state"
+                ) { ready ->
+                    Text(
+                        text = "Start",
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = if (ready) AppTheme.colors.textPrimary else AppTheme.colors.textMuted
+                    )
+                }
             }
         }
 

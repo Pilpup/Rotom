@@ -16,6 +16,13 @@ interface AttendanceApiService {
     suspend fun listCourses(
     ): Response<List<CourseResponse>>
 
+    @GET("api/v1/attendance/roster")
+    suspend fun getCourseRoster(
+        @Query("program") program: String,
+        @Query("semester") semester: Int,
+        @Query("course_id") courseId: String? = null
+    ): Response<List<RosterStudentItem>>
+
     @POST("api/v1/attendance/courses")
     suspend fun createCourse(
         @Body body: CourseCreateRequest
@@ -24,6 +31,11 @@ interface AttendanceApiService {
     @POST("api/v1/attendance/sessions")
     suspend fun createSession(
         @Body body: SessionCreateRequest
+    ): Response<AttendanceSessionResponse>
+
+    @POST("api/v1/attendance/sessions/manual")
+    suspend fun createManualSession(
+        @Body body: ManualSessionCreateRequest
     ): Response<AttendanceSessionResponse>
 
     @POST("api/v1/attendance/sessions/{sessionId}/join")
