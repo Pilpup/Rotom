@@ -20,7 +20,8 @@ interface AttendanceApiService {
     suspend fun getCourseRoster(
         @Query("program") program: String,
         @Query("semester") semester: Int,
-        @Query("course_id") courseId: String? = null
+        @Query("course_id") courseId: String? = null,
+        @Query("attendance_date") attendanceDate: String? = null
     ): Response<List<RosterStudentItem>>
 
     @POST("api/v1/attendance/courses")
@@ -107,6 +108,25 @@ interface AttendanceApiService {
 
     @GET("api/v1/attendance/student/heatmap")
     suspend fun getStudentHeatmap(
+        @Query("days") days: Int = 180,
+        @Query("tz") tz: String,
+        @Query("tz_offset_minutes") tzOffsetMinutes: Int
+    ): Response<StudentHeatmapResponse>
+
+    @GET("api/v1/attendance/teacher/students")
+    suspend fun getTeacherClassStudents(
+        @Query("program") program: String,
+        @Query("semester") semester: Int,
+        @Query("department") department: String? = null,
+        @Query("course_id") courseId: String? = null
+    ): Response<List<TeacherStudentSummaryItem>>
+
+    @GET("api/v1/attendance/teacher/students/{studentId}/heatmap")
+    suspend fun getTeacherStudentHeatmap(
+        @Path("studentId") studentId: String,
+        @Query("program") program: String? = null,
+        @Query("department") department: String? = null,
+        @Query("semester") semester: Int? = null,
         @Query("days") days: Int = 180,
         @Query("tz") tz: String,
         @Query("tz_offset_minutes") tzOffsetMinutes: Int

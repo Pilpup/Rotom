@@ -183,12 +183,18 @@ class AttendanceProtocolAndCsvTest {
     fun teacherSectionHelpers_classifyStatusAndCompareRolls() {
         val verified = AttendanceRecordItem(bleDeviceId = "A", status = "VERIFIED", verificationMethod = "MESH")
         val manual = AttendanceRecordItem(bleDeviceId = "B", status = "UNVERIFIED", verificationMethod = "TEACHER_MANUAL")
+        val autoLeave = AttendanceRecordItem(bleDeviceId = "L1", status = "LEAVE", verificationMethod = "LEAVE_APPROVAL")
+        val manualLeave = AttendanceRecordItem(bleDeviceId = "L2", status = "LEAVE", verificationMethod = "APPROVED_LEAVE")
         val absent = AttendanceRecordItem(bleDeviceId = "C", status = "ABSENT", verificationMethod = "NONE")
 
         assertTrue(isRecordPresent(verified))
         assertTrue(isRecordPresent(manual))
+        assertFalse(isRecordPresent(autoLeave))
+        assertFalse(isRecordPresent(manualLeave))
         assertFalse(isRecordPresent(absent))
         assertEquals("Present", getRecordAuditStatus(manual))
+        assertEquals("Leave", getRecordAuditStatus(autoLeave))
+        assertEquals("Leave", getRecordAuditStatus(manualLeave))
         assertEquals("Absent", getRecordAuditStatus(absent))
         assertTrue(compareRollNumbers("23CS2", "23CS10") < 0)
         assertEquals("Dev Patel", getDisplayStudentName(AttendanceRecordItem(bleDeviceId = "X07", status = "ABSENT", verificationMethod = "NONE", rollNumber = "23CS07")))

@@ -371,7 +371,7 @@ internal fun TakeAttendanceSelectionView(
 
         Spacer(modifier = Modifier.height(6.dp))
 
-        // Start button + plain-text Manual attendance action (no island on manual trigger)
+        // Plain "Manual" trigger to the left of the "Start Attendance" pill (no island on manual)
         val canStart = selectedCourseObj != null &&
             subjectName != "NONE" &&
             selectedUnit != "NONE" &&
@@ -383,16 +383,14 @@ internal fun TakeAttendanceSelectionView(
         ) {
             val manualInteraction = remember { MutableInteractionSource() }
             Text(
-                text = "Manual attendance",
-                fontSize = 14.5.sp,
+                text = "Manual",
+                fontSize = 15.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = if (canStart) AppTheme.colors.textPrimary else AppTheme.colors.textMuted.copy(alpha = 0.55f),
                 maxLines = 1,
                 softWrap = false,
-                overflow = TextOverflow.Ellipsis,
                 textAlign = TextAlign.Center,
                 modifier = Modifier
-                    .weight(1f)
                     .then(
                         if (canStart) {
                             Modifier.clickable(
@@ -406,7 +404,7 @@ internal fun TakeAttendanceSelectionView(
                             Modifier
                         }
                     )
-                    .padding(vertical = 14.dp, horizontal = 4.dp)
+                    .padding(horizontal = 14.dp, vertical = 14.dp)
             )
 
             GlassGlowButton(
@@ -428,7 +426,7 @@ internal fun TakeAttendanceSelectionView(
                     label = "start_attendance_state"
                 ) { ready ->
                     Text(
-                        text = "Start",
+                        text = "Start Attendance",
                         fontSize = 16.sp,
                         fontWeight = FontWeight.Bold,
                         color = if (ready) AppTheme.colors.textPrimary else AppTheme.colors.textMuted

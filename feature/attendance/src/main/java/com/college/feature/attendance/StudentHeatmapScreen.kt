@@ -286,7 +286,65 @@ fun StudentAttendanceHeatmapScreen(
     val heatmap = viewModel.studentHeatmap
     val isLoading = viewModel.isLoadingHeatmap
     val errorMsg = viewModel.heatmapError
+    val colors = AppTheme.colors
+    val accent = colors.featureMyAttendance
 
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxSize()
+            .systemBarsPadding()
+    ) {
+        val viewingAreaHeight = (maxHeight * 0.28f).coerceIn(180.dp, 250.dp)
+        val headerState = rememberCollapsingHeaderState(
+            expandedHeight = viewingAreaHeight,
+            collapsedHeight = 56.dp
+        )
+
+        GlassPullToRefreshContainer(
+            isRefreshing = isLoading,
+            onRefresh = { viewModel.loadStudentHeatmap() },
+            indicatorColor = accent,
+            modifier = Modifier.fillMaxSize()
+        ) {
+            CollapsingHeaderScaffold(
+                title = "My Attendance",
+                state = headerState,
+                onBack = onBack,
+                collapsedHeight = 56.dp
+            ) { headerSpacerHeight ->
+                Column(modifier = Modifier.fillMaxSize()) {
+                    Spacer(modifier = Modifier.height(headerSpacerHeight))
+
+                    AttendanceHeatmapBody(
+                        heatmap = heatmap,
+                        isLoading = isLoading,
+                        errorMsg = errorMsg,
+                        accent = accent,
+                        emptySessionsText = "No finalized attendance sessions in the last 6 months yet.",
+                        onRetry = { viewModel.loadStudentHeatmap() },
+                        contentHorizontalPadding = 16.dp,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun AttendanceHeatmapBody(
+    heatmap: StudentHeatmapResponse?,
+    isLoading: Boolean,
+    errorMsg: String?,
+    accent: Color,
+    emptySessionsText: String = "No attendance sessions recorded yet.",
+    onRetry: () -> Unit,
+    contentHorizontalPadding: androidx.compose.ui.unit.Dp = 0.dp,
+    modifier: Modifier = Modifier
+) {
+    val colors = AppTheme.colors
     var selectedCourseCode by rememberSaveable { mutableStateOf<String?>(null) }
     var selectedDate by rememberSaveable { mutableStateOf<String?>(null) }
     var isStatsExpanded by rememberSaveable { mutableStateOf(false) }
@@ -317,112 +375,80 @@ fun StudentAttendanceHeatmapScreen(
         }
     }
 
-    val colors = AppTheme.colors
-    val accent = colors.featureMyAttendance
-
-    BoxWithConstraints(
-        modifier = Modifier
-            .fillMaxSize()
-            .systemBarsPadding()
+    Box(
+        modifier = modifier
+            .verticalEdgeFade(topEdgeHeight = 18.dp, bottomEdgeHeight = 44.dp)
     ) {
-        val viewingAreaHeight = (maxHeight * 0.28f).coerceIn(180.dp, 250.dp)
-        val headerState = rememberCollapsingHeaderState(
-            expandedHeight = viewingAreaHeight,
-            collapsedHeight = 56.dp
-        )
+        when {
+            heatmap == null && isLoading -> {
+                HeatmapSkeletonBody(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(top = 18.dp, bottom = 48.dp)
+                )
+            }
 
-        GlassPullToRefreshContainer(
-            isRefreshing = isLoading,
-            onRefresh = { viewModel.loadStudentHeatmap() },
-            indicatorColor = accent,
-            modifier = Modifier.fillMaxSize()
-        ) {
-            CollapsingHeaderScaffold(
-                title = "My Attendance",
-                state = headerState,
-                onBack = onBack,
-                collapsedHeight = 56.dp
-            ) { headerSpacerHeight ->
-                Column(modifier = Modifier.fillMaxSize()) {
-                    Spacer(modifier = Modifier.height(headerSpacerHeight))
-
+            heatmap == null && errorMsg != null -> {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalScroll(rememberScrollState())
+                        .padding(top = 18.dp, bottom = 48.dp)
+                ) {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .weight(1f)
-                            .verticalEdgeFade(topEdgeHeight = 18.dp, bottomEdgeHeight = 44.dp)
+                            .padding(horizontal = 20.dp, vertical = 48.dp),
+                        contentAlignment = Alignment.Center
                     ) {
-                        when {
-                            heatmap == null && isLoading -> {
-                                HeatmapSkeletonBody(
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .padding(top = 18.dp, bottom = 48.dp)
+                        GlassSurface(
+                            shape = RoundedCornerShape(22.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 24.dp, vertical = 28.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(14.dp)
+                            ) {
+                                Text(
+                                    text = errorMsg,
+                                    fontSize = 14.5.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = colors.textSecondary
                                 )
-                            }
-
-                            heatmap == null && errorMsg != null -> {
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .verticalScroll(rememberScrollState())
-                                        .padding(top = 18.dp, bottom = 48.dp)
+                                GlassGlowButton(
+                                    onClick = onRetry,
+                                    glowColor = accent
                                 ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 20.dp, vertical = 48.dp),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        GlassSurface(
-                                            shape = RoundedCornerShape(22.dp),
-                                            modifier = Modifier.fillMaxWidth()
-                                        ) {
-                                            Column(
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .padding(horizontal = 24.dp, vertical = 28.dp),
-                                                horizontalAlignment = Alignment.CenterHorizontally,
-                                                verticalArrangement = Arrangement.spacedBy(14.dp)
-                                            ) {
-                                                Text(
-                                                    text = errorMsg,
-                                                    fontSize = 14.5.sp,
-                                                    fontWeight = FontWeight.Medium,
-                                                    color = colors.textSecondary
-                                                )
-                                                GlassGlowButton(
-                                                    onClick = { viewModel.loadStudentHeatmap() },
-                                                    glowColor = accent
-                                                ) {
-                                                    Text(
-                                                        text = "Retry",
-                                                        fontSize = 14.5.sp,
-                                                        fontWeight = FontWeight.Bold,
-                                                        color = colors.textPrimary
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    }
+                                    Text(
+                                        text = "Retry",
+                                        fontSize = 14.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = colors.textPrimary
+                                    )
                                 }
                             }
+                        }
+                    }
+                }
+            }
 
-                            heatmap != null && selection != null -> {
-                                val monthBlocks = remember(heatmap.startDate, heatmap.endDate) {
-                                    buildHeatmapMonthBlocks(heatmap.startDate, heatmap.endDate)
-                                }
-                                val activeDay = selectedDate ?: heatmap.endDate
-                                val daySessions = selection.sessionsByDate[activeDay].orEmpty()
-                                val listState = rememberLazyListState()
-                                val scope = rememberCoroutineScope()
+            heatmap != null && selection != null -> {
+                val monthBlocks = remember(heatmap.startDate, heatmap.endDate) {
+                    buildHeatmapMonthBlocks(heatmap.startDate, heatmap.endDate)
+                }
+                val activeDay = selectedDate ?: heatmap.endDate
+                val daySessions = selection.sessionsByDate[activeDay].orEmpty()
+                val listState = rememberLazyListState()
+                val scope = rememberCoroutineScope()
 
-                                LazyColumn(
-                                    state = listState,
-                                    modifier = Modifier.fillMaxSize(),
-                                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 18.dp, bottom = 48.dp)
-                                ) {
-
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(start = contentHorizontalPadding, end = contentHorizontalPadding, top = 18.dp, bottom = 48.dp)
+                ) {
                     if (errorMsg != null) {
                         item(key = "heatmap_banner_err") {
                             Text(
@@ -506,7 +532,7 @@ fun StudentAttendanceHeatmapScreen(
                                 ) {
                                     Text(
                                         text = if (heatmap.summary.totalSessions == 0) {
-                                            "No finalized attendance sessions in the last 6 months yet."
+                                            emptySessionsText
                                         } else {
                                             "No classes recorded."
                                         },
@@ -529,11 +555,7 @@ fun StudentAttendanceHeatmapScreen(
                         }
                     }
                 }
-                        }
-                    }
-                }
             }
-        }
         }
     }
 

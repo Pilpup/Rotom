@@ -2,7 +2,7 @@ package com.college.feature.attendance.viewmodel
 
 import com.college.feature.attendance.extractSubjectName
 import com.college.feature.attendance.getDisplayStudentName
-import com.college.feature.attendance.isRecordPresent
+import com.college.feature.attendance.getRecordAuditStatus
 import com.college.feature.attendance.network.AttendanceRecordItem
 import com.college.feature.attendance.network.AttendanceSessionResponse
 import com.college.feature.attendance.network.CourseResponse
@@ -114,7 +114,7 @@ internal object AttendanceCsvExporter {
         for (rec in sortedList) {
             val roll = rec.rollNumber?.takeIf { it.isNotBlank() } ?: rec.bleDeviceId.removePrefix("BLE-")
             val studentName = getDisplayStudentName(rec)
-            val status = if (isRecordPresent(rec)) "Present" else "Absent"
+            val status = getRecordAuditStatus(rec)
             sb.append("$roll,\"$studentName\",$status\n")
         }
         return sb.toString()

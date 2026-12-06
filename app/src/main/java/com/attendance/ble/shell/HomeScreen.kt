@@ -52,6 +52,7 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.EventAvailable
 import androidx.compose.material.icons.filled.CalendarMonth
+import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.KeyboardArrowDown
@@ -172,6 +173,11 @@ fun HomeScreen(
                 add(
                     FeatureItem("Older Sessions", Icons.Default.History, colors.featureOlderSessions) {
                         onNavigate("${AttendanceDashboardCard.NAV_ROUTE}/older")
+                    }
+                )
+                add(
+                    FeatureItem("Students", Icons.Default.Groups, colors.featureStudents) {
+                        onNavigate(AttendanceDashboardCard.TEACHER_STUDENTS_ROUTE)
                     }
                 )
                 // HOD-only: the department queue endpoint rejects every other

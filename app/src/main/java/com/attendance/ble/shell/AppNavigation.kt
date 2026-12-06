@@ -121,6 +121,12 @@ fun AppNavigation(
                                             viewModel.selectedSessionForDetails = null
                                             viewModel.loadSessionHistory()
                                         }
+                                        route == AttendanceDashboardCard.TEACHER_STUDENTS_ROUTE -> {
+                                            viewModel.teacherViewMode = TeacherViewMode.STUDENTS
+                                            viewModel.selectedSessionForDetails = null
+                                            viewModel.resetTeacherStudentsBrowse()
+                                            viewModel.loadCourses()
+                                        }
                                         route.contains("leave") -> {
                                             viewModel.teacherViewMode = TeacherViewMode.LEAVE_REQUESTS
                                             viewModel.selectedSessionForDetails = null
@@ -166,6 +172,14 @@ fun AppNavigation(
                             } else if (viewModel.finalizedRecords.isNotEmpty()) {
                                 // Teacher post-session attendance list: back to home.
                                 destination = Destination.HOME
+                            } else if (viewModel.teacherViewMode == TeacherViewMode.STUDENTS) {
+                                if (viewModel.selectedTeacherStudentForHeatmap != null) {
+                                    viewModel.clearTeacherStudentHeatmap()
+                                } else if (viewModel.showTeacherStudentsRoster) {
+                                    viewModel.showTeacherStudentsRoster = false
+                                } else {
+                                    destination = Destination.HOME
+                                }
                             } else if (viewModel.teacherViewMode == TeacherViewMode.LEAVE_REQUESTS) {
                                 // Sub-view inside take-attendance; back returns to the form.
                                 viewModel.teacherViewMode = TeacherViewMode.TAKE_ATTENDANCE

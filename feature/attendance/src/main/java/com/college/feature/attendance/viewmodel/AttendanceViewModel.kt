@@ -28,6 +28,7 @@ import com.college.feature.attendance.network.SessionCreateRequest
 import com.college.feature.attendance.network.SessionJoinRequest
 import com.college.feature.attendance.network.StudentHeatmapResponse
 import com.college.feature.attendance.network.SubmitNeighborsRequest
+import com.college.feature.attendance.network.TeacherStudentSummaryItem
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.RequestBody.Companion.toRequestBody
 import kotlinx.coroutines.Dispatchers
@@ -55,7 +56,49 @@ enum class TeacherViewMode {
     MENU,
     TAKE_ATTENDANCE,
     OLDER_SESSIONS,
-    LEAVE_REQUESTS
+    LEAVE_REQUESTS,
+    STUDENTS
+}
+
+enum class TeacherStudentSortOption(val label: String) {
+    ROLL_ASC("Roll No."),
+    ATTENDANCE_DESC("Highest %"),
+    ATTENDANCE_ASC("Lowest %"),
+    NAME_ASC("Name (A–Z)")
+}
+
+internal fun sortTeacherStudents(
+    students: List<TeacherStudentSummaryItem>,
+    sortOption: TeacherStudentSortOption
+): List<TeacherStudentSummaryItem> {
+    fun rollCompare(a: TeacherStudentSummaryItem, b: TeacherStudentSummaryItem): Int {
+        val rA = a.rollNumber?.takeIf { it.isNotBlank() } ?: a.bleDeviceId
+        val rB = b.rollNumber?.takeIf { it.isNotBlank() } ?: b.bleDeviceId
+        val dA = rA.filter { it.isDigit() }.toLongOrNull()
+        val dB = rB.filter { it.isDigit() }.toLongOrNull()
+        return if (dA != null && dB != null && dA != dB) dA.compareTo(dB)
+        else rA.compareTo(rB, ignoreCase = true)
+    }
+
+    return when (sortOption) {
+        TeacherStudentSortOption.ROLL_ASC -> students.sortedWith { a, b -> rollCompare(a, b) }
+        TeacherStudentSortOption.NAME_ASC -> students.sortedWith { a, b ->
+            val cmp = a.name.compareTo(b.name, ignoreCase = true)
+            if (cmp != 0) cmp else rollCompare(a, b)
+        }
+        TeacherStudentSortOption.ATTENDANCE_DESC -> students.sortedWith { a, b ->
+            val pA = a.attendancePercentage ?: -1.0
+            val pB = b.attendancePercentage ?: -1.0
+            val cmp = pB.compareTo(pA)
+            if (cmp != 0) cmp else rollCompare(a, b)
+        }
+        TeacherStudentSortOption.ATTENDANCE_ASC -> students.sortedWith { a, b ->
+            val pA = a.attendancePercentage ?: Double.MAX_VALUE
+            val pB = b.attendancePercentage ?: Double.MAX_VALUE
+            val cmp = pA.compareTo(pB)
+            if (cmp != 0) cmp else rollCompare(a, b)
+        }
+    }
 }
 
 // Manages classroom attendance session state, BLE discovery, and cloud synchronization
@@ -139,6 +182,26 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
         internal set
     internal var heatmapFetchJob: Job? = null
 
+    // Teacher "Students" browser + scoped student heatmap state
+    var teacherStudentsProgram by mutableStateOf("")
+    var teacherStudentsDepartment by mutableStateOf("")
+    var teacherStudentsSemester by mutableStateOf("")
+    var showTeacherStudentsRoster by mutableStateOf(false)
+    var teacherStudentsList by mutableStateOf<List<TeacherStudentSummaryItem>>(emptyList())
+    var isLoadingTeacherStudents by mutableStateOf(false)
+    var teacherStudentsError by mutableStateOf<String?>(null)
+    var teacherStudentsSortOption by mutableStateOf(TeacherStudentSortOption.ROLL_ASC)
+    internal var teacherStudentsJob: Job? = null
+
+    var selectedTeacherStudentForHeatmap by mutableStateOf<TeacherStudentSummaryItem?>(null)
+    var teacherStudentHeatmap by mutableStateOf<StudentHeatmapResponse?>(null)
+        internal set
+    var isLoadingTeacherStudentHeatmap by mutableStateOf(false)
+        internal set
+    var teacherStudentHeatmapError by mutableStateOf<String?>(null)
+        internal set
+    internal var teacherStudentHeatmapJob: Job? = null
+
     var selectedSessionForDetails by mutableStateOf<AttendanceSessionResponse?>(null)
     var isLoadingSessionDetails by mutableStateOf(false)
     internal var detailFetchJob: Job? = null
@@ -154,11 +217,15 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
 
     // Manual attendance state (pre-save roster sheet)
     var isManualMode by mutableStateOf(false)
+    var manualSelectedDatesIso by mutableStateOf(listOf(todayIsoDate()))
     var manualRoster by mutableStateOf<List<RosterStudentItem>>(emptyList())
     var manualPresentIds by mutableStateOf<Set<String>>(emptySet())
     var isLoadingManualRoster by mutableStateOf(false)
     var isSavingManual by mutableStateOf(false)
     var manualErrorMessage: String? by mutableStateOf(null)
+
+    private fun todayIsoDate(): String =
+        java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date())
 
     // Class semester parsed from the selected course ("Semester 3" -> 3), null
     // when no class is picked. Drives the beacon tag and the create-payload
@@ -912,7 +979,7 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
-    fun openManualAttendance() {
+    fun openManualAttendance(preserveDate: Boolean = false) {
         val course = selectedCourse
         val sem = selectedClassSemester()
         val prog = course?.program?.trim()
@@ -927,19 +994,25 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
             return
         }
         cloudStatusMessage = null
+        if (!preserveDate) {
+            manualSelectedDatesIso = listOf(todayIsoDate())
+            manualPresentIds = emptySet()
+        }
+        val targetDate = manualSelectedDatesIso.firstOrNull() ?: todayIsoDate()
         isManualMode = true
         manualRoster = emptyList()
-        manualPresentIds = emptySet()
         manualErrorMessage = null
         isLoadingManualRoster = true
         viewModelScope.launch(Dispatchers.IO) {
-            val result = safeApiCall { api.getCourseRoster(prog, sem, course.id) }
+            val result = safeApiCall { api.getCourseRoster(prog, sem, course.id, targetDate) }
             withContext(Dispatchers.Main) {
                 isLoadingManualRoster = false
-                if (!isManualMode) return@withContext
+                if (!isManualMode || (manualSelectedDatesIso.firstOrNull() ?: todayIsoDate()) != targetDate) return@withContext
                 when (result) {
                     is NetworkResult.Success -> {
                         manualRoster = result.data
+                        val validNonLeaveIds = result.data.filter { !it.approvedLeave }.map { it.studentId }.toSet()
+                        manualPresentIds = manualPresentIds.intersect(validNonLeaveIds)
                         if (result.data.isEmpty()) {
                             manualErrorMessage = "No enrolled students found for $prog Semester $sem."
                         }
@@ -953,6 +1026,13 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
                 }
             }
         }
+    }
+
+    fun updateManualDates(datesIso: List<String>) {
+        val cleaned = datesIso.map { it.trim() }.filter { it.isNotEmpty() }.distinct().sorted()
+        if (cleaned.isEmpty() || cleaned == manualSelectedDatesIso) return
+        manualSelectedDatesIso = cleaned
+        openManualAttendance(preserveDate = true)
     }
 
     fun toggleManualStudent(studentId: String) {
@@ -973,6 +1053,7 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
 
     fun closeManualAttendance() {
         isManualMode = false
+        manualSelectedDatesIso = listOf(todayIsoDate())
         manualRoster = emptyList()
         manualPresentIds = emptySet()
         isLoadingManualRoster = false
@@ -985,6 +1066,7 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
         val course = selectedCourse ?: return
         isSavingManual = true
         manualErrorMessage = null
+        val selectedDates = manualSelectedDatesIso.ifEmpty { listOf(todayIsoDate()) }
         val req = ManualSessionCreateRequest(
             courseId = course.id,
             courseCode = course.courseCode,
@@ -995,6 +1077,9 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
             batchType = selectedBatchType,
             unit = selectedUnit,
             topicCovered = selectedTopicCovered,
+            // BOOKMARK(timetable): slot time for manualSelectedDatesIso will be attached when timetable ships.
+            sessionDate = selectedDates.firstOrNull(),
+            sessionDates = selectedDates,
             presentStudentIds = manualPresentIds.toList()
         )
         viewModelScope.launch(Dispatchers.IO) {
@@ -1029,6 +1114,52 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
 
     // Loads finalized attendance heatmap data for the authenticated student.
     fun loadStudentHeatmap(days: Int = 180) = fetchStudentHeatmap(days)
+
+    fun loadTeacherStudents(program: String, department: String, semester: String) {
+        teacherStudentsProgram = program
+        teacherStudentsDepartment = department
+        teacherStudentsSemester = semester
+        showTeacherStudentsRoster = true
+        clearTeacherStudentHeatmap()
+        fetchTeacherClassStudents(program, department, semester)
+    }
+
+    fun refreshTeacherStudents() {
+        val prog = teacherStudentsProgram
+        val sem = teacherStudentsSemester
+        if (prog.isNotBlank() && sem.isNotBlank()) {
+            fetchTeacherClassStudents(prog, teacherStudentsDepartment, sem)
+        }
+    }
+
+    fun openTeacherStudentHeatmap(student: TeacherStudentSummaryItem, days: Int = 180) {
+        selectedTeacherStudentForHeatmap = student
+        fetchTeacherScopedStudentHeatmap(student, days)
+    }
+
+    fun refreshTeacherStudentHeatmap(days: Int = 180) {
+        val student = selectedTeacherStudentForHeatmap ?: return
+        fetchTeacherScopedStudentHeatmap(student, days)
+    }
+
+    fun clearTeacherStudentHeatmap() {
+        teacherStudentHeatmapJob?.cancel()
+        teacherStudentHeatmapJob = null
+        selectedTeacherStudentForHeatmap = null
+        teacherStudentHeatmap = null
+        teacherStudentHeatmapError = null
+        isLoadingTeacherStudentHeatmap = false
+    }
+
+    fun resetTeacherStudentsBrowse() {
+        teacherStudentsJob?.cancel()
+        teacherStudentsJob = null
+        clearTeacherStudentHeatmap()
+        showTeacherStudentsRoster = false
+        teacherStudentsList = emptyList()
+        teacherStudentsError = null
+        isLoadingTeacherStudents = false
+    }
 
     // Realistic dummy sessions for reviewing historical attendance records
     fun stopTeacherSession() {

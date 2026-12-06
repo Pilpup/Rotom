@@ -82,6 +82,7 @@ from app.schemas.attendance import (
     StudentHeatmapResponse,
     StudentHeatmapSessionItem,
     StudentHeatmapSummary,
+    TeacherStudentSummaryItem,
 )
 from app.services.face_engine import FaceCheckResult, face_registry
 from app.services import face_enrollment
@@ -178,6 +179,66 @@ router = APIRouter(prefix="/attendance", tags=["Attendance"])
 # Canonicalizes program strings so "B.Tech", "B-Tech" and "B Tech" compare equal
 def _program_key(value: Optional[str]) -> str:
     return re.sub(r"[^a-z0-9]", "", (value or "").lower())
+
+
+_DEPT_ALIASES = {
+    "cs": "cse",
+    "cse": "cse",
+    "computerscience": "cse",
+    "computerscienceengineering": "cse",
+    "computerscienceandengineering": "cse",
+    "me": "me",
+    "mechanical": "me",
+    "mechanicalengineering": "me",
+    "it": "it",
+    "informationtechnology": "it",
+    "ece": "ece",
+    "electronicsandcommunication": "ece",
+    "electronicscommunication": "ece",
+    "electronicsandcommunicationengineering": "ece",
+    "ce": "ce",
+    "civil": "ce",
+    "civilengineering": "ce",
+    "ee": "ee",
+    "electrical": "ee",
+    "electricalengineering": "ee",
+    "eee": "eee",
+    "electricalandelectronics": "eee",
+    "electricalandelectronicsengineering": "eee",
+    "bca": "bca",
+    "mca": "mca",
+    "computerapplications": "bca",
+}
+
+
+def _dept_key(value: Optional[str]) -> str:
+    norm = re.sub(r"[^a-z0-9]", "", (value or "").lower())
+    return _DEPT_ALIASES.get(norm, norm)
+
+
+def _session_matches_class(
+    sess_prog: Optional[str],
+    sess_dept: Optional[str],
+    sess_sem: Optional[int],
+    course_prog: Optional[str],
+    course_dept: Optional[str],
+    course_sem: Optional[int],
+    filter_program: Optional[str],
+    filter_department: Optional[str],
+    filter_semester: Optional[int],
+) -> bool:
+    eff_prog = sess_prog or course_prog
+    eff_dept = sess_dept or course_dept
+    eff_sem = sess_sem if sess_sem is not None else course_sem
+    if filter_program and _program_key(eff_prog) != _program_key(filter_program):
+        return False
+    if filter_department and eff_dept and _dept_key(eff_dept) != _dept_key(filter_department):
+        return False
+    if filter_department and not eff_dept:
+        return False
+    if filter_semester is not None and eff_sem != filter_semester:
+        return False
+    return True
 
 
 # Returns None when `user` may submit to `session_obj`, else the human-readable
@@ -872,6 +933,7 @@ async def _load_roster_with_leaves(
     program: Optional[str],
     semester: Optional[int],
     now_utc: datetime,
+    target_date: Optional[date] = None,
 ) -> list[tuple[User, Optional[LeaveApplication]]]:
     prog = (program or "").strip()
     if semester is None or not prog:
@@ -889,11 +951,14 @@ async def _load_roster_with_leaves(
         return []
 
     student_ids = [u.id for u in students]
-    session_date = now_utc.date()
-    session_date_ist = (now_utc + timedelta(hours=5, minutes=30)).date()
-    coverage = [and_(LeaveApplication.from_date <= session_date, LeaveApplication.to_date >= session_date)]
-    if session_date_ist != session_date:
-        coverage.append(and_(LeaveApplication.from_date <= session_date_ist, LeaveApplication.to_date >= session_date_ist))
+    if target_date is not None:
+        coverage = [and_(LeaveApplication.from_date <= target_date, LeaveApplication.to_date >= target_date)]
+    else:
+        session_date = now_utc.date()
+        session_date_ist = (now_utc + timedelta(hours=5, minutes=30)).date()
+        coverage = [and_(LeaveApplication.from_date <= session_date, LeaveApplication.to_date >= session_date)]
+        if session_date_ist != session_date:
+            coverage.append(and_(LeaveApplication.from_date <= session_date_ist, LeaveApplication.to_date >= session_date_ist))
     leave_res = await db.execute(
         select(LeaveApplication).where(
             LeaveApplication.student_id.in_(student_ids),
@@ -923,6 +988,7 @@ async def get_eligible_roster(
     program: Optional[str] = Query(None, max_length=30),
     semester: Optional[int] = Query(None, ge=1, le=10),
     course_id: Optional[str] = Query(None, max_length=64),
+    attendance_date: Optional[date] = Query(None),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_teacher),
 ):
@@ -941,7 +1007,13 @@ async def get_eligible_roster(
         except ValueError:
             pass
 
-    roster = await _load_roster_with_leaves(db, eff_program, eff_semester, datetime.now(timezone.utc))
+    roster = await _load_roster_with_leaves(
+        db,
+        eff_program,
+        eff_semester,
+        datetime.now(timezone.utc),
+        target_date=attendance_date,
+    )
     items: list[RosterStudentItem] = []
     for u, leave_row in roster:
         items.append(
@@ -979,80 +1051,109 @@ async def create_manual_attendance_session(
     eligibility_department = course_obj.department if course_obj else None
 
     now_utc = datetime.now(timezone.utc)
-    roster = await _load_roster_with_leaves(db, eligibility_program, eligibility_semester, now_utc)
-    present_ids = set(payload.present_student_ids or [])
+    today_ist = (now_utc + timedelta(hours=5, minutes=30)).date()
+    if payload.session_dates:
+        target_dates: list[Optional[date]] = sorted(set(payload.session_dates))
+    elif payload.session_date is not None:
+        target_dates = [payload.session_date]
+    else:
+        target_dates = [None]
 
+    present_ids = set(payload.present_student_ids or [])
     parsed_cls, parsed_batch, parsed_unit, parsed_topic = _parse_packed_course_name(payload.course_name)
     session_class_type = _clean_meta_text(payload.class_type, 30) or parsed_cls
     session_batch_type = _clean_meta_text(payload.batch_type, 30) or parsed_batch
     session_unit = _clean_meta_text(payload.unit, 64) or parsed_unit
     session_topic_covered = _clean_meta_text(payload.topic_covered) or parsed_topic
 
-    session = AttendanceSession(
-        id=uuid.uuid4(),
-        course_id=target_course_id,
-        teacher_id=current_user.id,
-        session_token=secrets.token_hex(2).upper(),
-        session_salt=secrets.token_hex(16),
-        eligibility_program=eligibility_program,
-        eligibility_department=eligibility_department,
-        eligibility_semester=eligibility_semester,
-        class_type=session_class_type,
-        batch_type=session_batch_type,
-        unit=session_unit,
-        topic_covered=session_topic_covered,
-        status="COMPLETED",
-        total_enrolled=len(roster),
-        rssi_cutoff=RSSI_CUTOFF_DEFAULT,
-        started_at=now_utc,
-        ended_at=now_utc,
-        audit_run_at=None,
-    )
-    db.add(session)
-    await db.flush()
+    last_session: Optional[AttendanceSession] = None
+    last_records: list[AttendanceRecord] = []
 
-    created_records: list[AttendanceRecord] = []
-    for u, leave_row in roster:
-        is_present = u.id in present_ids
-        if is_present:
-            rec_status = "VERIFIED"
-            rec_method = "MANUAL_OVERRIDE"
-            rec_score = 1.0
-            rec_remarks = "Marked present manually"
-        elif leave_row is not None:
-            rec_status = "LEAVE"
-            rec_method = "APPROVED_LEAVE"
-            rec_score = 0.0
-            rec_remarks = _format_leave_remarks(leave_row)
+    for target_date in target_dates:
+        # BOOKMARK(timetable): once timetable is stored in DB, resolve class slot timestamp
+        # for (target_course_id, target_date) instead of defaulting backdated entries to noon IST.
+        if target_date is not None and target_date != today_ist:
+            session_ts = datetime(target_date.year, target_date.month, target_date.day, 6, 30, 0, tzinfo=timezone.utc)
         else:
-            rec_status = "ABSENT"
-            rec_method = "NONE"
-            rec_score = 0.0
-            rec_remarks = "Marked absent manually"
+            session_ts = now_utc
 
-        rec = AttendanceRecord(
-            id=uuid.uuid4(),
-            session_id=session.id,
-            student_id=u.id,
-            ble_device_id=user_device_key(u),
-            status=rec_status,
-            verification_method=rec_method,
-            affinity_score=rec_score,
-            reported_neighbors=[],
-            remarks=rec_remarks,
-            recorded_at=now_utc,
+        roster = await _load_roster_with_leaves(
+            db,
+            eligibility_program,
+            eligibility_semester,
+            now_utc,
+            target_date=target_date,
         )
-        db.add(rec)
-        created_records.append(rec)
 
-    await _recompute_session_counters(session, db)
+        session = AttendanceSession(
+            id=uuid.uuid4(),
+            course_id=target_course_id,
+            teacher_id=current_user.id,
+            session_token=secrets.token_hex(2).upper(),
+            session_salt=secrets.token_hex(16),
+            eligibility_program=eligibility_program,
+            eligibility_department=eligibility_department,
+            eligibility_semester=eligibility_semester,
+            class_type=session_class_type,
+            batch_type=session_batch_type,
+            unit=session_unit,
+            topic_covered=session_topic_covered,
+            status="COMPLETED",
+            total_enrolled=len(roster),
+            rssi_cutoff=RSSI_CUTOFF_DEFAULT,
+            started_at=session_ts,
+            ended_at=session_ts,
+            audit_run_at=None,
+        )
+        db.add(session)
+        await db.flush()
+
+        created_records: list[AttendanceRecord] = []
+        for u, leave_row in roster:
+            is_present = u.id in present_ids
+            if is_present:
+                rec_status = "VERIFIED"
+                rec_method = "MANUAL_OVERRIDE"
+                rec_score = 1.0
+                rec_remarks = "Marked present manually"
+            elif leave_row is not None:
+                rec_status = "LEAVE"
+                rec_method = "APPROVED_LEAVE"
+                rec_score = 0.0
+                rec_remarks = _format_leave_remarks(leave_row)
+            else:
+                rec_status = "ABSENT"
+                rec_method = "NONE"
+                rec_score = 0.0
+                rec_remarks = "Marked absent manually"
+
+            rec = AttendanceRecord(
+                id=uuid.uuid4(),
+                session_id=session.id,
+                student_id=u.id,
+                ble_device_id=user_device_key(u),
+                status=rec_status,
+                verification_method=rec_method,
+                affinity_score=rec_score,
+                reported_neighbors=[],
+                remarks=rec_remarks,
+                recorded_at=session_ts,
+            )
+            db.add(rec)
+            created_records.append(rec)
+
+        await _recompute_session_counters(session, db)
+        last_session = session
+        last_records = created_records
+
     await db.commit()
-    await db.refresh(session)
-    set_committed_value(session, "records", created_records)
-    await _populate_course_metadata(session, db)
-    await _populate_record_student_details(session, db)
-    _attach_wire_salt(session)
-    return session
+    assert last_session is not None
+    await db.refresh(last_session)
+    set_committed_value(last_session, "records", last_records)
+    await _populate_course_metadata(last_session, db)
+    await _populate_record_student_details(last_session, db)
+    _attach_wire_salt(last_session)
+    return last_session
 
 
 # Create an attendance session
@@ -2000,14 +2101,18 @@ def _aggregate_heatmap_bucket(
     return summary, day_items
 
 
-@router.get("/student/heatmap", response_model=StudentHeatmapResponse)
-async def get_student_attendance_heatmap(
-    days: int = Query(default=180, ge=7, le=366),
-    tz: Optional[str] = Query(default=None, max_length=64),
-    tz_offset_minutes: Optional[int] = Query(default=None, ge=-720, le=840),
-    db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(require_student),
-):
+async def _build_student_heatmap_for_user(
+    db: AsyncSession,
+    student: User,
+    days: int = 180,
+    tz: Optional[str] = None,
+    tz_offset_minutes: Optional[int] = None,
+    *,
+    teacher_id: Optional[uuid.UUID] = None,
+    filter_program: Optional[str] = None,
+    filter_department: Optional[str] = None,
+    filter_semester: Optional[int] = None,
+) -> StudentHeatmapResponse:
     target_tz, tz_label = _resolve_student_timezone(tz, tz_offset_minutes)
     now_utc = datetime.now(timezone.utc)
     local_today = now_utc.astimezone(target_tz).date()
@@ -2030,10 +2135,24 @@ async def get_student_attendance_heatmap(
         AttendanceSession.batch_type,
         AttendanceSession.unit,
         AttendanceSession.topic_covered,
+        AttendanceSession.eligibility_program,
+        AttendanceSession.eligibility_department,
+        AttendanceSession.eligibility_semester,
         Course.course_code,
         Course.course_name,
         Course.course_type,
+        Course.program,
+        Course.department,
+        Course.semester,
     )
+
+    session_filters = [
+        AttendanceSession.status == "COMPLETED",
+        AttendanceSession.started_at >= utc_window_start,
+        AttendanceSession.started_at <= utc_window_end,
+    ]
+    if teacher_id is not None:
+        session_filters.append(AttendanceSession.teacher_id == teacher_id)
 
     # Separate indexed queries instead of OR across student_id/ble_device_id so each
     # uses its dedicated B-tree index cleanly. Bound student_id rows always take precedence.
@@ -2042,16 +2161,14 @@ async def get_student_attendance_heatmap(
         .join(AttendanceSession, AttendanceRecord.session_id == AttendanceSession.id)
         .outerjoin(Course, AttendanceSession.course_id == Course.id)
         .where(
-            AttendanceRecord.student_id == current_user.id,
-            AttendanceSession.status == "COMPLETED",
-            AttendanceSession.started_at >= utc_window_start,
-            AttendanceSession.started_at <= utc_window_end,
+            AttendanceRecord.student_id == student.id,
+            *session_filters,
         )
         .order_by(AttendanceSession.started_at.asc())
     )
     bound_rows = bound_res.all()
 
-    own_key = user_device_key(current_user)
+    own_key = user_device_key(student)
     key_variants = list({own_key, own_key.lower()})
     unbound_res = await db.execute(
         select(*base_columns)
@@ -2060,9 +2177,7 @@ async def get_student_attendance_heatmap(
         .where(
             AttendanceRecord.student_id.is_(None),
             AttendanceRecord.ble_device_id.in_(key_variants),
-            AttendanceSession.status == "COMPLETED",
-            AttendanceSession.started_at >= utc_window_start,
-            AttendanceSession.started_at <= utc_window_end,
+            *session_filters,
         )
         .order_by(AttendanceSession.started_at.asc())
     )
@@ -2086,14 +2201,26 @@ async def get_student_attendance_heatmap(
             sess_batch_type,
             sess_unit,
             sess_topic,
+            sess_elig_prog,
+            sess_elig_dept,
+            sess_elig_sem,
             course_code,
             course_name,
             course_type,
+            course_prog,
+            course_dept,
+            course_sem,
         ) = row
 
-        if row_student_id is not None and row_student_id != current_user.id:
+        if row_student_id is not None and row_student_id != student.id:
             continue
         if session_id in seen_session_ids:
+            continue
+        if not _session_matches_class(
+            sess_elig_prog, sess_elig_dept, sess_elig_sem,
+            course_prog, course_dept, course_sem,
+            filter_program, filter_department, filter_semester,
+        ):
             continue
         seen_session_ids.add(session_id)
 
@@ -2166,6 +2293,179 @@ async def get_student_attendance_heatmap(
         courses=course_items,
         days=overall_days,
         course_views=course_views,
+    )
+
+
+@router.get("/student/heatmap", response_model=StudentHeatmapResponse)
+async def get_student_attendance_heatmap(
+    days: int = Query(default=180, ge=7, le=366),
+    tz: Optional[str] = Query(default=None, max_length=64),
+    tz_offset_minutes: Optional[int] = Query(default=None, ge=-720, le=840),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_student),
+):
+    return await _build_student_heatmap_for_user(
+        db=db,
+        student=current_user,
+        days=days,
+        tz=tz,
+        tz_offset_minutes=tz_offset_minutes,
+    )
+
+
+@router.get("/teacher/students", response_model=List[TeacherStudentSummaryItem])
+async def get_teacher_class_students(
+    program: str = Query(..., min_length=1, max_length=30),
+    semester: int = Query(..., ge=1, le=10),
+    department: Optional[str] = Query(None, max_length=120),
+    course_id: Optional[str] = Query(None, max_length=64),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_teacher),
+):
+    prog_key = _program_key(program)
+    dept_key = _dept_key(department) if (department or "").strip() else ""
+
+    cand_res = await db.execute(
+        select(User).where(
+            User.semester == semester,
+            User.is_active.is_(True),
+            User.role == "STUDENT",
+        )
+    )
+    students = []
+    for u in cand_res.scalars().all():
+        if _program_key(u.program) != prog_key:
+            continue
+        if dept_key and (u.department or "").strip() and _dept_key(u.department) != dept_key:
+            continue
+        students.append(u)
+
+    if not students:
+        return []
+
+    students.sort(key=lambda u: _roll_sort_key(u.roll_number, u.full_name))
+
+    target_course_uuid: Optional[uuid.UUID] = None
+    if course_id:
+        try:
+            target_course_uuid = uuid.UUID(course_id)
+        except ValueError:
+            target_course_uuid = None
+
+    sess_stmt = (
+        select(
+            AttendanceSession.id,
+            AttendanceSession.eligibility_program,
+            AttendanceSession.eligibility_department,
+            AttendanceSession.eligibility_semester,
+            Course.program,
+            Course.department,
+            Course.semester,
+        )
+        .outerjoin(Course, AttendanceSession.course_id == Course.id)
+        .where(
+            AttendanceSession.teacher_id == current_user.id,
+            AttendanceSession.status == "COMPLETED",
+        )
+    )
+    if target_course_uuid is not None:
+        sess_stmt = sess_stmt.where(AttendanceSession.course_id == target_course_uuid)
+
+    sess_rows = (await db.execute(sess_stmt)).all()
+    matching_session_ids = [
+        sid
+        for sid, s_prog, s_dept, s_sem, c_prog, c_dept, c_sem in sess_rows
+        if _session_matches_class(
+            s_prog, s_dept, s_sem, c_prog, c_dept, c_sem,
+            program, department, semester,
+        )
+    ]
+
+    counts_by_student: dict[uuid.UUID, list[int]] = {u.id: [0, 0, 0] for u in students}
+    if matching_session_ids:
+        key_to_student_id = {user_device_key(u).upper(): u.id for u in students}
+        rec_rows = (
+            await db.execute(
+                select(
+                    AttendanceRecord.session_id,
+                    AttendanceRecord.student_id,
+                    AttendanceRecord.ble_device_id,
+                    AttendanceRecord.status,
+                ).where(AttendanceRecord.session_id.in_(matching_session_ids))
+            )
+        ).all()
+        seen_per_student: dict[uuid.UUID, set[uuid.UUID]] = defaultdict(set)
+        for sid, rec_uid, dev_id, raw_status in rec_rows:
+            target_uid = rec_uid if rec_uid in counts_by_student else key_to_student_id.get((dev_id or "").upper())
+            if target_uid is None or sid in seen_per_student[target_uid]:
+                continue
+            seen_per_student[target_uid].add(sid)
+            norm = _normalize_heatmap_status(raw_status)
+            bucket = counts_by_student[target_uid]
+            if norm == "PRESENT":
+                bucket[0] += 1
+            elif norm == "LEAVE":
+                bucket[2] += 1
+            else:
+                bucket[1] += 1
+
+    out: list[TeacherStudentSummaryItem] = []
+    for u in students:
+        p, a, l = counts_by_student[u.id]
+        countable = p + a
+        pct = round((p * 100.0) / countable, 1) if countable > 0 else None
+        out.append(
+            TeacherStudentSummaryItem(
+                student_id=u.id,
+                name=u.full_name,
+                roll_number=u.roll_number,
+                ble_device_id=user_device_key(u),
+                program=u.program,
+                department=u.department,
+                semester=u.semester,
+                total_sessions=p + a + l,
+                present_count=p,
+                absent_count=a,
+                leave_count=l,
+                attendance_percentage=pct,
+            )
+        )
+    return out
+
+
+@router.get("/teacher/students/{student_id}/heatmap", response_model=StudentHeatmapResponse)
+async def get_teacher_student_heatmap(
+    student_id: uuid.UUID,
+    program: Optional[str] = Query(default=None, max_length=30),
+    department: Optional[str] = Query(default=None, max_length=120),
+    semester: Optional[int] = Query(default=None, ge=1, le=10),
+    days: int = Query(default=180, ge=7, le=366),
+    tz: Optional[str] = Query(default=None, max_length=64),
+    tz_offset_minutes: Optional[int] = Query(default=None, ge=-720, le=840),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_teacher),
+):
+    student_res = await db.execute(
+        select(User).where(
+            User.id == student_id,
+            User.is_active.is_(True),
+            User.role == "STUDENT",
+        )
+    )
+    student = student_res.scalars().first()
+    if not student:
+        raise HTTPException(status_code=404, detail="Student not found")
+
+    return await _build_student_heatmap_for_user(
+        db=db,
+        student=student,
+        days=days,
+        tz=tz,
+        tz_offset_minutes=tz_offset_minutes,
+        teacher_id=current_user.id,
+        filter_program=program,
+        filter_department=department,
+        filter_semester=semester,
     )
 
 

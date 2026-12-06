@@ -76,6 +76,8 @@ data class ManualSessionCreateRequest(
     @SerializedName("batch_type") val batchType: String? = null,
     @SerializedName("unit") val unit: String? = null,
     @SerializedName("topic_covered") val topicCovered: String? = null,
+    @SerializedName("session_date") val sessionDate: String? = null,
+    @SerializedName("session_dates") val sessionDates: List<String>? = null,
     @SerializedName("present_student_ids") val presentStudentIds: List<String> = emptyList()
 )
 
@@ -226,6 +228,22 @@ data class StudentHeatmapResponse(
     val courses: List<StudentHeatmapCourseItem> = emptyList(),
     val days: List<StudentHeatmapDayItem> = emptyList(),
     @SerializedName("course_views") val courseViews: Map<String, StudentHeatmapCourseView> = emptyMap()
+)
+
+@Immutable
+data class TeacherStudentSummaryItem(
+    @SerializedName("student_id") val studentId: String,
+    val name: String,
+    @SerializedName("roll_number") val rollNumber: String? = null,
+    @SerializedName("ble_device_id") val bleDeviceId: String = "",
+    val program: String? = null,
+    val department: String? = null,
+    val semester: Int? = null,
+    @SerializedName("total_sessions") val totalSessions: Int = 0,
+    @SerializedName("present_count") val presentCount: Int = 0,
+    @SerializedName("absent_count") val absentCount: Int = 0,
+    @SerializedName("leave_count") val leaveCount: Int = 0,
+    @SerializedName("attendance_percentage") val attendancePercentage: Double? = null
 )
 
 

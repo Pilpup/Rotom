@@ -139,12 +139,15 @@ fun AttendanceScreen(
         }
     }
 
-    // Hardware/gesture back press resets student or teacher active session
+    // Hardware/gesture back press resets student or teacher active session or inner browse steps
     BackHandler(
         enabled = (user.hasRole(Role.STUDENT) && viewModel.studentPhase != StudentPhase.STANDBY) ||
             viewModel.isSessionActive ||
             viewModel.isManualMode ||
-            (isTeacherPrivileged && viewModel.finalizedRecords.isNotEmpty())
+            (isTeacherPrivileged && viewModel.finalizedRecords.isNotEmpty()) ||
+            (isTeacherPrivileged &&
+                viewModel.teacherViewMode == TeacherViewMode.STUDENTS &&
+                (viewModel.selectedTeacherStudentForHeatmap != null || viewModel.showTeacherStudentsRoster))
     ) {
         when {
             viewModel.isManualMode -> viewModel.closeManualAttendance()
@@ -153,6 +156,16 @@ fun AttendanceScreen(
                 // Leaving Audit Results clears teacher state so re-entry is fresh
                 viewModel.clearTeacherResults()
                 onBack()
+            }
+            isTeacherPrivileged &&
+                viewModel.teacherViewMode == TeacherViewMode.STUDENTS &&
+                viewModel.selectedTeacherStudentForHeatmap != null -> {
+                viewModel.clearTeacherStudentHeatmap()
+            }
+            isTeacherPrivileged &&
+                viewModel.teacherViewMode == TeacherViewMode.STUDENTS &&
+                viewModel.showTeacherStudentsRoster -> {
+                viewModel.resetTeacherStudentsBrowse()
             }
             else -> viewModel.resetStudentSession()
         }
@@ -166,6 +179,7 @@ fun AttendanceScreen(
             when (viewModel.teacherViewMode) {
                 TeacherViewMode.OLDER_SESSIONS -> "Older Sessions"
                 TeacherViewMode.LEAVE_REQUESTS -> "Leave Requests"
+                TeacherViewMode.STUDENTS -> viewModel.selectedTeacherStudentForHeatmap?.name ?: "Students"
                 else -> "Attendance"
             }
         }
@@ -201,6 +215,12 @@ fun AttendanceScreen(
                 viewModel.resetStudentSession()
             } else if (user.canTakeAttendance() && viewModel.teacherViewMode == TeacherViewMode.LEAVE_REQUESTS) {
                 viewModel.teacherViewMode = TeacherViewMode.TAKE_ATTENDANCE
+            } else if (user.canTakeAttendance() && viewModel.teacherViewMode == TeacherViewMode.STUDENTS) {
+                when {
+                    viewModel.selectedTeacherStudentForHeatmap != null -> viewModel.clearTeacherStudentHeatmap()
+                    viewModel.showTeacherStudentsRoster -> viewModel.resetTeacherStudentsBrowse()
+                    else -> onBack()
+                }
             } else if (user.canTakeAttendance() && viewModel.teacherViewMode == TeacherViewMode.OLDER_SESSIONS) {
                 onBack()
             } else {
@@ -214,11 +234,29 @@ fun AttendanceScreen(
             !viewModel.isSessionActive &&
             viewModel.finalizedRecords.isEmpty()
 
+        val isStudentsBrowse = isTeacherPrivileged &&
+            viewModel.teacherViewMode == TeacherViewMode.STUDENTS &&
+            !viewModel.isSessionActive &&
+            viewModel.finalizedRecords.isEmpty()
+        val isStudentsHeatmap = isStudentsBrowse && viewModel.selectedTeacherStudentForHeatmap != null
+        val isStudentsRoster = isStudentsBrowse && viewModel.showTeacherStudentsRoster && !isStudentsHeatmap
+
         GlassPullToRefreshContainer(
-            isRefreshing = viewModel.isLoadingHistory,
-            onRefresh = { viewModel.loadSessionHistory() },
-            enabled = isOlderSessionsList,
-            indicatorColor = AppTheme.colors.featureOlderSessions,
+            isRefreshing = when {
+                isOlderSessionsList -> viewModel.isLoadingHistory
+                isStudentsHeatmap -> viewModel.isLoadingTeacherStudentHeatmap
+                isStudentsRoster -> viewModel.isLoadingTeacherStudents
+                else -> false
+            },
+            onRefresh = {
+                when {
+                    isOlderSessionsList -> viewModel.loadSessionHistory()
+                    isStudentsHeatmap -> viewModel.refreshTeacherStudentHeatmap()
+                    isStudentsRoster -> viewModel.refreshTeacherStudents()
+                }
+            },
+            enabled = isOlderSessionsList || isStudentsHeatmap || isStudentsRoster,
+            indicatorColor = if (isStudentsBrowse) AppTheme.colors.featureStudents else AppTheme.colors.featureOlderSessions,
             modifier = Modifier.fillMaxSize()
         ) {
             CollapsingHeaderScaffold(
@@ -260,11 +298,13 @@ fun AttendanceScreen(
                         onStartSession = callbacks.onStartTeacherSession,
                         onOpenManualAttendance = { viewModel.openManualAttendance() },
                         isManualMode = viewModel.isManualMode,
+                        manualSelectedDatesIso = viewModel.manualSelectedDatesIso,
                         manualRoster = viewModel.manualRoster,
                         manualPresentIds = viewModel.manualPresentIds,
                         isLoadingManualRoster = viewModel.isLoadingManualRoster,
                         isSavingManual = viewModel.isSavingManual,
                         manualErrorMessage = viewModel.manualErrorMessage,
+                        onSelectManualDates = { viewModel.updateManualDates(it) },
                         onToggleManualStudent = { viewModel.toggleManualStudent(it) },
                         onMarkAllManualPresent = { viewModel.markAllManualPresent(it) },
                         onSaveManualAttendance = { viewModel.saveManualAttendance() },
@@ -287,7 +327,27 @@ fun AttendanceScreen(
                         onLoadDeptLeave = { leaveViewModel?.loadDepartmentLeaveApplications() },
                         onReviewLeave = { id, decision, comment ->
                             leaveViewModel?.reviewLeaveApplication(id, decision, comment)
-                        }
+                        },
+                        teacherStudentsProgram = viewModel.teacherStudentsProgram,
+                        teacherStudentsDepartment = viewModel.teacherStudentsDepartment,
+                        teacherStudentsSemester = viewModel.teacherStudentsSemester,
+                        showTeacherStudentsRoster = viewModel.showTeacherStudentsRoster,
+                        teacherStudentsList = viewModel.teacherStudentsList,
+                        isLoadingTeacherStudents = viewModel.isLoadingTeacherStudents,
+                        teacherStudentsError = viewModel.teacherStudentsError,
+                        teacherStudentsSortOption = viewModel.teacherStudentsSortOption,
+                        selectedTeacherStudentForHeatmap = viewModel.selectedTeacherStudentForHeatmap,
+                        teacherStudentHeatmap = viewModel.teacherStudentHeatmap,
+                        isLoadingTeacherStudentHeatmap = viewModel.isLoadingTeacherStudentHeatmap,
+                        teacherStudentHeatmapError = viewModel.teacherStudentHeatmapError,
+                        onSelectTeacherStudentSort = { viewModel.teacherStudentsSortOption = it },
+                        onLoadTeacherStudents = { prog, dept, sem ->
+                            viewModel.loadTeacherStudents(prog, dept, sem)
+                        },
+                        onRetryTeacherStudents = { viewModel.refreshTeacherStudents() },
+                        onBackToTeacherStudentClassPicker = { viewModel.resetTeacherStudentsBrowse() },
+                        onSelectTeacherStudent = { viewModel.openTeacherStudentHeatmap(it) },
+                        onRetryTeacherStudentHeatmap = { viewModel.refreshTeacherStudentHeatmap() }
                     )
                 }
 

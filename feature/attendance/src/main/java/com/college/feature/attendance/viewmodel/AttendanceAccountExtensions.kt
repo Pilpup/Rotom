@@ -9,6 +9,7 @@ import com.college.core.network.model.RegisterRequest
 import com.college.feature.attendance.network.AttendanceApiClient
 import com.college.feature.attendance.network.AttendanceSessionResponse
 import com.college.feature.attendance.network.CourseCreateRequest
+import com.college.feature.attendance.network.TeacherStudentSummaryItem
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -402,6 +403,94 @@ internal fun AttendanceViewModel.fetchStudentHeatmap(days: Int) {
             withContext(Dispatchers.Main) {
                 isLoadingHeatmap = false
                 heatmapError = "Could not connect to server"
+            }
+        }
+    }
+}
+
+internal fun AttendanceViewModel.fetchTeacherClassStudents(
+    program: String,
+    department: String,
+    semester: String
+) {
+    val semNum = semester.filter { it.isDigit() }.toIntOrNull()
+    if (!SessionManager.default.isLoggedIn || program.isBlank() || semNum == null) {
+        isLoadingTeacherStudents = false
+        teacherStudentsError = "Select program and semester."
+        return
+    }
+    teacherStudentsJob?.cancel()
+    isLoadingTeacherStudents = true
+    teacherStudentsError = null
+    val queryProgram = program.replace("-", ".")
+    teacherStudentsJob = viewModelScope.launch(Dispatchers.IO) {
+        try {
+            val res = api.getTeacherClassStudents(
+                program = queryProgram,
+                semester = semNum,
+                department = department.takeIf { it.isNotBlank() }
+            )
+            withContext(Dispatchers.Main) {
+                isLoadingTeacherStudents = false
+                when {
+                    res.code() == 401 -> handleAuthExpired()
+                    res.isSuccessful -> {
+                        teacherStudentsList = res.body().orEmpty()
+                        teacherStudentsError = null
+                    }
+                    else -> teacherStudentsError = "Could not load students (${res.code()})"
+                }
+            }
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            withContext(Dispatchers.Main) {
+                isLoadingTeacherStudents = false
+                teacherStudentsError = "Could not connect to server"
+            }
+        }
+    }
+}
+
+internal fun AttendanceViewModel.fetchTeacherScopedStudentHeatmap(
+    student: TeacherStudentSummaryItem,
+    days: Int = 180
+) {
+    if (!SessionManager.default.isLoggedIn) return
+    teacherStudentHeatmapJob?.cancel()
+    isLoadingTeacherStudentHeatmap = true
+    teacherStudentHeatmapError = null
+    val tz = TimeZone.getDefault()
+    val offsetMinutes = tz.getOffset(System.currentTimeMillis()) / 60_000
+    val semNum = teacherStudentsSemester.filter { it.isDigit() }.toIntOrNull() ?: student.semester
+    val queryProg = teacherStudentsProgram.takeIf { it.isNotBlank() }?.replace("-", ".") ?: student.program
+    val queryDept = teacherStudentsDepartment.takeIf { it.isNotBlank() } ?: student.department
+    teacherStudentHeatmapJob = viewModelScope.launch(Dispatchers.IO) {
+        try {
+            val res = api.getTeacherStudentHeatmap(
+                studentId = student.studentId,
+                program = queryProg,
+                department = queryDept,
+                semester = semNum,
+                days = days,
+                tz = tz.id,
+                tzOffsetMinutes = offsetMinutes
+            )
+            withContext(Dispatchers.Main) {
+                isLoadingTeacherStudentHeatmap = false
+                when {
+                    res.code() == 401 -> handleAuthExpired()
+                    res.isSuccessful && res.body() != null -> {
+                        teacherStudentHeatmap = res.body()
+                        teacherStudentHeatmapError = null
+                    }
+                    else -> teacherStudentHeatmapError = "Could not load student heatmap (${res.code()})"
+                }
+            }
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            withContext(Dispatchers.Main) {
+                isLoadingTeacherStudentHeatmap = false
+                teacherStudentHeatmapError = "Could not connect to server"
             }
         }
     }

@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import date, datetime
 from typing import Annotated, Literal, Optional
 from uuid import UUID
 
@@ -235,6 +235,10 @@ class ManualSessionCreateRequest(BaseModel):
     batch_type: Optional[str] = Field(None, max_length=30)
     unit: Optional[str] = Field(None, max_length=64)
     topic_covered: Optional[str] = Field(None, max_length=500)
+    # BOOKMARK(timetable): once the timetable table is added, look up exact
+    # scheduled slot time on each session date instead of noon IST.
+    session_date: Optional[date] = Field(None, description="Target date (YYYY-MM-DD) for manual attendance")
+    session_dates: Optional[list[date]] = Field(None, description="Multiple target dates (YYYY-MM-DD) for manual batch entry")
     present_student_ids: list[UUID] = Field(default_factory=list)
 
 
@@ -543,3 +547,18 @@ class StudentHeatmapResponse(BaseModel):
     courses: list[StudentHeatmapCourseItem] = Field(default_factory=list)
     days: list[StudentHeatmapDayItem] = Field(default_factory=list)
     course_views: dict[str, StudentHeatmapCourseView] = Field(default_factory=dict)
+
+
+class TeacherStudentSummaryItem(BaseModel):
+    student_id: UUID
+    name: str
+    roll_number: Optional[str] = None
+    ble_device_id: str
+    program: Optional[str] = None
+    department: Optional[str] = None
+    semester: Optional[int] = None
+    total_sessions: int = 0
+    present_count: int = 0
+    absent_count: int = 0
+    leave_count: int = 0
+    attendance_percentage: Optional[float] = None

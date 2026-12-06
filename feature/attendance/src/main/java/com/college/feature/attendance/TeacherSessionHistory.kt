@@ -781,9 +781,13 @@ internal fun SessionDetailScreen(
                             AppDivider(glass = true, startIndent = 18.dp)
                         }
 
-                        val isPresent = isRecordPresent(rec)
-                        val statusText = if (isPresent) "Present" else "Absent"
-                        val statusColor = if (isPresent) AppTheme.colors.successGreen else AppTheme.colors.dangerRed
+                        val statusText = getRecordAuditStatus(rec)
+                        val statusColor = when (statusText) {
+                            "Present" -> AppTheme.colors.successGreen
+                            "Absent" -> AppTheme.colors.dangerRed
+                            "Leave" -> AppTheme.colors.warningAmber
+                            else -> AppTheme.colors.warningAmber
+                        }
 
                         val rollNo = remember(rec) { getDisplayRollNo(rec) }
                         val shortRoll = remember(rollNo) { getRollNumberTwoDigits(rollNo) }

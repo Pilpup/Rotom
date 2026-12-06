@@ -5708,6 +5708,157 @@ async def test_manual_attendance_roster_and_create_session():
             assert by_roll["23BTCSE01"]["verification_method"] == "MANUAL_OVERRIDE"
             assert by_roll["23BTCSE02"]["status"] == "ABSENT"
             assert by_roll["23BTCSE03"]["status"] == "LEAVE"
+
+            # Querying an earlier date skips today-only approved leave and allows backdated save
+            back_date = (today - timedelta(days=3)).isoformat()
+            r_back_roster = await client.get(
+                f"/api/v1/attendance/roster?program=BTech&semester=3&attendance_date={back_date}",
+                headers={"Authorization": f"Bearer {tok_t}"},
+            )
+            assert r_back_roster.status_code == 200
+            assert all(r["approved_leave"] is False for r in r_back_roster.json())
+
+            r_back_save = await client.post(
+                "/api/v1/attendance/sessions/manual",
+                headers={"Authorization": f"Bearer {tok_t}"},
+                json={
+                    "course_id": str(course_id),
+                    "course_program": "B.Tech",
+                    "course_semester": 3,
+                    "session_date": back_date,
+                    "present_student_ids": [str(s1_id), str(s3_id)],
+                },
+            )
+            assert r_back_save.status_code == 201, r_back_save.text
+            back_body = r_back_save.json()
+            assert back_body["started_at"].startswith(back_date)
+            assert back_body["total_verified"] == 2
+
+            # Multi-date manual batch creates one session per selected date
+            d_m1 = (today - timedelta(days=5)).isoformat()
+            d_m2 = (today - timedelta(days=4)).isoformat()
+            r_multi = await client.post(
+                "/api/v1/attendance/sessions/manual",
+                headers={"Authorization": f"Bearer {tok_t}"},
+                json={
+                    "course_id": str(course_id),
+                    "course_program": "B.Tech",
+                    "course_semester": 3,
+                    "session_dates": [d_m1, d_m2],
+                    "present_student_ids": [str(s1_id)],
+                },
+            )
+            assert r_multi.status_code == 201, r_multi.text
+            hist = await client.get(
+                "/api/v1/attendance/sessions/history",
+                headers={"Authorization": f"Bearer {tok_t}"},
+            )
+            assert hist.status_code == 200
+            started_dates = {s["started_at"][:10] for s in hist.json()}
+            assert d_m1 in started_dates and d_m2 in started_dates
+    finally:
+        app.dependency_overrides.pop(get_db, None)
+        await test_engine.dispose()
+
+
+@pytest.mark.anyio
+async def test_teacher_students_roster_and_scoped_heatmap():
+    import uuid
+    from datetime import datetime, timezone
+    from httpx import ASGITransport, AsyncClient
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+
+    from app.core.security import create_access_token
+    from app.database import get_db
+    from app.models.attendance import AttendanceRecord, AttendanceSession, Base, Course, User
+
+    test_engine = create_async_engine("sqlite+aiosqlite:///:memory:", echo=False)
+    async with test_engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    db_fac = async_sessionmaker(test_engine, class_=AsyncSession, expire_on_commit=False)
+
+    t1_id, t2_id = uuid.uuid4(), uuid.uuid4()
+    s1_id, s2_id, s_other_id = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+    c_t1_cse = uuid.uuid4()
+    c_t1_me = uuid.uuid4()
+    c_t2_cse = uuid.uuid4()
+    now = datetime.now(timezone.utc)
+
+    async with db_fac() as s:
+        s.add_all([
+            User(id=t1_id, email="t1.st@u.edu", hashed_password="h", full_name="Prof One", role="TEACHER"),
+            User(id=t2_id, email="t2.st@u.edu", hashed_password="h", full_name="Prof Two", role="TEACHER"),
+            User(id=s1_id, email="s1.st@u.edu", hashed_password="h", full_name="Alice", role="STUDENT", program="B.Tech", department="CSE", semester=3, roll_number="23BTCSE01"),
+            User(id=s2_id, email="s2.st@u.edu", hashed_password="h", full_name="Bob", role="STUDENT", program="B-Tech", department="Computer Science & Engineering", semester=3, roll_number="23BTCSE02"),
+            User(id=s_other_id, email="s3.st@u.edu", hashed_password="h", full_name="Cara", role="STUDENT", program="B.Tech", department="ME", semester=3, roll_number="23BTME01"),
+            Course(id=c_t1_cse, course_code="CST-301", course_name="OS", program="B.Tech", department="Computer Science & Engineering", semester=3, teacher_id=t1_id),
+            Course(id=c_t1_me, course_code="MET-301", course_name="Thermo", program="B.Tech", department="Mechanical Engineering", semester=3, teacher_id=t1_id),
+            Course(id=c_t2_cse, course_code="CST-302", course_name="Networks", program="B.Tech", department="Computer Science & Engineering", semester=3, teacher_id=t2_id),
+        ])
+        sess_t1_1 = uuid.uuid4()
+        sess_t1_2 = uuid.uuid4()
+        sess_t1_me = uuid.uuid4()
+        sess_t2 = uuid.uuid4()
+        s.add_all([
+            AttendanceSession(id=sess_t1_1, course_id=c_t1_cse, teacher_id=t1_id, session_token="T101", status="COMPLETED", eligibility_program="B.Tech", eligibility_department="Computer Science & Engineering", eligibility_semester=3, started_at=now, ended_at=now),
+            AttendanceSession(id=sess_t1_2, course_id=c_t1_cse, teacher_id=t1_id, session_token="T102", status="COMPLETED", eligibility_program="B.Tech", eligibility_department="Computer Science & Engineering", eligibility_semester=3, started_at=now, ended_at=now),
+            AttendanceSession(id=sess_t1_me, course_id=c_t1_me, teacher_id=t1_id, session_token="ME01", status="COMPLETED", eligibility_program="B.Tech", eligibility_department="Mechanical Engineering", eligibility_semester=3, started_at=now, ended_at=now),
+            AttendanceSession(id=sess_t2, course_id=c_t2_cse, teacher_id=t2_id, session_token="T201", status="COMPLETED", eligibility_program="B.Tech", eligibility_department="Computer Science & Engineering", eligibility_semester=3, started_at=now, ended_at=now),
+        ])
+        s.add_all([
+            AttendanceRecord(id=uuid.uuid4(), session_id=sess_t1_1, student_id=s1_id, ble_device_id="DEV1", status="VERIFIED", verification_method="DIRECT_MUTUAL", recorded_at=now),
+            AttendanceRecord(id=uuid.uuid4(), session_id=sess_t1_2, student_id=s1_id, ble_device_id="DEV1", status="ABSENT", verification_method="NONE", recorded_at=now),
+            AttendanceRecord(id=uuid.uuid4(), session_id=sess_t1_1, student_id=s2_id, ble_device_id="DEV2", status="VERIFIED", verification_method="DIRECT_MUTUAL", recorded_at=now),
+            AttendanceRecord(id=uuid.uuid4(), session_id=sess_t1_2, student_id=s2_id, ble_device_id="DEV2", status="LEAVE", verification_method="APPROVED_LEAVE", recorded_at=now),
+            # Other branch + other teacher must NOT leak into Teacher 1 CSE Sem 3 stats
+            AttendanceRecord(id=uuid.uuid4(), session_id=sess_t1_me, student_id=s1_id, ble_device_id="DEV1", status="VERIFIED", verification_method="DIRECT_MUTUAL", recorded_at=now),
+            AttendanceRecord(id=uuid.uuid4(), session_id=sess_t2, student_id=s1_id, ble_device_id="DEV1", status="VERIFIED", verification_method="DIRECT_MUTUAL", recorded_at=now),
+        ])
+        await s.commit()
+
+    tok_t1 = create_access_token({"sub": str(t1_id), "role": "TEACHER"})
+    tok_s1 = create_access_token({"sub": str(s1_id), "role": "STUDENT"})
+
+    async def override_get_db():
+        async with db_fac() as s:
+            yield s
+
+    app.dependency_overrides[get_db] = override_get_db
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            forb = await client.get(
+                "/api/v1/attendance/teacher/students?program=B.Tech&semester=3",
+                headers={"Authorization": f"Bearer {tok_s1}"},
+            )
+            assert forb.status_code == 403
+
+            res = await client.get(
+                "/api/v1/attendance/teacher/students?program=B-Tech&department=Computer%20Science%20%26%20Engineering&semester=3",
+                headers={"Authorization": f"Bearer {tok_t1}"},
+            )
+            assert res.status_code == 200, res.text
+            items = res.json()
+            assert [it["roll_number"] for it in items] == ["23BTCSE01", "23BTCSE02"]
+            # Alice: 1 present, 1 absent in T1 CSE -> 50.0%
+            assert items[0]["present_count"] == 1
+            assert items[0]["absent_count"] == 1
+            assert items[0]["attendance_percentage"] == 50.0
+            # Bob: 1 present, 0 absent, 1 leave -> 100.0%
+            assert items[1]["present_count"] == 1
+            assert items[1]["leave_count"] == 1
+            assert items[1]["attendance_percentage"] == 100.0
+
+            hm_res = await client.get(
+                f"/api/v1/attendance/teacher/students/{s1_id}/heatmap?program=B.Tech&department=Computer%20Science%20%26%20Engineering&semester=3",
+                headers={"Authorization": f"Bearer {tok_t1}"},
+            )
+            assert hm_res.status_code == 200, hm_res.text
+            hm = hm_res.json()
+            assert hm["summary"]["total_sessions"] == 2
+            assert hm["summary"]["present_count"] == 1
+            assert hm["summary"]["absent_count"] == 1
+            assert hm["summary"]["attendance_percentage"] == 50.0
+            assert [c["course_code"] for c in hm["courses"]] == ["CST-301"]
     finally:
         app.dependency_overrides.pop(get_db, None)
         await test_engine.dispose()

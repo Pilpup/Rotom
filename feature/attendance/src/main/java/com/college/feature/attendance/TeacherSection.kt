@@ -92,9 +92,17 @@ import com.college.feature.attendance.network.AttendanceRecordItem
 import com.college.feature.attendance.network.AttendanceSessionResponse
 import com.college.feature.attendance.network.CourseResponse
 import com.college.feature.attendance.network.RosterStudentItem
+import com.college.feature.attendance.network.StudentHeatmapResponse
+import com.college.feature.attendance.network.TeacherStudentSummaryItem
 import com.college.feature.leave.HodLeaveRequestsView
+import com.college.feature.leave.MinimalGlassDatePickerPopup
+import com.college.feature.leave.formatLeaveDate
 import com.college.feature.leave.network.LeaveApplicationResponse
+import com.college.feature.leave.parseLeaveDate
+import com.college.feature.leave.prettyLeaveDate
+import com.college.feature.leave.todayUtcMidnightMillis
 import com.college.feature.attendance.ui.theme.*
+import com.college.feature.attendance.viewmodel.TeacherStudentSortOption
 import com.college.feature.attendance.viewmodel.TeacherViewMode
 import com.college.core.ui.components.AppSearchPill
 import com.college.core.ui.components.AppTextField
@@ -110,10 +118,13 @@ internal fun isRecordPresent(rec: AttendanceRecordItem): Boolean {
     return false
 }
 
-// Present = verified; Absent-status = no check-in/ABSENT; Unverified = checked in but not verified.
+// Present = verified; Leave = approved leave; Absent-status = no check-in/ABSENT; Unverified = checked in but not verified.
 internal fun getRecordAuditStatus(rec: AttendanceRecordItem): String {
     return when {
         isRecordPresent(rec) -> "Present"
+        rec.status.equals("LEAVE", ignoreCase = true) ||
+            rec.verificationMethod == "APPROVED_LEAVE" ||
+            rec.verificationMethod == "LEAVE_APPROVAL" -> "Leave"
         rec.status == "ABSENT" -> "Absent"
         else -> "Unverified"
     }
@@ -195,11 +206,13 @@ internal fun TeacherSection(
     onStartSession: () -> Unit,
     onOpenManualAttendance: () -> Unit = {},
     isManualMode: Boolean = false,
+    manualSelectedDatesIso: List<String> = emptyList(),
     manualRoster: List<RosterStudentItem> = emptyList(),
     manualPresentIds: Set<String> = emptySet(),
     isLoadingManualRoster: Boolean = false,
     isSavingManual: Boolean = false,
     manualErrorMessage: String? = null,
+    onSelectManualDates: (List<String>) -> Unit = {},
     onToggleManualStudent: (String) -> Unit = {},
     onMarkAllManualPresent: (Boolean) -> Unit = {},
     onSaveManualAttendance: () -> Unit = {},
@@ -222,7 +235,26 @@ internal fun TeacherSection(
     deptLeaveMessage: String? = null,
     onLoadDeptLeave: () -> Unit = {},
     // (applicationId, decision, feedback) — feedback optional on approve, required on reject
-    onReviewLeave: (String, String, String?) -> Unit = { _, _, _ -> }
+    onReviewLeave: (String, String, String?) -> Unit = { _, _, _ -> },
+    // Teacher "Students" browser + scoped student heatmap
+    teacherStudentsProgram: String = "",
+    teacherStudentsDepartment: String = "",
+    teacherStudentsSemester: String = "",
+    showTeacherStudentsRoster: Boolean = false,
+    teacherStudentsList: List<TeacherStudentSummaryItem> = emptyList(),
+    isLoadingTeacherStudents: Boolean = false,
+    teacherStudentsError: String? = null,
+    teacherStudentsSortOption: TeacherStudentSortOption = TeacherStudentSortOption.ROLL_ASC,
+    selectedTeacherStudentForHeatmap: TeacherStudentSummaryItem? = null,
+    teacherStudentHeatmap: StudentHeatmapResponse? = null,
+    isLoadingTeacherStudentHeatmap: Boolean = false,
+    teacherStudentHeatmapError: String? = null,
+    onSelectTeacherStudentSort: (TeacherStudentSortOption) -> Unit = {},
+    onLoadTeacherStudents: (program: String, department: String, semester: String) -> Unit = { _, _, _ -> },
+    onRetryTeacherStudents: () -> Unit = {},
+    onBackToTeacherStudentClassPicker: () -> Unit = {},
+    onSelectTeacherStudent: (TeacherStudentSummaryItem) -> Unit = {},
+    onRetryTeacherStudentHeatmap: () -> Unit = {}
 ) {
     val scrollState = rememberScrollState()
     val scope = rememberCoroutineScope()
@@ -241,7 +273,7 @@ internal fun TeacherSection(
             Pair(v, u)
         }
 
-        // Non-present students pinned at top (Unverified), Present in middle, Absent at the bottom
+        // Non-present students pinned at top (Unverified), Present in middle, Leave and Absent below
         val sortedDisplayList = remember(finalizedRecords) {
             val unverified = finalizedRecords
                 .filter { getRecordAuditStatus(it) == "Unverified" }
@@ -249,10 +281,13 @@ internal fun TeacherSection(
             val present = finalizedRecords
                 .filter { getRecordAuditStatus(it) == "Present" }
                 .sortedWith { r1, r2 -> compareRollNumbers(getDisplayRollNo(r1), getDisplayRollNo(r2)) }
+            val leave = finalizedRecords
+                .filter { getRecordAuditStatus(it) == "Leave" }
+                .sortedWith { r1, r2 -> compareRollNumbers(getDisplayRollNo(r1), getDisplayRollNo(r2)) }
             val absent = finalizedRecords
                 .filter { getRecordAuditStatus(it) == "Absent" }
                 .sortedWith { r1, r2 -> compareRollNumbers(getDisplayRollNo(r1), getDisplayRollNo(r2)) }
-            unverified + present + absent
+            unverified + present + leave + absent
         }
 
         Column(
@@ -381,6 +416,7 @@ internal fun TeacherSection(
                     val statusColor = when (status) {
                         "Present" -> AppTheme.colors.successGreen
                         "Absent" -> AppTheme.colors.dangerRed
+                        "Leave" -> AppTheme.colors.warningAmber
                         else -> AppTheme.colors.warningAmber
                     }
                     val rollNo = getDisplayRollNo(rec)
@@ -660,11 +696,13 @@ internal fun TeacherSection(
         }
     } else if (isManualMode) {
         ManualAttendanceChecklistView(
+            selectedDatesIso = manualSelectedDatesIso,
             roster = manualRoster,
             presentIds = manualPresentIds,
             isLoadingRoster = isLoadingManualRoster,
             isSaving = isSavingManual,
             errorMessage = manualErrorMessage,
+            onSelectDatesIso = onSelectManualDates,
             onToggleStudent = onToggleManualStudent,
             onMarkAllPresent = onMarkAllManualPresent,
             onRetryLoad = onOpenManualAttendance,
@@ -731,6 +769,31 @@ internal fun TeacherSection(
                     onReview = onReviewLeave
                 )
             }
+
+            TeacherViewMode.STUDENTS -> {
+                TeacherStudentsView(
+                    availableCourses = availableCourses,
+                    initialProgram = teacherStudentsProgram,
+                    initialDepartment = teacherStudentsDepartment,
+                    initialSemester = teacherStudentsSemester,
+                    showRoster = showTeacherStudentsRoster,
+                    students = teacherStudentsList,
+                    isLoadingStudents = isLoadingTeacherStudents,
+                    studentsError = teacherStudentsError,
+                    sortOption = teacherStudentsSortOption,
+                    selectedStudent = selectedTeacherStudentForHeatmap,
+                    studentHeatmap = teacherStudentHeatmap,
+                    isLoadingHeatmap = isLoadingTeacherStudentHeatmap,
+                    heatmapError = teacherStudentHeatmapError,
+                    onSelectSortOption = onSelectTeacherStudentSort,
+                    onLoadStudents = onLoadTeacherStudents,
+                    onRetryStudents = onRetryTeacherStudents,
+                    onBackToClassPicker = onBackToTeacherStudentClassPicker,
+                    onSelectStudent = onSelectTeacherStudent,
+                    onRetryStudentHeatmap = onRetryTeacherStudentHeatmap,
+                    onSnapHeaderUp = onSnapHeaderUp
+                )
+            }
         }
     }
 }
@@ -738,17 +801,35 @@ internal fun TeacherSection(
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ManualAttendanceChecklistView(
+    selectedDatesIso: List<String>,
     roster: List<RosterStudentItem>,
     presentIds: Set<String>,
     isLoadingRoster: Boolean,
     isSaving: Boolean,
     errorMessage: String?,
+    onSelectDatesIso: (List<String>) -> Unit,
     onToggleStudent: (String) -> Unit,
     onMarkAllPresent: (Boolean) -> Unit,
     onRetryLoad: () -> Unit,
     onSave: () -> Unit
 ) {
     val view = LocalView.current
+    var showDatePicker by remember { mutableStateOf(false) }
+    var headerWidthPx by remember { mutableIntStateOf(0) }
+
+    val todayUtc = remember { todayUtcMidnightMillis() }
+    val todayIso = remember(todayUtc) { formatLeaveDate(todayUtc) }
+    val dateDisplayLabel = remember(selectedDatesIso, todayIso) {
+        when {
+            selectedDatesIso.isEmpty() -> "Select date"
+            selectedDatesIso.size == 1 -> {
+                val iso = selectedDatesIso.first()
+                if (iso == todayIso) "Select date" else prettyLeaveDate(iso)
+            }
+            else -> "${selectedDatesIso.size} dates"
+        }
+    }
+
     val presentCount = remember(roster, presentIds) {
         roster.count { it.studentId in presentIds }
     }
@@ -871,45 +952,87 @@ private fun ManualAttendanceChecklistView(
                 contentPadding = PaddingValues(top = 6.dp, bottom = 12.dp)
             ) {
                 item(key = "manual_roster_header") {
-                    GlassSurface(
-                        shape = connectedCardSliceShape(0, totalSlices, 22.dp),
-                        sliceEdge = connectedSliceEdge(0, totalSlices),
-                        sliceCornerRadius = 22.dp,
-                        modifier = Modifier.fillMaxWidth()
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .onGloballyPositioned { headerWidthPx = it.size.width }
                     ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
+                        GlassSurface(
+                            shape = connectedCardSliceShape(0, totalSlices, 22.dp),
+                            sliceEdge = connectedSliceEdge(0, totalSlices),
+                            sliceCornerRadius = 22.dp,
+                            modifier = Modifier.fillMaxWidth()
                         ) {
-                            Text(
-                                text = "Tap student to mark",
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = AppTheme.colors.textPrimary
-                            )
-
-                            if (roster.isNotEmpty()) {
-                                Box(
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = dateDisplayLabel,
+                                    fontSize = 14.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = profileAccentColor(),
                                     modifier = Modifier
-                                        .clip(RoundedCornerShape(16.dp))
-                                        .oneUiSpringClickable(pressScale = 0.93f) {
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .clickable(enabled = !isSaving) {
                                             view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                                            onMarkAllPresent(!allNonLeavePresent)
+                                            showDatePicker = true
                                         }
-                                        .padding(horizontal = 8.dp, vertical = 4.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(
-                                        text = if (allNonLeavePresent) "Clear all" else "All present",
-                                        fontSize = 13.5.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = AppTheme.colors.textSecondary
-                                    )
+                                        .padding(vertical = 4.dp, horizontal = 2.dp)
+                                )
+
+                                if (roster.isNotEmpty()) {
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(16.dp))
+                                            .oneUiSpringClickable(pressScale = 0.93f) {
+                                                view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                                onMarkAllPresent(!allNonLeavePresent)
+                                            }
+                                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = if (allNonLeavePresent) "Clear all" else "All present",
+                                            fontSize = 13.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = AppTheme.colors.textSecondary
+                                        )
+                                    }
                                 }
                             }
+                        }
+
+                        if (showDatePicker) {
+                            val selectedSetUtc = remember(selectedDatesIso) {
+                                selectedDatesIso.mapNotNull(::parseLeaveDate).toSet()
+                            }
+                            MinimalGlassDatePickerPopup(
+                                anchorWidthPx = headerWidthPx,
+                                minDateUtcMillis = null,
+                                maxDateUtcMillis = todayUtc,
+                                todayUtcMillis = todayUtc,
+                                selectedDateUtcMillis = selectedSetUtc.firstOrNull(),
+                                selectedDatesUtcMillis = selectedSetUtc,
+                                allowMultiSelect = true,
+                                graySundays = true,
+                                onSelectDate = { picked ->
+                                    val iso = formatLeaveDate(picked)
+                                    if (iso.isNotBlank()) onSelectDatesIso(listOf(iso))
+                                    showDatePicker = false
+                                },
+                                onConfirmDates = { pickedSet ->
+                                    val sortedIsos = pickedSet.sorted().mapNotNull { ms ->
+                                        formatLeaveDate(ms).takeIf { it.isNotBlank() }
+                                    }
+                                    if (sortedIsos.isNotEmpty()) onSelectDatesIso(sortedIsos)
+                                    showDatePicker = false
+                                },
+                                onDismiss = { showDatePicker = false }
+                            )
                         }
                     }
                 }
@@ -968,21 +1091,13 @@ private fun ManualAttendanceChecklistView(
                                     }
                                 }
 
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = student.name,
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 16.5.sp,
-                                        color = AppTheme.colors.textPrimary
-                                    )
-                                    if (student.approvedLeave && !isPresent) {
-                                        Text(
-                                            text = student.leaveRemarks ?: "Approved leave",
-                                            fontSize = 11.5.sp,
-                                            color = AppTheme.colors.warningAmber
-                                        )
-                                    }
-                                }
+                                Text(
+                                    text = student.name,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 16.5.sp,
+                                    color = AppTheme.colors.textPrimary,
+                                    modifier = Modifier.weight(1f)
+                                )
 
                                 Text(
                                     text = when {

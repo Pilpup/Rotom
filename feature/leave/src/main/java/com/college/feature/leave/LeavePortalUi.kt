@@ -22,9 +22,11 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -171,7 +173,7 @@ fun todayUtcMidnightMillis(): Long {
 internal fun buildCalendarWeeksForMonth(
     year: Int,
     monthZeroBased: Int,
-    minDateUtcMillis: Long
+    minDateUtcMillis: Long? = null
 ): List<List<Long?>> {
     val utc = TimeZone.getTimeZone("UTC")
     val cal = Calendar.getInstance(utc).apply {
@@ -186,7 +188,7 @@ internal fun buildCalendarWeeksForMonth(
         cal.set(year, monthZeroBased, day, 0, 0, 0)
         cal.set(Calendar.MILLISECOND, 0)
         val millis = cal.timeInMillis
-        slots.add(if (millis >= minDateUtcMillis) millis else null)
+        slots.add(if (minDateUtcMillis == null || millis >= minDateUtcMillis) millis else null)
     }
     while (slots.size % 7 != 0) {
         slots.add(null)
@@ -496,31 +498,58 @@ private val DAY_NUMBER_FORMAT = object : ThreadLocal<SimpleDateFormat>() {
 
 private val WEEKDAY_HEADERS = listOf("S", "M", "T", "W", "T", "F", "S")
 
-// Minimal translucent glass date picker anchored below From/To covering Reason + Submit.
+// Minimal translucent glass date picker supporting optional upper bound,
+// gray Sundays, and hold-to-multi-select for batch date picking.
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun MinimalGlassDatePickerPopup(
-    anchorWidthPx: Int,
-    minDateUtcMillis: Long,
+fun MinimalGlassDatePickerPopup(
+    anchorWidthPx: Int = 0,
+    minDateUtcMillis: Long? = null,
+    maxDateUtcMillis: Long? = null,
     todayUtcMillis: Long,
-    selectedDateUtcMillis: Long?,
-    onSelectDate: (Long) -> Unit,
+    selectedDateUtcMillis: Long? = null,
+    selectedDatesUtcMillis: Set<Long> = emptySet(),
+    allowMultiSelect: Boolean = false,
+    graySundays: Boolean = false,
+    onSelectDate: (Long) -> Unit = {},
+    onConfirmDates: (Set<Long>) -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val utc = remember { TimeZone.getTimeZone("UTC") }
     val minCal = remember(minDateUtcMillis) {
-        Calendar.getInstance(utc).apply { timeInMillis = minDateUtcMillis }
+        minDateUtcMillis?.let { Calendar.getInstance(utc).apply { timeInMillis = it } }
     }
-    val minYear = minCal.get(Calendar.YEAR)
-    val minMonth = minCal.get(Calendar.MONTH)
+    val maxCal = remember(maxDateUtcMillis) {
+        maxDateUtcMillis?.let { Calendar.getInstance(utc).apply { timeInMillis = it } }
+    }
+    val minYear = minCal?.get(Calendar.YEAR)
+    val minMonth = minCal?.get(Calendar.MONTH)
+    val maxYear = maxCal?.get(Calendar.YEAR)
+    val maxMonth = maxCal?.get(Calendar.MONTH)
 
-    val initialCal = remember(selectedDateUtcMillis, minDateUtcMillis) {
-        val target = selectedDateUtcMillis?.takeIf { it >= minDateUtcMillis } ?: minDateUtcMillis
+    val initialCal = remember(selectedDateUtcMillis, selectedDatesUtcMillis, minDateUtcMillis, maxDateUtcMillis, todayUtcMillis) {
+        var target = selectedDateUtcMillis ?: selectedDatesUtcMillis.firstOrNull() ?: todayUtcMillis
+        if (minDateUtcMillis != null && target < minDateUtcMillis) target = minDateUtcMillis
+        if (maxDateUtcMillis != null && target > maxDateUtcMillis) target = maxDateUtcMillis
         Calendar.getInstance(utc).apply { timeInMillis = target }
     }
-    var displayYear by remember(minDateUtcMillis) { mutableIntStateOf(initialCal.get(Calendar.YEAR)) }
-    var displayMonth by remember(minDateUtcMillis) { mutableIntStateOf(initialCal.get(Calendar.MONTH)) }
+    var displayYear by remember(minDateUtcMillis, maxDateUtcMillis) { mutableIntStateOf(initialCal.get(Calendar.YEAR)) }
+    var displayMonth by remember(minDateUtcMillis, maxDateUtcMillis) { mutableIntStateOf(initialCal.get(Calendar.MONTH)) }
 
-    val canGoPrev = displayYear > minYear || (displayYear == minYear && displayMonth > minMonth)
+    var isMultiMode by remember(allowMultiSelect, selectedDatesUtcMillis) {
+        mutableStateOf(allowMultiSelect && selectedDatesUtcMillis.size > 1)
+    }
+    var draftDates by remember(selectedDateUtcMillis, selectedDatesUtcMillis) {
+        mutableStateOf(
+            if (selectedDatesUtcMillis.isNotEmpty()) selectedDatesUtcMillis else setOfNotNull(selectedDateUtcMillis)
+        )
+    }
+    val haptic = LocalHapticFeedback.current
+
+    val canGoPrev = minYear == null || minMonth == null ||
+        displayYear > minYear || (displayYear == minYear && displayMonth > minMonth)
+    val canGoNext = maxYear == null || maxMonth == null ||
+        displayYear < maxYear || (displayYear == maxYear && displayMonth < maxMonth)
     val monthHeader = remember(displayYear, displayMonth) {
         val c = Calendar.getInstance(utc).apply {
             clear()
@@ -617,7 +646,7 @@ private fun MinimalGlassDatePickerPopup(
                             modifier = Modifier
                                 .size(36.dp)
                                 .clip(CircleShape)
-                                .oneUiSpringClickable(pressScale = 0.88f) {
+                                .oneUiSpringClickable(enabled = canGoNext, pressScale = 0.88f) {
                                     if (displayMonth == 11) {
                                         displayYear += 1
                                         displayMonth = 0
@@ -630,7 +659,7 @@ private fun MinimalGlassDatePickerPopup(
                             Icon(
                                 imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
                                 contentDescription = "Next month",
-                                tint = colors.textPrimary,
+                                tint = if (canGoNext) colors.textPrimary else colors.textMuted.copy(alpha = 0.35f),
                                 modifier = Modifier.size(22.dp)
                             )
                         }
@@ -639,7 +668,8 @@ private fun MinimalGlassDatePickerPopup(
 
                 // Weekday initials aligned to the 7-column grid
                 Row(modifier = Modifier.fillMaxWidth()) {
-                    WEEKDAY_HEADERS.forEach { dayInitial ->
+                    WEEKDAY_HEADERS.forEachIndexed { colIdx, dayInitial ->
+                        val isSundayHeader = graySundays && colIdx == 0
                         Box(
                             modifier = Modifier.weight(1f),
                             contentAlignment = Alignment.Center
@@ -648,17 +678,17 @@ private fun MinimalGlassDatePickerPopup(
                                 text = dayInitial,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold,
-                                color = colors.textSecondary
+                                color = if (isSundayHeader) colors.textMuted.copy(alpha = 0.45f) else colors.textSecondary
                             )
                         }
                     }
                 }
 
-                // Calendar rows starting at today / minDate (earlier dates hidden cleanly)
+                // Calendar rows
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     weeks.forEach { week ->
                         Row(modifier = Modifier.fillMaxWidth()) {
-                            week.forEach { dayMillis ->
+                            week.forEachIndexed { colIdx, dayMillis ->
                                 Box(
                                     modifier = Modifier
                                         .weight(1f)
@@ -666,17 +696,58 @@ private fun MinimalGlassDatePickerPopup(
                                     contentAlignment = Alignment.Center
                                 ) {
                                     if (dayMillis != null) {
-                                        val isSelected = selectedDateUtcMillis != null && dayMillis == selectedDateUtcMillis
+                                        val isEnabled = (minDateUtcMillis == null || dayMillis >= minDateUtcMillis) &&
+                                            (maxDateUtcMillis == null || dayMillis <= maxDateUtcMillis)
+                                        val isSunday = graySundays && colIdx == 0
+                                        val isSelected = if (isMultiMode) {
+                                            dayMillis in draftDates
+                                        } else {
+                                            selectedDateUtcMillis == dayMillis || dayMillis in draftDates
+                                        }
                                         val isToday = dayMillis == todayUtcMillis
                                         val dayLabel = DAY_NUMBER_FORMAT.get()?.format(Date(dayMillis)).orEmpty()
+                                        val cellInteraction = remember { MutableInteractionSource() }
 
                                         Box(
                                             modifier = Modifier
                                                 .size(38.dp)
                                                 .clip(CircleShape)
-                                                .oneUiSpringClickable(pressScale = 0.88f) {
-                                                    onSelectDate(dayMillis)
-                                                }
+                                                .then(
+                                                    if (isEnabled) {
+                                                        Modifier.combinedClickable(
+                                                            interactionSource = cellInteraction,
+                                                            indication = null,
+                                                            onClick = {
+                                                                if (isMultiMode) {
+                                                                    draftDates = if (dayMillis in draftDates) {
+                                                                        draftDates - dayMillis
+                                                                    } else {
+                                                                        draftDates + dayMillis
+                                                                    }
+                                                                } else {
+                                                                    onSelectDate(dayMillis)
+                                                                }
+                                                            },
+                                                            onLongClick = if (allowMultiSelect) {
+                                                                {
+                                                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                                    if (!isMultiMode) {
+                                                                        isMultiMode = true
+                                                                        draftDates = setOf(dayMillis)
+                                                                    } else {
+                                                                        draftDates = if (dayMillis in draftDates) {
+                                                                            draftDates - dayMillis
+                                                                        } else {
+                                                                            draftDates + dayMillis
+                                                                        }
+                                                                    }
+                                                                }
+                                                            } else null
+                                                        )
+                                                    } else {
+                                                        Modifier
+                                                    }
+                                                )
                                                 .then(
                                                     when {
                                                         isSelected -> Modifier
@@ -693,13 +764,50 @@ private fun MinimalGlassDatePickerPopup(
                                                 text = dayLabel,
                                                 fontSize = 14.sp,
                                                 fontWeight = if (isSelected || isToday) FontWeight.Bold else FontWeight.Medium,
-                                                color = colors.textPrimary
+                                                color = when {
+                                                    !isEnabled -> colors.textMuted.copy(alpha = 0.25f)
+                                                    isSelected -> colors.textPrimary
+                                                    isSunday -> colors.textMuted.copy(alpha = 0.45f)
+                                                    else -> colors.textPrimary
+                                                }
                                             )
                                         }
                                     }
                                 }
                             }
                         }
+                    }
+                }
+
+                if (allowMultiSelect && isMultiMode) {
+                    GlassDivider()
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "${draftDates.size} selected",
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = colors.textSecondary
+                        )
+                        Text(
+                            text = "Done",
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (draftDates.isNotEmpty()) accent else colors.textMuted.copy(alpha = 0.4f),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .then(
+                                    if (draftDates.isNotEmpty()) {
+                                        Modifier.clickable { onConfirmDates(draftDates) }
+                                    } else {
+                                        Modifier
+                                    }
+                                )
+                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
                     }
                 }
             }

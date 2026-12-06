@@ -44,6 +44,7 @@ data class AppColors(
     val featureAttendance: Color = Color(0xFFFF7A00),
     val featureMyAttendance: Color = Color(0xFF3B82F6),
     val featureOlderSessions: Color = Color(0xFF8B5CF6),
+    val featureStudents: Color = Color(0xFF14B8A6),
     val featureLeaveApprovals: Color = Color(0xFFF43F5E),
     val featureLeaveApplication: Color = Color(0xFF10B981),
     val featureLibrary: Color = Color(0xFF06B6D4),
