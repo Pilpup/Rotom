@@ -68,8 +68,7 @@ fun AttendanceScreen(
     viewModel: AttendanceViewModel,
     callbacks: AttendanceScreenCallbacks,
     onBack: () -> Unit,
-    leaveViewModel: LeaveViewModel? = null,
-    onOpenPastSemesters: (() -> Unit)? = null
+    leaveViewModel: LeaveViewModel? = null
 ) {
     val isTeacherPrivileged = user.canTakeAttendance()
 
@@ -77,9 +76,7 @@ fun AttendanceScreen(
     if (user.hasRole(Role.STUDENT) && !user.canTakeAttendance()) {
         if (user.isSemesterPaused()) {
             SemesterPausedAttendanceView(
-                user = user,
-                onBack = onBack,
-                onOpenPastSemesters = onOpenPastSemesters
+                onBack = onBack
             )
             return
         }
@@ -291,6 +288,7 @@ fun AttendanceScreen(
         }
 
         val isOlderSessionsList = isTeacherPrivileged &&
+            !user.isSemesterPaused() &&
             viewModel.teacherViewMode == TeacherViewMode.OLDER_SESSIONS &&
             viewModel.selectedSessionForDetails == null &&
             !viewModel.isSessionActive &&
@@ -339,15 +337,10 @@ fun AttendanceScreen(
                             .padding(horizontal = 16.dp)
                     ) {
             when {
-                isTeacherPrivileged && user.isSemesterPaused() && viewModel.teacherViewMode == TeacherViewMode.TAKE_ATTENDANCE -> {
-                    SemesterPausedCardContent(
-                        user = user,
-                        onOpenPastSemesters = onOpenPastSemesters,
-                        onOpenOlderSessions = {
-                            viewModel.teacherViewMode = TeacherViewMode.OLDER_SESSIONS
-                            viewModel.loadSessionHistory()
-                        }
-                    )
+                isTeacherPrivileged && user.isSemesterPaused() &&
+                    (viewModel.teacherViewMode == TeacherViewMode.TAKE_ATTENDANCE ||
+                        viewModel.teacherViewMode == TeacherViewMode.OLDER_SESSIONS) -> {
+                    SemesterPausedCardContent()
                 }
 
                 isTeacherPrivileged -> {
@@ -840,9 +833,7 @@ private fun AuthServerDialog(
 
 @Composable
 private fun SemesterPausedAttendanceView(
-    user: User,
-    onBack: () -> Unit,
-    onOpenPastSemesters: (() -> Unit)?
+    onBack: () -> Unit
 ) {
     BackHandler { onBack() }
     BoxWithConstraints(
@@ -867,87 +858,35 @@ private fun SemesterPausedAttendanceView(
                     .padding(horizontal = 16.dp)
             ) {
                 Spacer(modifier = Modifier.height(headerSpacerHeight))
-                SemesterPausedCardContent(
-                    user = user,
-                    onOpenPastSemesters = onOpenPastSemesters,
-                    onOpenOlderSessions = null
-                )
+                SemesterPausedCardContent()
             }
         }
     }
 }
 
 @Composable
-private fun SemesterPausedCardContent(
-    user: User,
-    onOpenPastSemesters: (() -> Unit)?,
-    onOpenOlderSessions: (() -> Unit)?
-) {
+private fun SemesterPausedCardContent() {
     val colors = AppTheme.colors
-    Column(
+    GlassSurface(
+        shape = RoundedCornerShape(22.dp),
         modifier = Modifier
             .fillMaxWidth()
-            .padding(top = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+            .padding(top = 12.dp)
+            .defaultMinSize(minHeight = 250.dp)
     ) {
-        GlassSurface(
-            shape = RoundedCornerShape(22.dp),
-            border = BorderStroke(1.dp, colors.warningAmber.copy(alpha = 0.5f)),
-            modifier = Modifier.fillMaxWidth()
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .defaultMinSize(minHeight = 250.dp)
+                .padding(24.dp),
+            contentAlignment = Alignment.Center
         ) {
-            Column(
-                modifier = Modifier.padding(18.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Text(
-                    text = "Semester Break",
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = colors.warningAmber
-                )
-                Text(
-                    text = "${user.activeTermName ?: "The active semester"} at ${user.collegeName ?: "your college"} has ended. Taking and submitting attendance is paused until your college starts the next semester.",
-                    fontSize = 14.sp,
-                    color = colors.textPrimary,
-                    lineHeight = 20.sp
-                )
-                Text(
-                    text = "Previous semester records remain safely archived and exportable in Past Semesters.",
-                    fontSize = 13.sp,
-                    color = colors.textSecondary,
-                    lineHeight = 18.sp
-                )
-            }
-        }
-        if (onOpenPastSemesters != null) {
-            GlassGlowButton(
-                onClick = onOpenPastSemesters,
-                fillMaxWidth = true,
-                minHeight = 46.dp,
-                shape = RoundedCornerShape(22.dp),
-                glowColor = colors.featureOlderSessions
-            ) {
-                Text(
-                    text = "Open Past Semesters",
-                    fontWeight = FontWeight.SemiBold,
-                    color = colors.textPrimary
-                )
-            }
-        }
-        if (onOpenOlderSessions != null) {
-            GlassGlowButton(
-                onClick = onOpenOlderSessions,
-                fillMaxWidth = true,
-                minHeight = 44.dp,
-                shape = RoundedCornerShape(22.dp),
-                glowColor = colors.primaryPurple
-            ) {
-                Text(
-                    text = "Browse Ended Term Sessions",
-                    fontWeight = FontWeight.Medium,
-                    color = colors.textPrimary
-                )
-            }
+            Text(
+                text = "Semester Ended",
+                fontSize = 22.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = colors.textPrimary
+            )
         }
     }
 }

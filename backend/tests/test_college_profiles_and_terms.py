@@ -333,6 +333,22 @@ async def test_multi_college_isolation_zero_conflicts_and_semester_lifecycle(tmp
             assert me_paused.json()["semester_status"] == "PAUSED"
             assert me_paused.json()["active_term_id"] is None
 
+            # While paused (before new semester starts), read views keep showing ended-semester data
+            paused_hm = await client.get("/api/v1/attendance/student/heatmap", headers={"Authorization": f"Bearer {tok_s_a}"})
+            assert paused_hm.status_code == 200
+            assert paused_hm.json()["summary"]["total_sessions"] == 1
+            paused_students = await client.get(
+                "/api/v1/attendance/teacher/students?program=B.Tech&semester=1",
+                headers={"Authorization": f"Bearer {tok_t_a}"},
+            )
+            assert paused_students.status_code == 200
+            assert paused_students.json()[0]["total_sessions"] == 1
+            paused_my_leaves = await client.get("/api/v1/leave/applications/mine", headers={"Authorization": f"Bearer {tok_s_a}"})
+            assert paused_my_leaves.status_code == 200
+            assert len(paused_my_leaves.json()) == 1
+            paused_courses = await client.get("/api/v1/attendance/courses", headers={"Authorization": f"Bearer {tok_t_a}"})
+            assert [c["course_name"] for c in paused_courses.json()] == ["Alpha Intro CS"]
+
             # Attendance & Leave writes PAUSE (409) in ALPHA
             paused_sess = await client.post(
                 "/api/v1/attendance/sessions",
@@ -402,6 +418,12 @@ async def test_multi_college_isolation_zero_conflicts_and_semester_lifecycle(tmp
             assert fresh_leaves.json() == []
             fresh_heatmap = await client.get("/api/v1/attendance/student/heatmap", headers={"Authorization": f"Bearer {tok_s_a}"})
             assert fresh_heatmap.json()["summary"]["total_sessions"] == 0
+            fresh_students = await client.get(
+                "/api/v1/attendance/teacher/students?program=B.Tech&semester=2",
+                headers={"Authorization": f"Bearer {tok_t_a}"},
+            )
+            assert fresh_students.status_code == 200
+            assert fresh_students.json()[0]["total_sessions"] == 0
             # Library persisted across semester rollover (still holds reserved book copy count 1)
             books_after = await client.get("/api/v1/library/books", headers={"Authorization": f"Bearer {tok_s_a}"})
             assert books_after.json()[0]["available_copies"] == 1

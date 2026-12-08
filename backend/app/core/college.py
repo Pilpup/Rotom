@@ -82,6 +82,39 @@ def require_open_semester(college: College) -> None:
         )
 
 
+async def resolve_college_display_term_id(
+    db: AsyncSession,
+    college: College,
+    requested_term_id: Optional[uuid.UUID] = None,
+) -> Optional[uuid.UUID]:
+    """Resolve the term ID shown in main views: explicit term, active term, or latest ended term."""
+    if requested_term_id is not None:
+        term_ok = (
+            await db.execute(
+                select(AcademicTerm.id).where(
+                    AcademicTerm.id == requested_term_id,
+                    AcademicTerm.college_id == college.id,
+                )
+            )
+        ).scalars().first()
+        if not term_ok:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Semester not found for your college",
+            )
+        return requested_term_id
+    if college.active_term_id is not None:
+        return college.active_term_id
+    return (
+        await db.execute(
+            select(AcademicTerm.id)
+            .where(AcademicTerm.college_id == college.id)
+            .order_by(AcademicTerm.term_number.desc())
+            .limit(1)
+        )
+    ).scalars().first()
+
+
 async def ensure_default_college_and_backfill(db: AsyncSession) -> College:
     """Idempotently create the default ITG college and backfill legacy NULL tenant/term columns."""
     existing_college = (

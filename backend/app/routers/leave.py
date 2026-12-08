@@ -5,7 +5,11 @@ from datetime import datetime, timezone
 from typing import List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
-from app.core.college import get_college_for_user, require_open_semester
+from app.core.college import (
+    get_college_for_user,
+    require_open_semester,
+    resolve_college_display_term_id,
+)
 from app.core.http_cache import conditional_json_response
 from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -137,19 +141,9 @@ async def list_my_leave_applications(
     current_user: User = Depends(require_student),
 ):
     college = await get_college_for_user(db, current_user)
-    target_term_id = term_id or college.active_term_id
+    target_term_id = await resolve_college_display_term_id(db, college, term_id)
     if target_term_id is None:
         return conditional_json_response(request, [], List[LeaveApplicationResponse])
-    if term_id is not None:
-        term_ok = (
-            await db.execute(
-                select(AcademicTerm.id).where(
-                    AcademicTerm.id == term_id, AcademicTerm.college_id == college.id
-                )
-            )
-        ).scalars().first()
-        if not term_ok:
-            raise HTTPException(status_code=404, detail="Semester not found for your college")
 
     res = await db.execute(
         select(LeaveApplication)
@@ -198,19 +192,9 @@ async def list_department_leave_applications(
             detail="Only the HOD can view leave applications",
         )
     college = await get_college_for_user(db, current_user)
-    target_term_id = term_id or college.active_term_id
+    target_term_id = await resolve_college_display_term_id(db, college, term_id)
     if target_term_id is None:
         return conditional_json_response(request, [], List[LeaveApplicationResponse])
-    if term_id is not None:
-        term_ok = (
-            await db.execute(
-                select(AcademicTerm.id).where(
-                    AcademicTerm.id == term_id, AcademicTerm.college_id == college.id
-                )
-            )
-        ).scalars().first()
-        if not term_ok:
-            raise HTTPException(status_code=404, detail="Semester not found for your college")
 
     department = _normalize_department(current_user.department)
     if not department and user_role != "DEVELOPER":

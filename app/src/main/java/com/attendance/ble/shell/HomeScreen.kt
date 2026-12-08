@@ -52,7 +52,6 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.EventAvailable
 import androidx.compose.material.icons.filled.CalendarMonth
-import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Info
@@ -204,13 +203,6 @@ fun HomeScreen(
                     if (user != null) onNavigate(LibraryDashboardCard.NAV_ROUTE) else onNavigate("auth")
                 }
             )
-            if (user != null) {
-                add(
-                    FeatureItem("Past Semesters", Icons.Default.DateRange, colors.featureOlderSessions) {
-                        onNavigate("past_semesters")
-                    }
-                )
-            }
             add(
                 FeatureItem("Account", Icons.Default.Person, colors.featureAccount) {
                     if (user != null) {
@@ -303,32 +295,6 @@ fun HomeScreen(
                     }
                 }
             )
-
-            if (user?.isSemesterPaused() == true) {
-                GlassSurface(
-                    shape = RoundedCornerShape(22.dp),
-                    border = BorderStroke(1.dp, colors.warningAmber.copy(alpha = 0.5f)),
-                    onClick = { onNavigate("past_semesters") },
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-                        verticalArrangement = Arrangement.spacedBy(3.dp)
-                    ) {
-                        Text(
-                            text = "Semester Break • ${user.activeTermName ?: "Term Ended"}",
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = colors.warningAmber
-                        )
-                        Text(
-                            text = "Attendance & leave actions are paused. Library stays open, and past semester archives are ready to export.",
-                            fontSize = 12.5.sp,
-                            color = colors.textSecondary
-                        )
-                    }
-                }
-            }
 
             // Campus features card group rendered as connected slices so pressing/holding
             // any item shrinks that slice horizontally inside the island (matching Older Sessions).

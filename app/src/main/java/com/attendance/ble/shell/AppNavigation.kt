@@ -45,8 +45,7 @@ import kotlinx.coroutines.withContext
 @Composable
 fun AppNavigation(
     viewModel: AttendanceViewModel,
-    callbacks: AttendanceScreenCallbacks,
-    onShareFile: (content: String, fileName: String, mimeType: String, subject: String, chooserTitle: String) -> Unit = { _, _, _, _, _ -> }
+    callbacks: AttendanceScreenCallbacks
 ) {
     val leaveViewModel: LeaveViewModel = composeViewModel()
     var destination by rememberSaveable {
@@ -54,13 +53,13 @@ fun AppNavigation(
     }
     val sessionState by SessionManager.default.state.collectAsState()
     val user = (sessionState as? SessionState.Authenticated)?.user
-    var lastObservedTermId by rememberSaveable { mutableStateOf<String?>(null) }
+    var lastObservedTermKey by rememberSaveable { mutableStateOf<String?>(null) }
 
     LaunchedEffect(user?.id) {
         if (user == null) {
             leaveViewModel.clearState()
             LibraryCatalogStore.clearCache()
-            lastObservedTermId = null
+            lastObservedTermKey = null
         } else {
             withContext(Dispatchers.IO) {
                 CollegeRepository.default.refreshMyCollegeAndSyncSession()
@@ -68,15 +67,18 @@ fun AppNavigation(
         }
     }
 
-    LaunchedEffect(user?.activeTermId) {
-        val currentTermId = user?.activeTermId
-        if (user != null && currentTermId != null) {
-            if (lastObservedTermId != null && lastObservedTermId != currentTermId) {
-                viewModel.clearTermScopedState()
-                leaveViewModel.clearState()
-            }
-            lastObservedTermId = currentTermId
+    LaunchedEffect(user?.collegeId, user?.activeTermId) {
+        val currentUser = user ?: return@LaunchedEffect
+        val currentKey = "${currentUser.collegeId}:${currentUser.activeTermId ?: "paused"}"
+        if (currentUser.activeTermId != null &&
+            lastObservedTermKey != null &&
+            lastObservedTermKey != currentKey
+        ) {
+            // Only clear ended-term data from memory once a fresh semester starts
+            viewModel.clearTermScopedState()
+            leaveViewModel.clearState()
         }
+        lastObservedTermKey = currentKey
     }
 
     // Route unauthenticated users away from feature screens, allowing home and auth navigation
@@ -84,7 +86,7 @@ fun AppNavigation(
         user != null -> if (destination == Destination.AUTH) Destination.HOME else destination
         destination == Destination.ATTENDANCE || destination == Destination.MY_ATTENDANCE ||
         destination == Destination.LIBRARY || destination == Destination.LEAVE ||
-        destination == Destination.LEAVE_APPROVALS || destination == Destination.PAST_SEMESTERS -> Destination.AUTH
+        destination == Destination.LEAVE_APPROVALS -> Destination.AUTH
         else -> destination
     }
 
@@ -176,7 +178,6 @@ fun AppNavigation(
                                 route == AttendanceDashboardCard.MY_ATTENDANCE_ROUTE -> Destination.MY_ATTENDANCE
                                 route == "leave_application" -> Destination.LEAVE
                                 route == "leave_approvals" -> Destination.LEAVE_APPROVALS
-                                route == "past_semesters" -> Destination.PAST_SEMESTERS
                                 else -> Destination.HOME
                             }
                         },
@@ -238,8 +239,7 @@ fun AppNavigation(
                         viewModel = viewModel,
                         callbacks = callbacks,
                         onBack = handleBack,
-                        leaveViewModel = leaveViewModel,
-                        onOpenPastSemesters = { destination = Destination.PAST_SEMESTERS }
+                        leaveViewModel = leaveViewModel
                     )
                 } else {
                     destination = Destination.HOME
@@ -305,22 +305,9 @@ fun AppNavigation(
                 } else {
                     destination = Destination.HOME
                 }
-
-                Destination.PAST_SEMESTERS -> if (user != null) {
-                    BackHandler(enabled = effectiveDestination == Destination.PAST_SEMESTERS) {
-                        destination = Destination.HOME
-                    }
-                    PastSemestersScreen(
-                        user = user,
-                        onBack = { destination = Destination.HOME },
-                        onShareExport = onShareFile
-                    )
-                } else {
-                    destination = Destination.HOME
-                }
             }
         }
     }
 }
 
-private enum class Destination { HOME, AUTH, ATTENDANCE, MY_ATTENDANCE, LIBRARY, LEAVE, LEAVE_APPROVALS, PAST_SEMESTERS }
+private enum class Destination { HOME, AUTH, ATTENDANCE, MY_ATTENDANCE, LIBRARY, LEAVE, LEAVE_APPROVALS }

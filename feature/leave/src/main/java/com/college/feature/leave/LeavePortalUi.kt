@@ -292,8 +292,32 @@ fun LeaveApplicationForm(
     val currentUser = (sessionState as? SessionState.Authenticated)?.user
     val isSemesterPaused = currentUser?.isSemesterPaused() == true
 
-    val canSubmit = !isSemesterPaused &&
-            fromMillis != null && toMillis != null &&
+    if (isSemesterPaused) {
+        GlassSurface(
+            shape = RoundedCornerShape(22.dp),
+            modifier = modifier
+                .fillMaxWidth()
+                .defaultMinSize(minHeight = 260.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = 260.dp)
+                    .padding(24.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "Semester Ended",
+                    fontSize = 22.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = AppTheme.colors.textPrimary
+                )
+            }
+        }
+        return
+    }
+
+    val canSubmit = fromMillis != null && toMillis != null &&
             overlapWith == null &&
             reasonTrimmed.length >= MIN_REASON_LENGTH &&
             reason.length <= MAX_REASON_LENGTH &&
@@ -303,21 +327,6 @@ fun LeaveApplicationForm(
         modifier = modifier,
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        if (isSemesterPaused) {
-            GlassSurface(
-                shape = RoundedCornerShape(22.dp),
-                border = BorderStroke(1.dp, AppTheme.colors.warningAmber.copy(alpha = 0.5f)),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text(
-                    text = "${currentUser?.activeTermName ?: "Semester"} has ended. New leave applications are paused until the next semester starts.",
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = AppTheme.colors.warningAmber,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
-                )
-            }
-        }
         GlassSurface(
             shape = RoundedCornerShape(22.dp),
             modifier = Modifier.fillMaxWidth()

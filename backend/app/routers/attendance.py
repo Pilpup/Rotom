@@ -43,6 +43,7 @@ from app.core.college import (
     get_college_by_code_or_default,
     get_college_for_user,
     require_open_semester,
+    resolve_college_display_term_id,
 )
 from app.core.security import (
     get_current_user,
@@ -600,19 +601,9 @@ async def list_courses(
     else:
         college = await get_college_by_code_or_default(db, college_code)
 
-    target_term_id = term_id or college.active_term_id
+    target_term_id = await resolve_college_display_term_id(db, college, term_id)
     if target_term_id is None:
         return conditional_json_response(request, [], List[CourseResponse])
-    if term_id is not None:
-        term_ok = (
-            await db.execute(
-                select(AcademicTerm.id).where(
-                    AcademicTerm.id == term_id, AcademicTerm.college_id == college.id
-                )
-            )
-        ).scalars().first()
-        if not term_ok:
-            raise HTTPException(status_code=404, detail="Semester not found for your college")
 
     query = (
         select(Course)
@@ -898,19 +889,9 @@ async def list_teacher_sessions_history(
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only instructors can view session history")
 
     college = await get_college_for_user(db, current_user)
-    target_term_id = term_id or college.active_term_id
+    target_term_id = await resolve_college_display_term_id(db, college, term_id)
     if target_term_id is None:
         return conditional_json_response(request, [], List[AttendanceSessionSummaryResponse])
-    if term_id is not None:
-        term_ok = (
-            await db.execute(
-                select(AcademicTerm.id).where(
-                    AcademicTerm.id == term_id, AcademicTerm.college_id == college.id
-                )
-            )
-        ).scalars().first()
-        if not term_ok:
-            raise HTTPException(status_code=404, detail="Semester not found for your college")
 
     session_term_filter = (
         or_(AttendanceSession.term_id == target_term_id, AttendanceSession.term_id.is_(None))
@@ -2437,7 +2418,7 @@ async def get_student_attendance_heatmap(
     current_user: User = Depends(require_student),
 ):
     college = await get_college_for_user(db, current_user)
-    target_term_id = term_id or college.active_term_id
+    target_term_id = await resolve_college_display_term_id(db, college, term_id)
     if target_term_id is None:
         target_tz, tz_label = _resolve_student_timezone(
             tz, tz_offset_minutes, default_tz_name=college.timezone or "Asia/Kolkata"
@@ -2462,16 +2443,6 @@ async def get_student_attendance_heatmap(
             course_views={},
         )
         return conditional_json_response(request, empty, StudentHeatmapResponse)
-    if term_id is not None:
-        term_ok = (
-            await db.execute(
-                select(AcademicTerm.id).where(
-                    AcademicTerm.id == term_id, AcademicTerm.college_id == college.id
-                )
-            )
-        ).scalars().first()
-        if not term_ok:
-            raise HTTPException(status_code=404, detail="Semester not found for your college")
 
     heatmap = await _build_student_heatmap_for_user(
         db=db,
@@ -2498,17 +2469,7 @@ async def get_teacher_class_students(
     current_user: User = Depends(require_teacher),
 ):
     college = await get_college_for_user(db, current_user)
-    target_term_id = term_id or college.active_term_id
-    if term_id is not None:
-        term_ok = (
-            await db.execute(
-                select(AcademicTerm.id).where(
-                    AcademicTerm.id == term_id, AcademicTerm.college_id == college.id
-                )
-            )
-        ).scalars().first()
-        if not term_ok:
-            raise HTTPException(status_code=404, detail="Semester not found for your college")
+    target_term_id = await resolve_college_display_term_id(db, college, term_id)
 
     prog_key = _program_key(program)
     dept_key = _dept_key(department) if (department or "").strip() else ""
@@ -2653,7 +2614,7 @@ async def get_teacher_student_heatmap(
     if not student:
         raise HTTPException(status_code=404, detail="Student not found")
 
-    target_term_id = term_id or college.active_term_id
+    target_term_id = await resolve_college_display_term_id(db, college, term_id)
     if target_term_id is None:
         target_tz, tz_label = _resolve_student_timezone(
             tz, tz_offset_minutes, default_tz_name=college.timezone or "Asia/Kolkata"
@@ -2678,16 +2639,6 @@ async def get_teacher_student_heatmap(
             course_views={},
         )
         return conditional_json_response(request, empty, StudentHeatmapResponse)
-    if term_id is not None:
-        term_ok = (
-            await db.execute(
-                select(AcademicTerm.id).where(
-                    AcademicTerm.id == term_id, AcademicTerm.college_id == college.id
-                )
-            )
-        ).scalars().first()
-        if not term_ok:
-            raise HTTPException(status_code=404, detail="Semester not found for your college")
 
     heatmap = await _build_student_heatmap_for_user(
         db=db,

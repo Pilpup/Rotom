@@ -279,19 +279,7 @@ class MainActivity : ComponentActivity() {
                                 .imePadding(),
                             color = Color.Transparent
                         ) {
-                            AppNavigation(
-                                viewModel = viewModel,
-                                callbacks = shellCallbacks,
-                                onShareFile = { content, fileName, mimeType, subject, chooserTitle ->
-                                    shareFile(
-                                        content = content,
-                                        fileName = fileName,
-                                        mimeType = mimeType,
-                                        subject = subject,
-                                        chooserTitle = chooserTitle
-                                    )
-                                }
-                            )
+                            AppNavigation(viewModel = viewModel, callbacks = shellCallbacks)
                         }
 
                         // Soft ambient-occlusion edge fades behind system status & navigation bars
