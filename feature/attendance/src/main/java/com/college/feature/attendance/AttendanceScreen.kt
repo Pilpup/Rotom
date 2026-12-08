@@ -37,9 +37,9 @@ import com.college.core.model.User
 import com.college.core.network.model.RegisterRequest
 import com.college.core.ui.components.CollapsingHeaderScaffold
 import com.college.core.ui.components.GlassDivider
-import com.college.core.ui.components.GlassGlowButton
 import com.college.core.ui.components.GlassPullToRefreshContainer
 import com.college.core.ui.components.GlassSurface
+import com.college.core.ui.components.SemesterEndedIsland
 import com.college.core.ui.components.TopDangerAmbientOverlay
 import com.college.core.ui.components.rememberCollapsingHeaderState
 import com.college.core.ui.theme.AppTheme
@@ -288,7 +288,6 @@ fun AttendanceScreen(
         }
 
         val isOlderSessionsList = isTeacherPrivileged &&
-            !user.isSemesterPaused() &&
             viewModel.teacherViewMode == TeacherViewMode.OLDER_SESSIONS &&
             viewModel.selectedSessionForDetails == null &&
             !viewModel.isSessionActive &&
@@ -338,9 +337,8 @@ fun AttendanceScreen(
                     ) {
             when {
                 isTeacherPrivileged && user.isSemesterPaused() &&
-                    (viewModel.teacherViewMode == TeacherViewMode.TAKE_ATTENDANCE ||
-                        viewModel.teacherViewMode == TeacherViewMode.OLDER_SESSIONS) -> {
-                    SemesterPausedCardContent()
+                    viewModel.teacherViewMode == TeacherViewMode.TAKE_ATTENDANCE -> {
+                    SemesterEndedIsland(modifier = Modifier.padding(top = 12.dp))
                 }
 
                 isTeacherPrivileged -> {
@@ -858,35 +856,8 @@ private fun SemesterPausedAttendanceView(
                     .padding(horizontal = 16.dp)
             ) {
                 Spacer(modifier = Modifier.height(headerSpacerHeight))
-                SemesterPausedCardContent()
+                SemesterEndedIsland(modifier = Modifier.padding(top = 12.dp))
             }
-        }
-    }
-}
-
-@Composable
-private fun SemesterPausedCardContent() {
-    val colors = AppTheme.colors
-    GlassSurface(
-        shape = RoundedCornerShape(22.dp),
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(top = 12.dp)
-            .defaultMinSize(minHeight = 250.dp)
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .defaultMinSize(minHeight = 250.dp)
-                .padding(24.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            Text(
-                text = "Semester Ended",
-                fontSize = 22.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = colors.textPrimary
-            )
         }
     }
 }

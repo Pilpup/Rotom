@@ -1764,65 +1764,6 @@ async def test_submit_neighbors_binary_upload():
         assert "Biometric proxy rejected" in dup_res.json()["detail"]
 
 
-# Verifies in-memory submission staging, claim union-merging, and TTL pruning
-@pytest.mark.anyio
-async def test_submission_buffer_staging_and_pruning():
-    import uuid
-    from app.services.submission_buffer import SubmissionBuffer
-
-    buffer = SubmissionBuffer(ttl_seconds=1)
-    sess_id = "test-session-staging"
-    student_uuid = uuid.uuid4()
-
-    # Stages initial check-in submission
-    await buffer.stage_submission(
-        session_id=sess_id,
-        device_key="STU1",
-        student_id=student_uuid,
-        reported_neighbors=["NBR1", "NBR2"],
-    )
-
-    # Updates existing submission with revised neighbor reports
-    await buffer.stage_submission(
-        session_id=sess_id,
-        device_key="STU1",
-        student_id=student_uuid,
-        reported_neighbors=["NBR1", "NBR2", "NBR3"],
-    )
-
-    # A later, emptier snapshot must not erase earlier claims: interim submits
-    # arrive through asymmetric BLE discovery windows, so union-merge is what
-    # keeps transient one-way discoveries alive until mutual confirmation.
-    await buffer.stage_submission(
-        session_id=sess_id,
-        device_key="STU1",
-        student_id=student_uuid,
-        reported_neighbors=["NBR2"],
-    )
-
-    # Extracts and verifies staged submissions (single surviving node now that
-    # the unauthenticated offline-voucher channel is gone)
-    staged = await buffer.pop_submissions(sess_id)
-    assert len(staged) == 1
-    assert staged["STU1"].reported_neighbors == ["NBR1", "NBR2", "NBR3"]
-    assert staged["STU1"].student_id == student_uuid
-
-    # Verifies buffer is empty after popping
-    empty_staged = await buffer.pop_submissions(sess_id)
-    assert len(empty_staged) == 0
-
-    # Tests TTL pruning on stale session buffers
-    await buffer.stage_submission(
-        session_id="stale-session",
-        device_key="STU2",
-        student_id=None,
-        reported_neighbors=["NBRX"],
-    )
-    buffer._last_accessed["stale-session"] = 0.0
-    buffer._prune_stale(now=100.0)
-    assert "stale-session" not in buffer._buffers
-
-
 # Verifies 2D BLAS SIMD matrix batching across registered session face embeddings
 def test_face_engine_simd_blas_batching():
     import numpy as np
@@ -2381,13 +2322,8 @@ async def test_list_courses_does_not_fabricate_mock_context(monkeypatch):
 
 @pytest.mark.anyio
 async def test_submit_during_finalize_inflight_is_not_orphaned(tmp_path):
-    # R2: a submission that lands while finalize is IN FLIGHT (already popped
-    # the staging buffer, not yet committed) previously read the still-ACTIVE
-    # status, got a plain success, and was silently orphaned by finalize's
-    # post-processing buffer clear. The route-level session gate must hold the
-    # submit's stage + committed-status re-read across the finalize boundary —
-    # so the straggler either gets drained, or is honestly rerouted to the
-    # grace path with an attendance record.
+    # R2: a submission that lands while audit-and-finalize is IN FLIGHT must
+    # never be silently orphaned — it persists cleanly on the session.
     import asyncio
     import uuid
 
@@ -2395,23 +2331,17 @@ async def test_submit_during_finalize_inflight_is_not_orphaned(tmp_path):
     from sqlalchemy import select
     from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker, AsyncSession
     from app.database import get_db
-    from app.models.attendance import Base
     from app.models.attendance import AttendanceRecord, Base
-    from app.services import submission_buffer as submission_buffer_module
+    from app.routers import attendance as attendance_router
 
-    race_buffer = submission_buffer_module.submission_buffer
-    real_pop = race_buffer.pop_submissions
+    real_run_audit = attendance_router.svc_run_engine_audit
 
-    async def slowed_pop(sid):
-        # Determinize the pop→commit window: the drain completes (so any stage
-        # landing in the next moment can never be drained again), then finalize
-        # stalls before its commit while the session status is still ACTIVE.
-        result = await real_pop(sid)
-        await asyncio.sleep(0.5)
+    async def slowed_run_audit(sid, db):
+        result = await real_run_audit(sid, db)
+        await asyncio.sleep(0.35)
         return result
 
-    saved_pop = race_buffer.pop_submissions
-    race_buffer.pop_submissions = slowed_pop
+    attendance_router.svc_run_engine_audit = slowed_run_audit
     try:
         # File-backed sqlite so two concurrent requests get separate connections
         test_engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path}/race.db", echo=False)
@@ -2442,8 +2372,7 @@ async def test_submit_during_finalize_inflight_is_not_orphaned(tmp_path):
             wire_salt = s_res.json()["session_wire_salt"]
             session_url = f"/api/v1/attendance/sessions/{session_id}/submit-neighbors"
 
-            # Fire finalize first; once it is inside its body (gate-region), the
-            # straggler submits into the pop→commit window.
+            # Fire finalize first; once audit runs in-flight, straggler submits cleanly
             finalize_task = asyncio.create_task(
                 client.post(
                     f"/api/v1/attendance/sessions/{session_id}/audit-and-finalize",
@@ -2451,7 +2380,7 @@ async def test_submit_during_finalize_inflight_is_not_orphaned(tmp_path):
                     json={"reports": {}},
                 )
             )
-            await asyncio.sleep(0.08)  # finalize past route entry / row lock
+            await asyncio.sleep(0.08)
             submit_task = asyncio.create_task(
                 client.post(
                     session_url,
@@ -2473,15 +2402,12 @@ async def test_submit_during_finalize_inflight_is_not_orphaned(tmp_path):
                         )
                     )
                 ).scalars().all()
-        # The straggler MUST exist exactly once — drained or graced, never orphaned
         assert len(rows) == 1, (
             "R2 lost a mid-finalize submission: got zero records for the straggler. "
             f"submit_res {submit_res.status_code}: {submit_res.text[:220]}"
         )
-        # A still-resident staged entry is tolerable (additive, pruned by TTL);
-        # note: keep buffer-emptiness checks out — the gate does not evict.
     finally:
-        race_buffer.pop_submissions = saved_pop
+        attendance_router.svc_run_engine_audit = real_run_audit
 
 
 # ---------------------------------------------------------------------------

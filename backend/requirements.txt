@@ -5,8 +5,9 @@
 #
 # Local dev (uv): uv venv --python 3.11 .venv && uv pip install -r requirements.txt
 # Pillow is a runtime dependency: profile photos are cropped/re-encoded server-side.
-# Test-only extras NOT shipped in the image (restore before running pytest):
-#   pytest, onnxruntime==1.31.1
+# Test-only extras NOT shipped in the image:
+#   pytest
+onnxruntime==1.31.1
 fastapi==0.159.0
 uvicorn[standard]==0.54.0
 sqlalchemy[asyncio]==2.1.6

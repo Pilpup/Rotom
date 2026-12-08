@@ -1,7 +1,6 @@
 package com.college.core.ui.components
 
 import android.graphics.Bitmap
-import android.graphics.Paint
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
@@ -28,7 +27,6 @@ import kotlin.math.sqrt
 import kotlin.random.Random
 
 private const val ROOT_BLOB_PIXELS = 256
-private const val SOFT_BLOB_PIXELS = 128
 private const val NOISE_PIXELS = 128
 private const val GRADIENT_WIDTH = 64
 private const val SCRIM_PIXELS = 512
@@ -210,12 +208,9 @@ private fun buildGrain(maxAlphaByte: Int, seed: Int): ImageBitmap {
     return bitmap.asImageBitmap()
 }
 
-// Process-lifetime grain overlays shared across all Crystal GlassSurface and background instances.
-// Never evicted so ShaderBrushes always reference live bitmaps.
+// Process-lifetime grain overlay shared across background surfaces.
+// Never evicted so ShaderBrushes always reference a live bitmap.
 internal object GlassStaticAssets {
-    val glassGrainBrush: ShaderBrush by lazy {
-        ShaderBrush(ImageShader(buildGrain(22, 99), TileMode.Repeated, TileMode.Repeated))
-    }
     val bgNoiseBrush: ShaderBrush by lazy {
         ShaderBrush(ImageShader(buildGrain(18, 1337), TileMode.Repeated, TileMode.Repeated))
     }
@@ -233,10 +228,7 @@ internal class PaletteMeshAssets(
     val nodeColors: List<Color>,
     val scrimColor: Color,
     val rootBlobs: List<ImageBitmap>,
-    val softBlobs: List<ImageBitmap>,
-    val ultraSoftBlobs: List<ImageBitmap>,
     val rootBase: ImageBitmap,
-    val glassBase: ImageBitmap,
     val scrim: ImageBitmap,
     val dividerColor: Color,
     val accentColor: Color
@@ -274,7 +266,6 @@ internal object GlassRenderCache {
             Color(mixArgb(second.toArgb(), third.toArgb(), 0.5f))
         )
 
-        val fieldBase = Color(mixArgb(colors.surface.toArgb(), Color.White.toArgb(), 0.10f))
         val scrimBase = Color(
             mixArgb(
                 colors.background.toArgb(),
@@ -298,10 +289,7 @@ internal object GlassRenderCache {
             nodeColors = nodeColors,
             scrimColor = scrimBase,
             rootBlobs = nodeColors.map { buildGaussianBlob(it, ROOT_BLOB_PIXELS, falloff = 3.0f, peakAlpha = 0.92f) },
-            softBlobs = nodeColors.map { buildGaussianBlob(it, SOFT_BLOB_PIXELS, falloff = 2.4f, peakAlpha = 0.72f) },
-            ultraSoftBlobs = nodeColors.map { buildGaussianBlob(it, SOFT_BLOB_PIXELS, falloff = 1.45f, peakAlpha = 0.55f) },
             rootBase = buildGradientBase(nodeColors, colors.background),
-            glassBase = buildGradientBase(nodeColors, fieldBase),
             scrim = buildScrim(scrimBase),
             dividerColor = dividerColor,
             accentColor = accentColor

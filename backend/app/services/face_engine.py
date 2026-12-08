@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import base64
 import logging
+import math
 import os
 import queue
 import threading
@@ -52,14 +53,24 @@ MAX_FLAGGED_PAIRS_PER_SESSION = 50
 MAX_IMAGE_DIMENSION = 640
 
 
+_clahe_local = threading.local()
+
+
+def _get_thread_clahe():
+    clahe = getattr(_clahe_local, "clahe", None)
+    if clahe is None:
+        clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
+        _clahe_local.clahe = clahe
+    return clahe
+
+
 # Lifts local contrast in shadows via CLAHE on the L channel of Lab: a strongly
 # backlit or dimly lit face can fall below the detector's score threshold as a
 # dark silhouette, despite the face being genuinely present.
 def _rescue_dark_image(img: np.ndarray) -> np.ndarray:
     lab = cv2.cvtColor(img, cv2.COLOR_BGR2LAB)
     l_channel, a_channel, b_channel = cv2.split(lab)
-    clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
-    lifted = clahe.apply(l_channel)
+    lifted = _get_thread_clahe().apply(l_channel)
     return cv2.cvtColor(cv2.merge((lifted, a_channel, b_channel)), cv2.COLOR_LAB2BGR)
 
 
@@ -130,7 +141,6 @@ class FaceMatchingEngine:
         self.recognizer_path = recognizer_path or SFACE_MODEL_PATH
         self.detector: Optional[cv2.FaceDetectorYN] = None
         self.recognizer: Optional[cv2.FaceRecognizerSF] = None
-        self.ort_recognizer_session = None
         # F1: active embedding head ("sface" 128-d legacy, "arcface" 512-d).
         # All consumers (registry matrices, similarity) are dim-agnostic and
         # read this, so swapping the head never desyncs vector widths.
@@ -225,20 +235,6 @@ class FaceMatchingEngine:
                 num_cores = os.cpu_count() or 1
                 ort_threads = max(1, min(2, num_cores // max(1, self._pool_workers)))
 
-                # Initializes optimized ONNX Runtime session if library is installed
-                if ORT_AVAILABLE and ort is not None:
-                    try:
-                        opts = ort.SessionOptions()
-                        opts.log_severity_level = 3
-                        opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
-                        opts.intra_op_num_threads = ort_threads
-                        providers = ["CUDAExecutionProvider", "CPUExecutionProvider"] if self.execution_provider == "CUDA" else ["CPUExecutionProvider"]
-                        self.ort_recognizer_session = ort.InferenceSession(self.recognizer_path, opts, providers=providers)
-                        logger.info(f"[FaceEngine] Initialized ONNX Runtime session with providers: {self.ort_recognizer_session.get_providers()}")
-                    except Exception as e:
-                        logger.warning(f"[FaceEngine] Could not initialize ONNX Runtime session: {e}")
-                        self.ort_recognizer_session = None
-
                 # F1: ArcFace 512-d recognition head. Fail-closed — on any load
                 # problem we stay on SFace rather than degrade silently.
                 if ORT_AVAILABLE and ort is not None and os.path.exists(ARCFACE_MODEL_PATH):
@@ -276,7 +272,7 @@ class FaceMatchingEngine:
             "execution_provider": self.execution_provider,
             "cv2_threads": cv2.getNumThreads(),
             "onnxruntime_available": ORT_AVAILABLE,
-            "onnxruntime_providers": self.ort_recognizer_session.get_providers() if self.ort_recognizer_session else [],
+            "onnxruntime_providers": self.ort_arcface_session.get_providers() if self.ort_arcface_session else [],
             "cuda_available": (hasattr(cv2, "cuda") and cv2.cuda.getCudaEnabledDeviceCount() > 0),
             "opencl_available": cv2.ocl.haveOpenCL(),
         }
@@ -307,9 +303,6 @@ class FaceMatchingEngine:
                 img = cv2.resize(img, (int(w * scale), int(h * scale)), interpolation=cv2.INTER_AREA)
                 h, w = img.shape[:2]
 
-            spatial_std = float(np.mean(np.std(img, axis=(0, 1))))
-            is_synthetic = spatial_std < 1.0
-
             if self.detector is not None and self.recognizer is not None:
                 with self._acquire_detector() as det:
                     def run_detection(image: np.ndarray):
@@ -321,12 +314,14 @@ class FaceMatchingEngine:
 
                     # Special-case synthetic single-color images only during automated pytest runs
                     is_testing = is_test_environment()
-                    if (faces is None or len(faces) == 0) and is_synthetic and is_testing:
-                        mean_colors = np.mean(img, axis=(0, 1)).astype(np.float32)
-                        tiled = np.tile(mean_colors, self.embed_dim)[: self.embed_dim]
-                        norm = np.linalg.norm(tiled)
-                        emb = tiled / norm if norm > 1e-6 else np.ones(self.embed_dim, dtype=np.float32) / np.sqrt(self.embed_dim)
-                        return FaceCapture(True, emb.reshape(1, self.embed_dim), "Synthetic test face verified")
+                    if (faces is None or len(faces) == 0) and is_testing:
+                        spatial_std = float(np.mean(np.std(img, axis=(0, 1))))
+                        if spatial_std < 1.0:
+                            mean_colors = np.mean(img, axis=(0, 1)).astype(np.float32)
+                            tiled = np.tile(mean_colors, self.embed_dim)[: self.embed_dim]
+                            norm = np.linalg.norm(tiled)
+                            emb = tiled / norm if norm > 1e-6 else np.ones(self.embed_dim, dtype=np.float32) / np.sqrt(self.embed_dim)
+                            return FaceCapture(True, emb.reshape(1, self.embed_dim), "Synthetic test face verified")
 
                     # Exposure rescue (one bounded attempt): a strongly backlit or dim
                     # frame can sit below the detector's score threshold as a dark
@@ -359,10 +354,15 @@ class FaceMatchingEngine:
                     feature = self._arcface_feature(aligned_face)
 
                 gray = cv2.cvtColor(aligned_face, cv2.COLOR_BGR2GRAY)
-                landmarks = np.asarray(primary_face[5:15], dtype=np.float64)
-                eye_mid_x = (landmarks[0] + landmarks[2]) / 2.0 if landmarks.size >= 5 else 0.0
-                interocular = abs(landmarks[2] - landmarks[0]) if landmarks.size >= 3 else 0.0
-                yaw_proxy = abs(landmarks[4] - eye_mid_x) / max(interocular, 1e-3) if landmarks.size >= 5 else 0.0
+                # YuNet indices [4:14] = (right_eye_x, right_eye_y, left_eye_x, left_eye_y, nose_x, nose_y, ...), [14] = confidence.
+                landmarks = np.asarray(primary_face[4:14], dtype=np.float64)
+                if landmarks.size >= 5:
+                    rx, ry, lx, ly, nx = landmarks[0], landmarks[1], landmarks[2], landmarks[3], landmarks[4]
+                    eye_mid_x = (rx + lx) / 2.0
+                    interocular = math.hypot(lx - rx, ly - ry)
+                    yaw_proxy = abs(nx - eye_mid_x) / max(interocular, 1e-3)
+                else:
+                    yaw_proxy = 0.0
                 remark = "Human face verified and aligned (exposure-rescued)" if was_rescued else "Human face verified and aligned"
                 return FaceCapture(
                     True, feature, remark,
@@ -382,8 +382,8 @@ class FaceMatchingEngine:
             logger.error(f"[FaceEngine] Error processing face: {e}")
             return FaceCapture(False, remark=f"Error processing face: {e}")
 
-    # Runs the ArcFace head on an aligned 112x112 BGR crop: InsightFace
-    # preprocessing (x - 127.5) / 127.5, NCHW layout, BGR channel order.
+    # Runs the ArcFace head on an aligned 112x112 crop: InsightFace
+    # preprocessing (x - 127.5) / 127.5, NCHW layout, RGB channel order (swapRB=True).
     # Returns an L2-normalized (1, embed_dim) float32 row.
     def _arcface_feature(self, aligned_face: np.ndarray) -> np.ndarray:
         blob = cv2.dnn.blobFromImage(
@@ -391,7 +391,7 @@ class FaceMatchingEngine:
             scalefactor=1.0 / 127.5,
             size=ARCFACE_INPUT_SIZE,
             mean=(127.5, 127.5, 127.5),
-            swapRB=False,
+            swapRB=True,
         )
         input_name = self._arcface_input_name or self.ort_arcface_session.get_inputs()[0].name
         out = self.ort_arcface_session.run(None, {input_name: blob})[0]
@@ -477,8 +477,8 @@ class SessionFaceRegistry:
         # Embedding width of the active head (128 SFace, 512 ArcFace) — every
         # matrix/row below is sized from this, never a literal.
         self._dim = self.engine.embed_dim
-        # Serializes registry read-modify-write across worker threads
-        self._registry_lock = threading.Lock()
+        # Serializes registry read-modify-write across worker threads (RLock allows safe re-entry during stale pruning)
+        self._registry_lock = threading.RLock()
         # session_id -> { student_key: {"embedding": np.ndarray, "roll": str, "flagged": bool, "image_b64": Optional[str]} }
         self._registry: dict[str, dict[str, dict]] = {}
         # session_id -> list of duplicate match dictionaries for instructor review
@@ -537,15 +537,18 @@ class SessionFaceRegistry:
         buf[expected_prev_count] = vec
         self._session_matrices[session_id] = buf[: expected_prev_count + 1]
 
-    # Evicts in-memory session registries inactive for more than 24 hours
-    def _prune_stale_sessions(self) -> None:
+    def _prune_stale_sessions_locked(self) -> None:
         now = time.time()
         stale_ids = [
             sid for sid, ts in self._session_timestamps.items()
             if now - ts > SESSION_TTL_SECONDS
         ]
         for sid in stale_ids:
-            self.clear_session(sid)
+            self._clear_session_locked(sid)
+
+    def _prune_stale_sessions(self) -> None:
+        with self._registry_lock:
+            self._prune_stale_sessions_locked()
 
     # Registers incoming face photo, checks for duplicates, and enforces privacy purging
     def register_and_check(
@@ -561,13 +564,7 @@ class SessionFaceRegistry:
     ) -> FaceCheckResult:
         raw_bytes: Optional[bytes] = None
         try:
-            if embedding is not None:
-                # F1: caller already ran extraction once (enrollment pre-check);
-                # reuse it instead of paying a second inference.
-                has_face = True
-                remarks = "Pre-verified embedding"
-            elif face_bytes is not None:
-                # Rejects oversized raw image bytes to prevent memory exhaustion
+            if face_bytes is not None:
                 if len(face_bytes) > MAX_PAYLOAD_BYTES:
                     return FaceCheckResult(
                         is_duplicate=False,
@@ -576,29 +573,30 @@ class SessionFaceRegistry:
                     )
                 raw_bytes = face_bytes
             elif face_base64:
-                # Strip data URI prefix and trim whitespace
                 clean_b64 = face_base64.strip()
                 if "," in clean_b64:
                     clean_b64 = clean_b64.split(",", 1)[1].strip()
-
-                # Rejects oversized image payloads to prevent memory exhaustion
                 if len(clean_b64) > MAX_PAYLOAD_BYTES:
                     return FaceCheckResult(
                         is_duplicate=False,
                         has_human_face=False,
                         remarks=f"REJECTED: Face image payload exceeds maximum allowed size ({MAX_PAYLOAD_BYTES // 1_000_000}MB)"
                     )
-
                 raw_bytes = base64.b64decode(clean_b64)
+
+            if embedding is not None:
+                # F1: caller already extracted live_embedding once; keep raw_bytes only for
+                # duplicate instructor-review thumbnails without paying a second CNN pass.
+                has_face = True
+                remarks = "Pre-verified embedding"
+            elif raw_bytes is not None:
+                has_face, embedding, remarks = self.engine.extract_face_and_embedding(raw_bytes)
             else:
                 return FaceCheckResult(
                     is_duplicate=False,
                     has_human_face=False,
                     remarks="REJECTED: No face payload provided"
                 )
-
-            if embedding is None:
-                has_face, embedding, remarks = self.engine.extract_face_and_embedding(raw_bytes)
         except Exception as e:
             logger.error(f"[FaceRegistry] Failed to decode face image for {student_key}: {e}")
             return FaceCheckResult(
@@ -648,7 +646,7 @@ class SessionFaceRegistry:
         threshold: float,
     ) -> FaceCheckResult:
         # Updates session activity timestamp and cleans stale registries
-        self._prune_stale_sessions()
+        self._prune_stale_sessions_locked()
         self._session_timestamps[session_id] = time.time()
 
         session_store = self._registry.setdefault(session_id, {})
@@ -669,32 +667,30 @@ class SessionFaceRegistry:
         # Parallel cosine similarity computation across all session faces using BLAS SIMD
         if matrix is not None and len(keys) > 0:
             scores = matrix @ q_vec
+            other_mask = np.fromiter((k != student_key for k in keys), dtype=bool, count=len(keys))
+            if np.any(other_mask):
+                if target_cluster is None:
+                    thresholds = np.full(len(keys), CLUSTER_DUPLICATE_THRESHOLD, dtype=np.float32)
+                else:
+                    in_cluster = np.fromiter(
+                        (
+                            (ex_key in target_cluster or student_key in ex_cluster)
+                            for ex_key, ex_cluster in zip(keys, clusters)
+                        ),
+                        dtype=bool,
+                        count=len(keys),
+                    )
+                    thresholds = np.where(in_cluster, CLUSTER_DUPLICATE_THRESHOLD, threshold).astype(np.float32)
 
-            # Apply cluster-aware similarity thresholds per student. The
-            # caller-provided threshold governs distant students (deployed
-            # base: 0.70 — strict, since distant students are not a
-            # physically plausible proxy vector); desk neighbors get the
-            # classroom-calibrated CLUSTER_DUPLICATE_THRESHOLD (0.50).
-            thresholds = np.full(len(keys), threshold, dtype=np.float32)
-            for idx, (ex_key, ex_cluster) in enumerate(zip(keys, clusters)):
-                if ex_key == student_key:
-                    thresholds[idx] = 999.0
-                    continue
-                if target_cluster is None or ex_key in target_cluster or student_key in ex_cluster:
-                    thresholds[idx] = CLUSTER_DUPLICATE_THRESHOLD
-
-            # Identify duplicate proxy candidates exceeding cluster thresholds
-            valid_mask = (scores >= thresholds) & (np.array(keys) != student_key)
-            if np.any(valid_mask):
-                matching_indices = np.where(valid_mask)[0]
-                best_idx = matching_indices[np.argmax(scores[matching_indices])]
-                max_similarity = float(scores[best_idx])
-                matched_key = keys[best_idx]
-                matched_roll = session_store.get(matched_key, {}).get("roll")
-            else:
-                other_indices = [i for i, k in enumerate(keys) if k != student_key]
-                if other_indices:
-                    max_similarity = float(np.max(scores[other_indices]))
+                valid_mask = other_mask & (scores >= thresholds)
+                if np.any(valid_mask):
+                    matching_indices = np.flatnonzero(valid_mask)
+                    best_idx = int(matching_indices[int(np.argmax(scores[matching_indices]))])
+                    max_similarity = float(scores[best_idx])
+                    matched_key = keys[best_idx]
+                    matched_roll = session_store.get(matched_key, {}).get("roll")
+                else:
+                    max_similarity = float(np.max(scores[other_mask]))
 
         is_duplicate = (matched_key is not None)
 
@@ -781,10 +777,10 @@ class SessionFaceRegistry:
 
     # Returns flagged duplicate pairs for the session
     def get_flagged_pairs(self, session_id: str) -> list[dict]:
-        return self._flagged_pairs.get(session_id, [])
+        with self._registry_lock:
+            return list(self._flagged_pairs.get(session_id, []))
 
-    # Purges all ephemeral session face data from memory
-    def clear_session(self, session_id: str) -> None:
+    def _clear_session_locked(self, session_id: str) -> None:
         self._registry.pop(session_id, None)
         self._flagged_pairs.pop(session_id, None)
         self._session_timestamps.pop(session_id, None)
@@ -793,15 +789,21 @@ class SessionFaceRegistry:
         self._session_matrix_bufs.pop(session_id, None)
         self._session_clusters.pop(session_id, None)
 
+    # Purges all ephemeral session face data from memory
+    def clear_session(self, session_id: str) -> None:
+        with self._registry_lock:
+            self._clear_session_locked(session_id)
+
     # Clears all cached session registries and matrices across all sessions
     def clear_all(self) -> None:
-        self._registry.clear()
-        self._flagged_pairs.clear()
-        self._session_timestamps.clear()
-        self._session_keys.clear()
-        self._session_matrices.clear()
-        self._session_matrix_bufs.clear()
-        self._session_clusters.clear()
+        with self._registry_lock:
+            self._registry.clear()
+            self._flagged_pairs.clear()
+            self._session_timestamps.clear()
+            self._session_keys.clear()
+            self._session_matrices.clear()
+            self._session_matrix_bufs.clear()
+            self._session_clusters.clear()
 
 
 # Global singleton instance for application-wide session deduplication

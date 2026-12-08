@@ -16,6 +16,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 logger = logging.getLogger("uvicorn.error")
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, status
+from pydantic import ValidationError
 from app.core.http_cache import conditional_json_response
 from sqlalchemy import delete, func, and_, or_, select
 from sqlalchemy.exc import IntegrityError
@@ -102,6 +103,7 @@ from app.services.face_engine import FaceCheckResult, face_registry
 from app.services import face_enrollment
 from app.services.rate_limiter import face_lab_limiter, submit_rate_limiter
 from app.services.session_audit import (
+    FROZEN_SECURITY_STATUSES,
     RSSI_CUTOFF_DEFAULT,
     _recompute_session_counters,
     calibrate_course_rssi_cutoff,
@@ -113,7 +115,6 @@ from app.services.session_audit import (
     run_engine_audit as svc_run_engine_audit,
     unregister_session_schedule,
 )
-from app.services.submission_buffer import submission_buffer
 
 # --- H5: server-issued session salt helpers ---
 # Canonical salt = high-entropy secret stored server-side (never on BLE wire).
@@ -1503,7 +1504,6 @@ async def cancel_attendance_session(
     await db.commit()
 
     # Discard volatile in-RAM state so a cancelled session leaves nothing behind
-    await submission_buffer.clear_session(str(session_id))
     face_registry.clear_session(str(session_id))
     await unregister_session_schedule(str(session_id))
 
@@ -1573,8 +1573,7 @@ async def finalize_attendance_session(
                 if item.student_id:
                     by_student[item.student_id] = rec
             else:
-                frozen = {"DUPLICATE_FACE_PROXY","CO_LOCATED_SAME_DESK_PROXY","DIVIDED_ATTENTION_PROXY","COGNITIVE_CHALLENGE_FAILED","NO_FACE_DETECTED","SPOOFER_REJECTED","ELIGIBILITY_REJECTED"}
-                if rec.status not in frozen:
+                if rec.status not in FROZEN_SECURITY_STATUSES:
                     rec.status = status
                     rec.verification_method = getattr(item, "verification_method", rec.verification_method) or rec.verification_method
                     rec.affinity_score = float(getattr(item, "affinity_score", rec.affinity_score) or 0.0)
@@ -1628,51 +1627,35 @@ async def submit_student_neighbors(
     if isinstance(payload, bytes):
         raw_face_bytes = payload
         session_salt = request.headers.get("x-session-salt")
-        student_id = request.headers.get("x-student-id")
         neighbors_raw = request.headers.get("x-neighbors", "")
         neighbors = [n.strip() for n in neighbors_raw.split(",") if n.strip()] if neighbors_raw else []
         close_raw = request.headers.get("x-close-neighbors", "")
         close_neighbors = [n.strip() for n in close_raw.split(",") if n.strip()] if close_raw else []
-        challenge_report_hdr = request.headers.get("x-challenge-report")
-        challenge_report = None
         game_score = None
         game_score_hdr = request.headers.get("x-game-score") or request.headers.get("x-chimp-score")
         if game_score_hdr:
             try:
                 game_score = int(game_score_hdr.strip())
             except ValueError:
-                game_score = None
-        if challenge_report_hdr:
-            try:
-                challenge_report = {
-                    k.strip(): int(v)
-                    for k, v in (p.split("=", 1) for p in challenge_report_hdr.split(",") if "=" in p)
-                }
-                if game_score is None:
-                    for k in ("chimp_score", "score", "game_score"):
-                        if k in challenge_report:
-                            game_score = int(challenge_report[k])
-                            break
-            except Exception:
-                challenge_report = {"raw": challenge_report_hdr}
-                if game_score is None:
-                    try:
-                        game_score = int(challenge_report_hdr.strip())
-                    except Exception:
-                        pass
-        # Mirror the JSON schema cap (0-26): the raw-bytes header path must not
-        # bypass the gate, else x-game-score: 99 trivially passes >= 15 checks.
-        if game_score is not None:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail="Invalid x-game-score header: expected integer",
+                )
+            # Keep raw-header score clamping consistent with existing contract (0..26)
             game_score = max(0, min(26, game_score))
-        payload = SubmitNeighborsRequest(
-            student_id=student_id,
-            neighbors=neighbors,
-            close_neighbors=close_neighbors,
-            session_salt=session_salt,
-            face_image_base64=None,
-            challenge_report=challenge_report,
-            game_score=game_score,
-        )
+        try:
+            payload = SubmitNeighborsRequest(
+                neighbors=neighbors,
+                close_neighbors=close_neighbors,
+                session_salt=session_salt,
+                face_image_base64=None,
+                game_score=game_score,
+            )
+        except ValidationError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=exc.errors(),
+            )
 
     college = await get_college_for_user(db, current_user)
     require_open_semester(college)
@@ -1692,6 +1675,8 @@ async def submit_student_neighbors(
         session_obj.status = "EXPIRED"
         session_obj.ended_at = datetime.now(timezone.utc)
         await db.commit()
+        face_registry.clear_session(str(session_obj.id))
+        await unregister_session_schedule(str(session_obj.id))
         raise HTTPException(status_code=400, detail="Attendance session has expired")
 
     # Hard cutover: legacy sessions without schedule cannot use new pipeline.
@@ -1762,14 +1747,6 @@ async def submit_student_neighbors(
 
     # Score: stored on upload; engine stamps UNVERIFIED below gate (no 403 here).
     challenge_score = payload.game_score
-    if challenge_score is None and payload.challenge_report:
-        for k in ("chimp_score", "score", "game_score"):
-            if k in payload.challenge_report:
-                try:
-                    challenge_score = int(payload.challenge_report[k])
-                except Exception:
-                    pass
-                break
 
     face_check_result = None
     if payload.face_image_base64 or raw_face_bytes:
@@ -1789,6 +1766,7 @@ async def submit_student_neighbors(
         try:
             decode_bytes = raw_face_bytes if raw_face_bytes is not None else base64.b64decode(clean_b64)
         except Exception as decode_err:
+            decode_bytes = None
             has_face, live_embedding, face_remark = False, None, f"Failed to decode face image: {decode_err}"
             capture_meta = {}
         else:
@@ -1850,7 +1828,7 @@ async def submit_student_neighbors(
                 student_key=student_key,
                 roll_number=raw_roll,
                 face_base64=payload.face_image_base64,
-                face_bytes=raw_face_bytes,
+                face_bytes=decode_bytes,
                 cluster_peers=cluster_peers,
                 embedding=live_embedding,
             )
@@ -1867,6 +1845,22 @@ async def submit_student_neighbors(
                 await face_enrollment.harvest(
                     db, user_id, face_check_result.embedding, meta=capture_meta, row=enrollment_row
                 )
+
+        # Re-read live session state after off-thread ML inference so audit/lock/cancel
+        # commits during inference are never overwritten or orphaned.
+        live_sess = (
+            await db.execute(select(AttendanceSession).where(AttendanceSession.id == session_uuid))
+        ).scalars().first()
+        if not live_sess or live_sess.status in ("CANCELLED", "EXPIRED"):
+            raise HTTPException(status_code=400, detail="Attendance session is no longer active")
+        live_started = live_sess.started_at
+        if live_started and live_started.tzinfo is None:
+            live_started = live_started.replace(tzinfo=timezone.utc)
+        if live_sess.status == "COMPLETED" and live_started and (datetime.now(timezone.utc) - live_started).total_seconds() >= 60:
+            raise HTTPException(status_code=400, detail="Session finalized")
+        session_status = live_sess.status
+        session_started_at = live_started
+        session_audit_run_at = live_sess.audit_run_at
 
     # Upsert by (session_id, ble_device_id); fallback on (session_id, student_id).
     rec_res = await db.execute(select(AttendanceRecord).where(
@@ -1892,7 +1886,7 @@ async def submit_student_neighbors(
         )
         db.add(rec)
     else:
-        if rec.status not in ("DUPLICATE_FACE_PROXY", "CO_LOCATED_SAME_DESK_PROXY", "DIVIDED_ATTENTION_PROXY", "NO_FACE_DETECTED", "SPOOFER_REJECTED", "ELIGIBILITY_REJECTED", "IDENTITY_MISMATCH_REVIEW"):
+        if rec.status not in FROZEN_SECURITY_STATUSES:
             rec.reported_neighbors = normalized_neighbors
             rec.remarks = "Check-in received; awaiting audit"
             if session_audit_run_at is None:
@@ -1915,7 +1909,7 @@ async def submit_student_neighbors(
         ))
         rec = rec_res.scalars().first()
         if rec:
-            if rec.status not in ("DUPLICATE_FACE_PROXY", "CO_LOCATED_SAME_DESK_PROXY", "DIVIDED_ATTENTION_PROXY", "NO_FACE_DETECTED", "SPOOFER_REJECTED", "ELIGIBILITY_REJECTED") and session_audit_run_at is None:
+            if rec.status not in FROZEN_SECURITY_STATUSES and session_audit_run_at is None:
                 rec.reported_neighbors = normalized_neighbors
                 rec.status = "UNVERIFIED"
                 rec.verification_method = "AWAITING_AUDIT"
@@ -1929,11 +1923,10 @@ async def submit_student_neighbors(
             await db.commit()
             raise HTTPException(status_code=400, detail="Session finalized")
         # Strict reciprocated edge with already-VERIFIED, non-frozen rows.
-        hard_violations = {"DUPLICATE_FACE_PROXY", "CO_LOCATED_SAME_DESK_PROXY", "DIVIDED_ATTENTION_PROXY", "SPOOFER_REJECTED", "NO_FACE_DETECTED", "ELIGIBILITY_REJECTED"}
         is_student_caller = user_role == "STUDENT"
         verified_partners = []
         verified_room_count = 0
-        if is_student_caller and normalized_neighbors and rec and rec.status not in hard_violations:
+        if is_student_caller and normalized_neighbors and rec and rec.status not in FROZEN_SECURITY_STATUSES:
             verified_room_count = int((await db.execute(
                 select(func.count()).select_from(AttendanceRecord).where(
                     AttendanceRecord.session_id == session_uuid,
@@ -1946,12 +1939,12 @@ async def submit_student_neighbors(
                 AttendanceRecord.status.in_(["VERIFIED", "VERIFIED_PRESENT"]),
             ))
             for partner in p_res.scalars().all():
-                if partner.status in hard_violations:
+                if partner.status in FROZEN_SECURITY_STATUSES:
                     continue
                 partner_neighbors = {str(n).strip().upper()[-6:] if len(str(n).strip()) >= 6 else str(n).strip().upper() for n in (partner.reported_neighbors or [])}
                 if student_key.upper() in partner_neighbors:
                     verified_partners.append(partner.ble_device_id)
-        if rec and rec.status not in hard_violations and rec.status not in ("VERIFIED", "VERIFIED_PRESENT"):
+        if rec and rec.status not in FROZEN_SECURITY_STATUSES and rec.status not in ("VERIFIED", "VERIFIED_PRESENT"):
             if not is_student_caller:
                 rec.status = "UNVERIFIED"
                 rec.verification_method = "NON_STUDENT_DIAGNOSTIC"

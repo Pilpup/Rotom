@@ -130,7 +130,7 @@ async def calibrate_course_rssi_cutoff(course_obj: Course, db: AsyncSession) -> 
 
 # In-memory scheduler registry: session_id -> (audit_due_at, lock_due_at)
 # Event-driven only; no periodic DB polling. Rebuilt once at startup.
-_schedule: dict[str, tuple[datetime, datetime]] = {}
+_schedule: dict[str, tuple[Optional[datetime], datetime]] = {}
 _schedule_lock = asyncio.Lock()
 _schedule_event = asyncio.Event()
 
@@ -138,8 +138,8 @@ _schedule_event = asyncio.Event()
 _audit_locks: dict[str, asyncio.Lock] = {}
 _audit_locks_guard = asyncio.Lock()
 
-# Frozen security verdicts written out-of-band; audit must not overwrite them.
-_FROZEN_STATUSES = {
+# Frozen security verdicts written out-of-band; audit and check-in writers must not overwrite them.
+FROZEN_SECURITY_STATUSES = frozenset({
     "DUPLICATE_FACE_PROXY",
     "CO_LOCATED_SAME_DESK_PROXY",
     "DIVIDED_ATTENTION_PROXY",
@@ -150,7 +150,8 @@ _FROZEN_STATUSES = {
     # F1 1:1 face mismatch is remark-grade: held for the teacher's finalize
     # review, never auto-cleared or auto-rejected by the audit engine.
     "IDENTITY_MISMATCH_REVIEW",
-}
+})
+_FROZEN_STATUSES = FROZEN_SECURITY_STATUSES
 
 
 def _utcnow() -> datetime:
@@ -172,19 +173,25 @@ async def _get_audit_lock(session_id: str) -> asyncio.Lock:
         return lock
 
 
+async def _cleanup_audit_lock_if_idle(session_id: str, lock: asyncio.Lock) -> None:
+    async with _audit_locks_guard:
+        if _audit_locks.get(session_id) is lock and not lock.locked():
+            _audit_locks.pop(session_id, None)
+
+
 async def register_session_schedule(session_id: str, started_at: datetime, game_ends_at: Optional[datetime]) -> None:
     started = _aware(started_at) or _utcnow()
     lock_due = started + timedelta(seconds=60)
     audit_due = (_aware(game_ends_at) + timedelta(seconds=7, microseconds=500000)) if game_ends_at else (_aware(started_at) + timedelta(seconds=45) if started_at else lock_due)
     async with _schedule_lock:
         _schedule[session_id] = (audit_due, lock_due)
-    _schedule_event.set()
+        _schedule_event.set()
 
 
 async def unregister_session_schedule(session_id: str) -> None:
     async with _schedule_lock:
         _schedule.pop(session_id, None)
-    _schedule_event.set()
+        _schedule_event.set()
 
 
 async def rebuild_schedule_from_db(db: AsyncSession) -> None:
@@ -193,6 +200,7 @@ async def rebuild_schedule_from_db(db: AsyncSession) -> None:
             AttendanceSession.id,
             AttendanceSession.started_at,
             AttendanceSession.game_ends_at,
+            AttendanceSession.audit_run_at,
         ).where(
             AttendanceSession.status == "ACTIVE",
             AttendanceSession.started_at.is_not(None),
@@ -200,13 +208,16 @@ async def rebuild_schedule_from_db(db: AsyncSession) -> None:
     )
     async with _schedule_lock:
         _schedule.clear()
-        for sid, raw_started, raw_ge in rows.all():
+        for sid, raw_started, raw_ge, raw_audit_run_at in rows.all():
             started = _aware(raw_started) or _utcnow()
             lock_due = started + timedelta(seconds=60)
-            ge = _aware(raw_ge)
-            audit_due = (ge + timedelta(seconds=7, microseconds=500000)) if ge else (started + timedelta(seconds=45))
+            if raw_audit_run_at is not None:
+                audit_due = None
+            else:
+                ge = _aware(raw_ge)
+                audit_due = (ge + timedelta(seconds=7, microseconds=500000)) if ge else (started + timedelta(seconds=45))
             _schedule[str(sid)] = (audit_due, lock_due)
-    _schedule_event.set()
+        _schedule_event.set()
 
 
 def _next_wake(now: datetime) -> Optional[datetime]:
@@ -214,7 +225,7 @@ def _next_wake(now: datetime) -> Optional[datetime]:
         return None
     soonest = None
     for audit_due, lock_due in _schedule.values():
-        due = min(audit_due, lock_due)
+        due = min(audit_due, lock_due) if audit_due is not None else lock_due
         soonest = due if soonest is None else min(soonest, due)
     return soonest
 
@@ -559,9 +570,6 @@ async def run_engine_audit(session_id: uuid.UUID | str, db: AsyncSession) -> boo
             bridge = item.get("bridge_device_id")
             if bridge:
                 rec.bridge_device_id = str(bridge).upper()
-            score = item.get("game_score")
-            if score is not None:
-                rec.game_score = score if rec.game_score is None else max(rec.game_score, score)
 
         if witness_created:
             await db.flush()
@@ -573,6 +581,10 @@ async def run_engine_audit(session_id: uuid.UUID | str, db: AsyncSession) -> boo
         # Stamp audit_run_at in the SAME transaction as verdicts.
         session_obj.audit_run_at = _utcnow()
         await db.commit()
+        async with _schedule_lock:
+            entry = _schedule.get(sid)
+            if entry is not None:
+                _schedule[sid] = (None, entry[1])
         logger.info("[Audit Run] Session %s audited (%d verdict rows)", sid, len(result_by_device))
         return True
 
@@ -595,6 +607,7 @@ async def lock_session(session_id: uuid.UUID | str, db: AsyncSession) -> bool:
         await run_engine_audit(session_id, db)
 
     lock = await _get_audit_lock(sid)
+    locked_completed = False
     async with lock:
         sess_res = await db.execute(
             select(AttendanceSession)
@@ -605,18 +618,22 @@ async def lock_session(session_id: uuid.UUID | str, db: AsyncSession) -> bool:
         # Re-check under the row lock: CANCELLED/EXPIRED may have landed
         # between the unlocked read above and this re-select.
         if not session_obj or session_obj.status in ("COMPLETED", "CANCELLED", "EXPIRED"):
-            return False
-        await _recompute_session_counters(session_obj, db)
-        session_obj.status = "COMPLETED"
-        session_obj.ended_at = _utcnow()
-        await db.commit()
-        try:
-            face_registry.clear_session(sid)
-        except Exception:
-            pass
-        await unregister_session_schedule(sid)
-        logger.info("[Session Locked] Session %s completed", sid)
-        return True
+            locked_completed = True
+        else:
+            await _recompute_session_counters(session_obj, db)
+            session_obj.status = "COMPLETED"
+            session_obj.ended_at = _utcnow()
+            await db.commit()
+            try:
+                face_registry.clear_session(sid)
+            except Exception:
+                pass
+            await unregister_session_schedule(sid)
+            logger.info("[Session Locked] Session %s completed", sid)
+            locked_completed = True
+    if locked_completed:
+        await _cleanup_audit_lock_if_idle(sid, lock)
+    return locked_completed and bool(session_obj and session_obj.status == "COMPLETED")
 
 
 async def maybe_run_due_audit(session_obj: AttendanceSession, db: AsyncSession) -> bool:
@@ -651,9 +668,8 @@ async def audit_scheduler_worker(session_factory) -> None:
             async with _schedule_lock:
                 due_sids = [
                     sid for sid, (audit_due, lock_due) in list(_schedule.items())
-                    if now >= audit_due or now >= lock_due
+                    if (audit_due is not None and now >= audit_due) or now >= lock_due
                 ]
-                wake = _next_wake(now)
             for sid in due_sids:
                 try:
                     async with session_factory() as db:
@@ -662,25 +678,35 @@ async def audit_scheduler_worker(session_factory) -> None:
                         )
                         sobj = sres.scalars().first()
                         if sobj:
-                            if await maybe_run_due_audit(sobj, db):
+                            if sobj.audit_run_at is not None:
+                                async with _schedule_lock:
+                                    entry = _schedule.get(sid)
+                                    if entry is not None and entry[0] is not None:
+                                        _schedule[sid] = (None, entry[1])
+                            elif await maybe_run_due_audit(sobj, db):
                                 await db.refresh(sobj)
                             await maybe_run_due_lock(sobj, db)
                             if sobj.status in ("COMPLETED", "CANCELLED", "EXPIRED"):
                                 await unregister_session_schedule(sid)
+                        else:
+                            await unregister_session_schedule(sid)
                 except Exception as e:
                     logger.warning("[Scheduler] tick failed for %s: %s", sid, e)
-            if wake is None:
+
+            async with _schedule_lock:
                 _schedule_event.clear()
-                try:
-                    await asyncio.wait_for(_schedule_event.wait(), timeout=300)
-                except asyncio.TimeoutError:
-                    pass
-            else:
-                delay = max(0.2, (wake - _utcnow()).total_seconds())
-                _schedule_event.clear()
-                try:
-                    await asyncio.wait_for(_schedule_event.wait(), timeout=min(delay, 300))
-                except asyncio.TimeoutError:
-                    pass
+                now = _utcnow()
+                has_immediate = any(
+                    (audit_due is not None and now >= audit_due) or now >= lock_due
+                    for audit_due, lock_due in _schedule.values()
+                )
+                wake = None if has_immediate else _next_wake(now)
+            if has_immediate:
+                continue
+            timeout_sec = 300.0 if wake is None else min(300.0, max(0.05, (wake - _utcnow()).total_seconds()))
+            try:
+                await asyncio.wait_for(_schedule_event.wait(), timeout=timeout_sec)
+            except asyncio.TimeoutError:
+                pass
     except asyncio.CancelledError:
         return

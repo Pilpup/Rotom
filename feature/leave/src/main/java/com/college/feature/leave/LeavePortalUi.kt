@@ -116,6 +116,7 @@ import com.college.core.model.UtcIsoDateFormat
 import com.college.core.ui.components.GlassDivider
 import com.college.core.ui.components.GlassGlowButton
 import com.college.core.ui.components.GlassSurface
+import com.college.core.ui.components.SemesterEndedIsland
 import com.college.core.ui.components.formatDepartmentName
 import com.college.core.ui.components.glassButtonTransition
 import com.college.core.ui.components.oneUiSpringClickable
@@ -293,27 +294,10 @@ fun LeaveApplicationForm(
     val isSemesterPaused = currentUser?.isSemesterPaused() == true
 
     if (isSemesterPaused) {
-        GlassSurface(
-            shape = RoundedCornerShape(22.dp),
-            modifier = modifier
-                .fillMaxWidth()
-                .defaultMinSize(minHeight = 260.dp)
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .defaultMinSize(minHeight = 260.dp)
-                    .padding(24.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = "Semester Ended",
-                    fontSize = 22.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = AppTheme.colors.textPrimary
-                )
-            }
-        }
+        SemesterEndedIsland(
+            modifier = modifier,
+            minHeight = 260.dp
+        )
         return
     }
 
