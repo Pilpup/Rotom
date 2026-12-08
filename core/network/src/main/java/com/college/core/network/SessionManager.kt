@@ -9,18 +9,30 @@ import com.college.core.model.Role
 import com.college.core.model.SessionState
 import com.college.core.model.User
 import com.google.gson.Gson
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 
 class SessionManager {
 
+    @Volatile
     private var prefs: SharedPreferences? = null
+    @Volatile
+    private var initialized = false
+    private val initLock = Any()
+    private val initScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val gson by lazy { Gson() }
 
-    private val _state = MutableStateFlow<SessionState>(SessionState.LoggedOut)
+    private val _state = MutableStateFlow<SessionState>(SessionState.Loading)
 
     val state: StateFlow<SessionState> = _state.asStateFlow()
+
+    private val _isReady = MutableStateFlow(false)
+    val isReady: StateFlow<Boolean> = _isReady.asStateFlow()
 
     val isLoggedIn: Boolean get() = _state.value is SessionState.Authenticated
 
@@ -66,15 +78,26 @@ class SessionManager {
         )
     }
 
+    fun initAsync(context: Context) {
+        if (initialized) return
+        val appContext = context.applicationContext
+        initScope.launch {
+            init(appContext)
+        }
+    }
+
     fun init(context: Context) {
-        if (prefs == null) {
-            synchronized(this) {
-                if (prefs == null) {
-                    val appContext = context.applicationContext
-                    prefs = createEncryptedPreferences(appContext)
-                    restoreSession()
-                }
+        if (initialized) return
+        synchronized(initLock) {
+            if (initialized) return
+            val appContext = context.applicationContext
+            prefs = createEncryptedPreferences(appContext)
+            restoreSession()
+            if (_state.value is SessionState.Loading) {
+                _state.value = SessionState.LoggedOut
             }
+            initialized = true
+            _isReady.value = true
         }
     }
 
@@ -129,7 +152,9 @@ class SessionManager {
                     _realUser.value = user
                     _actingRole.value = sp.getString(KEY_ACTING_ROLE, null)
                         ?.let { name -> Role.entries.firstOrNull { it.name == name } }
-                    _state.value = SessionState.Authenticated(user = applyActingLens(user), token = token)
+                    if (_state.value is SessionState.Loading) {
+                        _state.value = SessionState.Authenticated(user = applyActingLens(user), token = token)
+                    }
                 }
             } catch (_: Exception) {
                 sp.edit().clear().apply()

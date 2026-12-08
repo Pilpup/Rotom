@@ -10,6 +10,8 @@ import android.bluetooth.le.AdvertisingSetCallback
 import android.bluetooth.le.AdvertisingSetParameters
 import android.content.Context
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 
 class BleAdvertiser(
@@ -27,8 +29,10 @@ class BleAdvertiser(
     // Active AdvertisingSet (API 26+): payload updates swap the advertised bytes
     // WITHOUT a stop/start cycle — the legacy API can only change data by
     // restarting, and rapid restart cycles silently killed beacons in the field.
+    private val mainHandler = Handler(Looper.getMainLooper())
     private var activeSet: AdvertisingSet? = null
     private var activeSetCallback: AdvertisingSetCallback? = null
+    private var pendingPayload: String? = null
 
     // Legacy-API fallback remembers the last settings so a payload update can
     // be expressed as one stop/start with identical parameters.
@@ -39,11 +43,11 @@ class BleAdvertiser(
     private val advertiseCallback = object : AdvertiseCallback() {
         override fun onStartSuccess(settingsInEffect: AdvertiseSettings?) {
             // Log.i(TAG, "Radio broadcasting started successfully")
-            onBroadcastingChanged(true)
+            mainHandler.post { onBroadcastingChanged(true) }
         }
         override fun onStartFailure(errorCode: Int) {
             // Log.e(TAG, "Broadcasting failed with error code: $errorCode")
-            onBroadcastingChanged(false)
+            mainHandler.post { onBroadcastingChanged(false) }
         }
     }
 
@@ -79,17 +83,33 @@ class BleAdvertiser(
                 .build()
             val callback = object : AdvertisingSetCallback() {
                 override fun onAdvertisingEnabled(set: AdvertisingSet?, enabled: Boolean, status: Int) {
+                    if (activeSetCallback !== this) return
                     if (enabled && status == AdvertisingSetCallback.ADVERTISE_SUCCESS) {
                         activeSet = set
+                        val buffered = pendingPayload
+                        pendingPayload = null
+                        if (buffered != null && set != null) {
+                            try {
+                                val nextData = AdvertiseData.Builder()
+                                    .setIncludeDeviceName(false)
+                                    .addServiceData(BleConstants.PARCEL_UUID, buffered.toByteArray(Charsets.UTF_8))
+                                    .build()
+                                set.setAdvertisingData(nextData)
+                            } catch (_: Exception) {
+                            }
+                        }
 //                         Log.i(TAG, "Radio broadcasting started successfully (AdvertisingSet)")
                         onBroadcastingChanged(true)
                     } else {
+                        activeSet = null
+                        pendingPayload = null
 //                         Log.e(TAG, "AdvertisingSet enable failed: status=$status")
                         onBroadcastingChanged(false)
                     }
                 }
 
                 override fun onAdvertisingDataSet(set: AdvertisingSet?, status: Int) {
+                    if (activeSetCallback !== this) return
                     if (status != AdvertisingSetCallback.ADVERTISE_SUCCESS) {
                         // The previous payload stays on the air — consumers
                         // (countdown) tolerate a stale value; the next update retries.
@@ -98,12 +118,15 @@ class BleAdvertiser(
                 }
             }
             activeSetCallback = callback
+            pendingPayload = null
             lastAdvMode = selectedAdvMode
             lastTxPower = selectedTxPower
             try {
-                advertiser.startAdvertisingSet(params, data, null, null, null, callback)
+                advertiser.startAdvertisingSet(params, data, null, null, null, callback, mainHandler)
             } catch (e: Exception) {
 //                 Log.e(TAG, "Error starting AdvertisingSet: ${e.message}", e)
+                activeSetCallback = null
+                activeSet = null
                 onBroadcastingChanged(false)
             }
         } else {
@@ -141,7 +164,15 @@ class BleAdvertiser(
             .build()
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val set = activeSet ?: return
+            val set = activeSet
+            if (set == null) {
+                // Keep latest update until onAdvertisingEnabled binds activeSet
+                if (activeSetCallback != null) {
+                    pendingPayload = broadcastToken
+                }
+                return
+            }
+            pendingPayload = null
             try {
                 set.setAdvertisingData(data)
             } catch (e: Exception) {
@@ -168,13 +199,14 @@ class BleAdvertiser(
 
     private fun stopAnyActiveSet(advertiser: android.bluetooth.le.BluetoothLeAdvertiser) {
         val callback = activeSetCallback
+        activeSet = null
+        activeSetCallback = null
+        pendingPayload = null
         if (callback != null) {
             try {
                 advertiser.stopAdvertisingSet(callback)
             } catch (_: Exception) {}
         }
-        activeSet = null
-        activeSetCallback = null
     }
 
     private fun advModeToInterval(advMode: Int): Int = when (advMode) {

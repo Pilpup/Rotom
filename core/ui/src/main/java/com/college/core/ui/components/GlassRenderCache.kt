@@ -221,15 +221,16 @@ internal data class MeshCacheKey(
     val secondary: String?,
     val tertiary: String?,
     val backgroundArgb: Int,
-    val surfaceArgb: Int
+    val surfaceArgb: Int,
+    val includeCpuMeshes: Boolean
 )
 
 internal class PaletteMeshAssets(
     val nodeColors: List<Color>,
     val scrimColor: Color,
-    val rootBlobs: List<ImageBitmap>,
-    val rootBase: ImageBitmap,
-    val scrim: ImageBitmap,
+    val rootBlobs: List<ImageBitmap>?,
+    val rootBase: ImageBitmap?,
+    val scrim: ImageBitmap?,
     val dividerColor: Color,
     val accentColor: Color
 )
@@ -243,17 +244,43 @@ internal object GlassRenderCache {
         }
     }
 
-    @Synchronized
-    fun getOrBuild(palette: ProfilePalette?, colors: AppColors): PaletteMeshAssets {
+    private fun makeKey(
+        palette: ProfilePalette?,
+        colors: AppColors,
+        includeCpuMeshes: Boolean
+    ): MeshCacheKey {
         val activePalette = palette ?: DefaultProfilePalette
-        val key = MeshCacheKey(
+        return MeshCacheKey(
             primary = activePalette.primary,
             secondary = activePalette.secondary,
             tertiary = activePalette.tertiary,
             backgroundArgb = colors.background.toArgb(),
-            surfaceArgb = colors.surface.toArgb()
+            surfaceArgb = colors.surface.toArgb(),
+            includeCpuMeshes = includeCpuMeshes
         )
-        cache[key]?.let { return it }
+    }
+
+    @Synchronized
+    fun getCachedOnly(
+        palette: ProfilePalette?,
+        colors: AppColors,
+        includeCpuMeshes: Boolean = false
+    ): PaletteMeshAssets? = cache[makeKey(palette, colors, includeCpuMeshes)]
+
+    fun getOrBuild(
+        palette: ProfilePalette?,
+        colors: AppColors,
+        includeCpuMeshes: Boolean = false
+    ): PaletteMeshAssets {
+        val activePalette = palette ?: DefaultProfilePalette
+        val key = makeKey(activePalette, colors, includeCpuMeshes)
+        synchronized(this) {
+            cache[key]?.let { return it }
+            if (!includeCpuMeshes) {
+                // Fast path for divider/accent lookups when CPU bitmaps are already cached
+                cache[key.copy(includeCpuMeshes = true)]?.let { return it }
+            }
+        }
 
         val first = vivid(parseHex(activePalette.primary, colors.primaryPurple))
         val second = vivid(parseHex(activePalette.secondary, colors.accentOrange))
@@ -288,13 +315,17 @@ internal object GlassRenderCache {
         val built = PaletteMeshAssets(
             nodeColors = nodeColors,
             scrimColor = scrimBase,
-            rootBlobs = nodeColors.map { buildGaussianBlob(it, ROOT_BLOB_PIXELS, falloff = 3.0f, peakAlpha = 0.92f) },
-            rootBase = buildGradientBase(nodeColors, colors.background),
-            scrim = buildScrim(scrimBase),
+            rootBlobs = if (includeCpuMeshes) {
+                nodeColors.map { buildGaussianBlob(it, ROOT_BLOB_PIXELS, falloff = 3.0f, peakAlpha = 0.92f) }
+            } else null,
+            rootBase = if (includeCpuMeshes) buildGradientBase(nodeColors, colors.background) else null,
+            scrim = if (includeCpuMeshes) buildScrim(scrimBase) else null,
             dividerColor = dividerColor,
             accentColor = accentColor
         )
-        cache[key] = built
+        synchronized(this) {
+            cache[key] = built
+        }
         return built
     }
 

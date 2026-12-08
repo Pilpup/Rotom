@@ -3,6 +3,7 @@ package com.college.feature.attendance.viewmodel
 import androidx.compose.runtime.Immutable
 import java.security.MessageDigest
 import java.text.SimpleDateFormat
+import java.util.Arrays
 import java.util.Locale
 import java.util.TimeZone
 
@@ -16,6 +17,10 @@ data class PeerData(
     val sampleCount: Int = 0,
     val medianRssi: Int = -99
 ) {
+    companion object {
+        private val medianSortScratch = ThreadLocal.withInitial { IntArray(16) }
+    }
+
     val count: Int get() = sampleCount
 
     fun withSample(rssi: Int, maxSamples: Int = 10): PeerData {
@@ -29,9 +34,14 @@ data class PeerData(
             rssiSamples.copyInto(buf, 0, 1, sampleCount)
             buf[newCount - 1] = rssi
         }
-        val sorted = buf.copyOf()
-        sorted.sort()
-        val median = sorted[sorted.size / 2]
+        var scratch = medianSortScratch.get()!!
+        if (scratch.size < newCount) {
+            scratch = IntArray(newCount)
+            medianSortScratch.set(scratch)
+        }
+        buf.copyInto(scratch, 0, 0, newCount)
+        Arrays.sort(scratch, 0, newCount)
+        val median = scratch[newCount / 2]
         return PeerData(
             peerId = peerId,
             rssiSamples = buf,

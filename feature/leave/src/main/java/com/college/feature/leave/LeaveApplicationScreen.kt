@@ -141,7 +141,7 @@ fun LeaveApplicationScreen(
                 val startCenterY = dragState.cardTopLeftInRoot.y + dragState.cardSize.height * 0.5f
                 val minTravel = with(density) { 80.dp.toPx() }
                 val travelNeeded = (startCenterY - dropZoneCenterY).coerceAtLeast(minTravel)
-                ((-dragState.dragOffset.value.y) / travelNeeded).coerceIn(0f, 1f)
+                ((-dragState.dragController.offset.y) / travelNeeded).coerceIn(0f, 1f)
             }
         )
 
@@ -167,12 +167,12 @@ fun LeaveApplicationScreen(
                 modifier = Modifier
                     .size(width = widthDp, height = heightDp)
                     .graphicsLayer {
-                        translationX = dragState.cardTopLeftInRoot.x - rootOriginInRoot.x + dragState.dragOffset.value.x
-                        translationY = dragState.cardTopLeftInRoot.y - rootOriginInRoot.y + dragState.dragOffset.value.y - dismissLiftPx
+                        translationX = dragState.cardTopLeftInRoot.x - rootOriginInRoot.x + dragState.dragController.offset.x
+                        translationY = dragState.cardTopLeftInRoot.y - rootOriginInRoot.y + dragState.dragController.offset.y - dismissLiftPx
                         scaleX = floatingScale * dismissScale
                         scaleY = floatingScale * dismissScale
                         alpha = dismissAlpha
-                        rotationZ = (dragState.dragOffset.value.x / 42f).coerceIn(-6f, 6f)
+                        rotationZ = (dragState.dragController.offset.x / 42f).coerceIn(-6f, 6f)
                     }
             ) {
                 LeaveHistoryCardContent(app = floatingApp, interactive = false)

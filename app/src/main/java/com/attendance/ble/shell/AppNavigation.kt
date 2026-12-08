@@ -48,10 +48,15 @@ fun AppNavigation(
     callbacks: AttendanceScreenCallbacks
 ) {
     val leaveViewModel: LeaveViewModel = composeViewModel()
+    val sessionState by SessionManager.default.state.collectAsState()
+    if (sessionState is SessionState.Loading) {
+        Box(modifier = Modifier.fillMaxSize())
+        return
+    }
+
     var destination by rememberSaveable {
         mutableStateOf(if (SessionManager.default.isLoggedIn) Destination.HOME else Destination.AUTH)
     }
-    val sessionState by SessionManager.default.state.collectAsState()
     val user = (sessionState as? SessionState.Authenticated)?.user
     var lastObservedTermKey by rememberSaveable { mutableStateOf<String?>(null) }
 
@@ -161,12 +166,6 @@ fun AppNavigation(
                                             viewModel.resetTeacherStudentsBrowse()
                                             viewModel.loadCourses()
                                         }
-                                        route.contains("leave") -> {
-                                            viewModel.teacherViewMode = TeacherViewMode.LEAVE_REQUESTS
-                                            viewModel.selectedSessionForDetails = null
-                                            // Leave data lives in :feature:leave now (PR #10).
-                                            leaveViewModel.loadDepartmentLeaveApplications()
-                                        }
                                         else -> {
                                             viewModel.teacherViewMode = TeacherViewMode.TAKE_ATTENDANCE
                                             viewModel.selectedSessionForDetails = null
@@ -214,9 +213,6 @@ fun AppNavigation(
                                 } else {
                                     destination = Destination.HOME
                                 }
-                            } else if (viewModel.teacherViewMode == TeacherViewMode.LEAVE_REQUESTS) {
-                                // Sub-view inside take-attendance; back returns to the form.
-                                viewModel.teacherViewMode = TeacherViewMode.TAKE_ATTENDANCE
                             } else if (
                                 user.hasRole(com.college.core.model.Role.STUDENT) &&
                                 viewModel.studentPhase != com.college.feature.attendance.viewmodel.StudentPhase.STANDBY
@@ -238,8 +234,7 @@ fun AppNavigation(
                         user = user,
                         viewModel = viewModel,
                         callbacks = callbacks,
-                        onBack = handleBack,
-                        leaveViewModel = leaveViewModel
+                        onBack = handleBack
                     )
                 } else {
                     destination = Destination.HOME

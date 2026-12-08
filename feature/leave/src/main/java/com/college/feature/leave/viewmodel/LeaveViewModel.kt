@@ -110,11 +110,17 @@ class LeaveViewModel : ViewModel() {
                 } else {
                     withContext(Dispatchers.Main) {
                         if (shouldShowSkeleton) isLoading = false
+                        if (myLeaveApplications.isEmpty()) {
+                            message = detailOrFallback(res.errorBody()?.string(), "Could not load leave applications")
+                        }
                     }
                 }
             } catch (_: Exception) {
                 withContext(Dispatchers.Main) {
                     if (shouldShowSkeleton) isLoading = false
+                    if (myLeaveApplications.isEmpty()) {
+                        message = "Could not load leave applications"
+                    }
                 }
             }
         }
@@ -200,6 +206,7 @@ class LeaveViewModel : ViewModel() {
                 withContext(Dispatchers.Main) {
                     isCancelling = false
                     myLeaveApplications = previous
+                    message = "Could not cancel application"
                 }
             }
         }
@@ -296,13 +303,15 @@ class LeaveViewModel : ViewModel() {
                     isReviewing = false
                     if (res.isSuccessful) {
                         deptMessage = if (decision == "APPROVED") "Leave approved" else "Leave rejected"
-                        res.body()?.let { updated ->
+                        val updated = res.body()
+                        if (updated != null) {
                             departmentLeaveApplications = departmentLeaveApplications.map {
                                 if (it.id == updated.id) updated else it
                             }
                             DeviceCacheStore.default.writeAsync(deptLeaveCacheKey(), departmentLeaveApplications)
+                        } else {
+                            loadDepartmentLeaveApplications(preserveMessage = true)
                         }
-                        loadDepartmentLeaveApplications(preserveMessage = true)
                     } else {
                         deptMessage = detailOrFallback(res.errorBody()?.string(), "Could not review application")
                     }

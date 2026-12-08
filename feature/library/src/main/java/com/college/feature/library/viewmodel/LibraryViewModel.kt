@@ -18,6 +18,7 @@ import com.college.feature.library.network.LibraryApiClient
 import com.college.feature.library.network.LibraryApiService
 import com.college.feature.library.network.BookDto
 import retrofit2.Response
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -30,11 +31,42 @@ import java.util.UUID
  */
 object LibraryCatalogStore {
 
-    /** Realistic college titles across the catalogue chip categories. */
-    private val sampleCatalogue = emptyList<Book>()
+    /** Realistic college titles seeded when a developer triggers sample seeding. */
+    private val sampleCatalogue = listOf(
+        Book(
+            id = "sample-1",
+            title = "Designing Data-Intensive Applications",
+            author = "Martin Kleppmann",
+            isbn = "9781449373320",
+            category = "COMPUTER SCIENCE",
+            totalCopies = 4,
+            availableCopies = 3,
+            shelfLocation = "CS-A1"
+        ),
+        Book(
+            id = "sample-2",
+            title = "Operating System Concepts",
+            author = "Abraham Silberschatz",
+            isbn = "9781118063330",
+            category = "SYSTEMS",
+            totalCopies = 5,
+            availableCopies = 5,
+            shelfLocation = "CS-B2"
+        ),
+        Book(
+            id = "sample-3",
+            title = "Clean Architecture",
+            author = "Robert C. Martin",
+            isbn = "9780134494166",
+            category = "SOFTWARE ENGINEERING",
+            totalCopies = 3,
+            availableCopies = 2,
+            shelfLocation = "CS-C1"
+        )
+    )
 
-    /** Seeded eagerly so the dashboard card has counts on first launch. */
-    val books = mutableStateListOf<Book>().apply { addAll(sampleCatalogue) }
+    /** Starts empty until cached/remote catalogue hydrates. */
+    val books = mutableStateListOf<Book>()
 
     fun seedSample() {
         books.clear()
@@ -64,7 +96,17 @@ object LibraryCatalogStore {
  *    fallback by design), then a best-effort cloud sync is attempted through
  *    LibraryApiClient; a notice surfaces when cloud is unreachable.
  */
-class LibraryViewModel : ViewModel() {
+class LibraryViewModel internal constructor(
+    private val apiProvider: () -> LibraryApiService = { LibraryApiClient.service },
+    private val autoLoad: Boolean = true,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO
+) : ViewModel() {
+
+    constructor() : this(
+        apiProvider = { LibraryApiClient.service },
+        autoLoad = true,
+        ioDispatcher = Dispatchers.IO
+    )
 
     // ---- Search & filter state ------------------------------------------
     var searchQuery by mutableStateOf("")
@@ -95,6 +137,8 @@ class LibraryViewModel : ViewModel() {
     // ---- Diagnostics (used by the dashboard card & dev tab) --------------
     val catalogueSize: Int by derivedStateOf { LibraryCatalogStore.books.size }
     val availableCount: Int by derivedStateOf { LibraryCatalogStore.books.count { it.isAvailable } }
+    val totalCopiesCount: Int by derivedStateOf { LibraryCatalogStore.books.sumOf { it.totalCopies } }
+    val availableCopiesCount: Int by derivedStateOf { LibraryCatalogStore.books.sumOf { it.availableCopies } }
     val categories: List<String> by derivedStateOf {
         LibraryCatalogStore.books.map { it.category }.distinct()
     }
@@ -163,8 +207,16 @@ class LibraryViewModel : ViewModel() {
         val available = updated.availableCopies.coerceIn(0, total)
         val fixed = updated.copy(totalCopies = total, availableCopies = available)
 
+        val previous = LibraryCatalogStore.books[index]
         LibraryCatalogStore.books[index] = fixed
-        syncAfterMutation {
+        syncAfterMutation(
+            onFailure = { failureCode ->
+                if (failureCode > 0) {
+                    val idx = LibraryCatalogStore.books.indexOfFirst { it.id == fixed.id }
+                    if (idx != -1) LibraryCatalogStore.books[idx] = previous
+                }
+            }
+        ) {
             it.updateBook(
                 fixed.id,
                 BookUpdateRequest(
@@ -214,7 +266,13 @@ class LibraryViewModel : ViewModel() {
         )
 
         LibraryCatalogStore.books.add(book)
-        syncAfterMutation {
+        syncAfterMutation(
+            onFailure = { failureCode ->
+                if (failureCode > 0) {
+                    LibraryCatalogStore.books.removeAll { it.id == book.id }
+                }
+            }
+        ) {
             it.addBook(
                 BookCreateRequest(
                     title = book.title,
@@ -243,27 +301,21 @@ class LibraryViewModel : ViewModel() {
      * OpenLibrary, and ISBNdb providers.
      */
     fun lookupBook(isbn: String, onResult: (BookLookupResponse?) -> Unit) {
-        viewModelScope.launch(Dispatchers.IO) {
-            pendingLookups++
-            isLookingUpBook = true
-            try {
-                // Single source of truth: the backend scraper (Google Books →
-                // OpenLibrary → ISBNdb). The duplicate 481-line client-side
-                // scraper was removed; the app performs no direct external
-                // queries and holds no API-key logic.
-                val result = LibraryApiClient.service.lookupBook(isbn)
-                withContext(Dispatchers.Main) {
-                    onResult(result.body())
-                }
+        pendingLookups++
+        isLookingUpBook = true
+        viewModelScope.launch(ioDispatcher) {
+            val body = try {
+                // Single source of truth: the backend scraper (Google Books -> OpenLibrary -> ISBNdb).
+                apiProvider().lookupBook(isbn).body()
             } catch (_: Exception) {
-                withContext(Dispatchers.Main) {
-                    onResult(null)
-                }
-            } finally {
+                null
+            }
+            withContext(Dispatchers.Main) {
                 pendingLookups = (pendingLookups - 1).coerceAtLeast(0)
                 if (pendingLookups == 0) {
                     isLookingUpBook = false
                 }
+                onResult(body)
             }
         }
     }
@@ -274,7 +326,14 @@ class LibraryViewModel : ViewModel() {
         val index = LibraryCatalogStore.books.indexOfFirst { it.id == bookId }
         if (index == -1) return
         val removed = LibraryCatalogStore.books.removeAt(index)
-        syncAfterMutation { it.deleteBook(removed.id) }
+        syncAfterMutation(
+            onFailure = { failureCode ->
+                if (failureCode > 0 && LibraryCatalogStore.books.none { it.id == removed.id }) {
+                    val restoreAt = index.coerceIn(0, LibraryCatalogStore.books.size)
+                    LibraryCatalogStore.books.add(restoreAt, removed)
+                }
+            }
+        ) { it.deleteBook(removed.id) }
     }
 
     // ---- Developer maintenance tier ---------------------------------------
@@ -305,8 +364,8 @@ class LibraryViewModel : ViewModel() {
         onComplete: (suspend () -> Unit)? = null,
         block: suspend (LibraryApiService) -> Response<*>
     ) {
-        val service = LibraryApiClient.service
-        viewModelScope.launch(Dispatchers.IO) {
+        val service = apiProvider()
+        viewModelScope.launch(ioDispatcher) {
             val failureCode: Int? = try {
                 val res = block(service)
                 if (res.isSuccessful) null else res.code()
@@ -357,7 +416,7 @@ class LibraryViewModel : ViewModel() {
         if (LibraryCatalogStore.books.isEmpty()) {
             isLoading = true
         }
-        viewModelScope.launch(Dispatchers.IO) {
+        viewModelScope.launch(ioDispatcher) {
             if (LibraryCatalogStore.books.isEmpty()) {
                 val cached = DeviceCacheStore.default.readList<Book>(CACHE_KEY_BOOKS)
                 if (!cached.isNullOrEmpty()) {
@@ -370,7 +429,7 @@ class LibraryViewModel : ViewModel() {
                 }
             }
             try {
-                val response = LibraryApiClient.service.listBooks()
+                val response = apiProvider().listBooks()
                 if (response.isSuccessful) {
                     val remoteBooks = (response.body() ?: emptyList()).map { dto -> dto.toDomain() }
                     DeviceCacheStore.default.write(CACHE_KEY_BOOKS, remoteBooks)
@@ -409,8 +468,10 @@ class LibraryViewModel : ViewModel() {
     }
 
     init {
-        // Hydrate cached and remote catalogue only after all state delegates are initialized.
-        refreshFromCloud()
+        if (autoLoad) {
+            // Hydrate cached and remote catalogue only after all state delegates are initialized.
+            refreshFromCloud()
+        }
     }
 
     companion object {

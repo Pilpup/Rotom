@@ -261,8 +261,21 @@ data class SavedListColumn(
     @SerializedName("ticked_ids") val tickedIds: List<String>? = emptyList(),
     @SerializedName("marked_ids") val markedIds: List<String>? = emptyList()
 ) {
-    fun tickedIdSet(): Set<String> = tickedIds.orEmpty().toSet()
-    fun markedIdSet(): Set<String> = markedIds.orEmpty().toSet()
+    // Transient nullable caches instead of Kotlin `by lazy`: Gson constructs DTOs via Unsafe
+    // bypassing delegate initialization.
+    @Transient
+    @Volatile
+    private var cachedTickedSet: Set<String>? = null
+
+    @Transient
+    @Volatile
+    private var cachedMarkedSet: Set<String>? = null
+
+    fun tickedIdSet(): Set<String> =
+        cachedTickedSet ?: tickedIds.orEmpty().toSet().also { cachedTickedSet = it }
+
+    fun markedIdSet(): Set<String> =
+        cachedMarkedSet ?: markedIds.orEmpty().toSet().also { cachedMarkedSet = it }
 
     fun stateFor(studentId: String): ChecklistMarkState = when {
         studentId in tickedIdSet() -> ChecklistMarkState.TICKED
@@ -284,8 +297,19 @@ data class SavedStudentList(
     @SerializedName("marked_student_ids") val markedStudentIds: List<String>? = emptyList(),
     @SerializedName("columns") val columns: List<SavedListColumn>? = null
 ) {
-    fun checkedIdSet(): Set<String> = checkedStudentIds.orEmpty().toSet()
-    fun markedIdSet(): Set<String> = markedStudentIds.orEmpty().toSet()
+    @Transient
+    @Volatile
+    private var cachedCheckedSet: Set<String>? = null
+
+    @Transient
+    @Volatile
+    private var cachedMarkedSet: Set<String>? = null
+
+    fun checkedIdSet(): Set<String> =
+        cachedCheckedSet ?: checkedStudentIds.orEmpty().toSet().also { cachedCheckedSet = it }
+
+    fun markedIdSet(): Set<String> =
+        cachedMarkedSet ?: markedStudentIds.orEmpty().toSet().also { cachedMarkedSet = it }
 
     fun stateFor(studentId: String): ChecklistMarkState = when {
         studentId in checkedIdSet() -> ChecklistMarkState.TICKED

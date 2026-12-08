@@ -194,40 +194,18 @@ private fun dealBoard(count: Int, rng: Random): Pair<Long, Int> {
 }
 
 private data class AnimatedRoundColors(
-    val emptyCell: Color,
-    val emptyCellAlt: Color,
-    val hiddenCell: Color,
-    val shownCell: Color,
-    val border: Color,
     val accent: Color
 )
 
 @Composable
 private fun rememberAnimatedRoundColors(round: Int): AnimatedRoundColors {
     val palIdx = (round - 1).coerceIn(0, ROUND_PALETTES.lastIndex)
-    val cellEmpty = remember { ColorAnimatable(ROUND_PALETTES[palIdx].emptyCell) }
-    val cellEmptyAlt = remember { ColorAnimatable(ROUND_PALETTES[palIdx].emptyCellAlt) }
-    val cellHidden = remember { ColorAnimatable(ROUND_PALETTES[palIdx].hiddenCell) }
-    val cellShown = remember { ColorAnimatable(ROUND_PALETTES[palIdx].shownCell) }
-    val cellBorder = remember { ColorAnimatable(ROUND_PALETTES[palIdx].border) }
     val cellAccent = remember { ColorAnimatable(ROUND_PALETTES[palIdx].accent) }
     LaunchedEffect(round) {
         val target = ROUND_PALETTES[(round - 1).coerceIn(0, ROUND_PALETTES.lastIndex)]
-        launch { cellEmpty.animateTo(target.emptyCell, tween(600)) }
-        launch { cellEmptyAlt.animateTo(target.emptyCellAlt, tween(600)) }
-        launch { cellHidden.animateTo(target.hiddenCell, tween(600)) }
-        launch { cellShown.animateTo(target.shownCell, tween(600)) }
-        launch { cellBorder.animateTo(target.border, tween(600)) }
-        launch { cellAccent.animateTo(target.accent, tween(600)) }
+        cellAccent.animateTo(target.accent, tween(600))
     }
-    return AnimatedRoundColors(
-        emptyCell = cellEmpty.value,
-        emptyCellAlt = cellEmptyAlt.value,
-        hiddenCell = cellHidden.value,
-        shownCell = cellShown.value,
-        border = cellBorder.value,
-        accent = cellAccent.value
-    )
+    return AnimatedRoundColors(accent = cellAccent.value)
 }
 
 @Composable
@@ -240,7 +218,7 @@ private fun ChimpBoardPanel(
     phaseShow: Boolean,
     interactive: Boolean,
     round: Int,
-    timerFraction: Float,
+    timerFractionProvider: () -> Float,
     palette: AnimatedRoundColors,
     onCellTap: (idx: Int, value: Int) -> Unit,
     modifier: Modifier = Modifier
@@ -370,7 +348,7 @@ private fun ChimpBoardPanel(
             }
         }
 
-        // Minimal 2.5dp hairline phase timer below the board
+        // Minimal 2.5dp hairline phase timer below the board — draw-only read isolates 33Hz ticks
         val barColor = if (phaseShow) palette.accent.copy(alpha = 0.78f) else palette.accent.copy(alpha = 0.44f)
         Box(
             modifier = Modifier
@@ -378,15 +356,16 @@ private fun ChimpBoardPanel(
                 .height(2.5.dp)
                 .clip(CircleShape)
                 .background(Color.White.copy(alpha = 0.08f))
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth(timerFraction.coerceIn(0f, 1f))
-                    .fillMaxSize()
-                    .clip(CircleShape)
-                    .background(barColor)
-            )
-        }
+                .drawBehind {
+                    val f = timerFractionProvider().coerceIn(0f, 1f)
+                    if (f > 0f) {
+                        drawRect(
+                            color = barColor,
+                            size = Size(size.width * f, size.height)
+                        )
+                    }
+                }
+        )
     }
 }
 
@@ -399,7 +378,7 @@ private fun ChimpBoardGrid(
     phaseShow: Boolean,
     interactive: Boolean,
     round: Int,
-    timerFraction: Float,
+    timerFractionProvider: () -> Float,
     palette: AnimatedRoundColors,
     onCellTap: (idx: Int, value: Int) -> Unit,
     modifier: Modifier = Modifier
@@ -418,7 +397,7 @@ private fun ChimpBoardGrid(
             phaseShow = phaseShow,
             interactive = interactive,
             round = round,
-            timerFraction = timerFraction,
+            timerFractionProvider = timerFractionProvider,
             palette = palette,
             onCellTap = onCellTap
         )
@@ -525,10 +504,6 @@ fun ChimpGridGame(
                 }
                 delay(30)
             }
-            if (running) {
-                running = false
-                onFinished(score)
-            }
         } else {
             // Legacy local timing fallback
             while (preStartLeftMs > 0L) {
@@ -575,7 +550,7 @@ fun ChimpGridGame(
             phaseShow = phaseShow,
             interactive = running && !phaseShow && !roundOver,
             round = round,
-            timerFraction = timerFraction,
+            timerFractionProvider = { timerFraction },
             palette = palette,
             onCellTap = { idx, value ->
                 if (value == nextExpected) {
@@ -752,7 +727,7 @@ fun ChimpEasterEggGame(
                 phaseShow = phaseShow,
                 interactive = !gameOver && !phaseShow && !roundCleared,
                 round = round,
-                timerFraction = if (gameOver || roundCleared) 0f else timerFraction,
+                timerFractionProvider = { if (gameOver || roundCleared) 0f else timerFraction },
                 palette = palette,
                 onCellTap = { idx, value ->
                     if (value == nextExpected) {

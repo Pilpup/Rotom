@@ -65,7 +65,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -116,6 +115,7 @@ import com.college.core.ui.components.AppDivider
 import com.college.core.ui.components.AppSearchPill
 import com.college.core.ui.components.AppTextField
 import com.college.core.ui.components.CollapsingHeaderScaffold
+import com.college.core.ui.components.DialogDimEffect
 import com.college.core.ui.components.appTextFieldColors
 import com.college.core.ui.components.connectedCardSliceShape
 import com.college.core.ui.components.connectedSliceEdge
@@ -622,10 +622,10 @@ private fun StaffInventoryTabContent(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     InventoryStatItem(label = "Titles", value = "${viewModel.catalogueSize}")
-                    InventoryStatItem(label = "On Shelf", value = "${viewModel.availableCount}")
+                    InventoryStatItem(label = "On Shelf", value = "${viewModel.availableCopiesCount}")
                     InventoryStatItem(
                         label = "Borrowed",
-                        value = "${viewModel.catalogueSize - viewModel.availableCount}"
+                        value = "${(viewModel.totalCopiesCount - viewModel.availableCopiesCount).coerceAtLeast(0)}"
                     )
                 }
             }
@@ -783,11 +783,11 @@ private fun DevMaintenanceTabContent(viewModel: LibraryViewModel) {
                 )
                 DiagnosticItem(label = "Books catalogued", value = "${viewModel.catalogueSize}")
                 AppDivider()
-                DiagnosticItem(label = "Copies on shelf", value = "${viewModel.availableCount}")
+                DiagnosticItem(label = "Copies on shelf", value = "${viewModel.availableCopiesCount}")
                 AppDivider()
                 DiagnosticItem(
                     label = "Copies checked out",
-                    value = "${viewModel.catalogueSize - viewModel.availableCount}"
+                    value = "${(viewModel.totalCopiesCount - viewModel.availableCopiesCount).coerceAtLeast(0)}"
                 )
                 AppDivider()
                 DiagnosticItem(
@@ -1300,6 +1300,23 @@ private fun AddEditBookDialog(
         category.isNotBlank() && total != null &&
         ((isEdit && available != null) || !isEdit)
 
+    fun applyLookupMetadata(result: com.college.feature.library.network.BookLookupResponse): String {
+        title = result.title
+        author = result.author
+        edition = result.edition ?: edition
+        shelfText = result.index ?: shelfText
+        category = result.category
+        overview = result.overview ?: overview
+        tableOfContents = result.tableOfContents ?: ""
+        val tocInfo = if (!result.tableOfContents.isNullOrBlank()) {
+            val count = result.tableOfContents.lines().count { it.isNotBlank() }
+            " · $count TOC chapters found"
+        } else {
+            " · No TOC available online (left empty)"
+        }
+        return "Populated via ${result.source ?: "API"}$tocInfo"
+    }
+
     if (showBarcodeScanner) {
         BarcodeScannerModal(
             onDismiss = { showBarcodeScanner = false },
@@ -1307,23 +1324,10 @@ private fun AddEditBookDialog(
                 isbn = scannedIsbn
                 showBarcodeScanner = false
                 viewModel.lookupBook(scannedIsbn) { result ->
-                    if (result != null) {
-                        title = result.title
-                        author = result.author
-                        edition = result.edition ?: edition
-                        shelfText = result.index ?: shelfText
-                        category = result.category
-                        overview = result.overview ?: overview
-                        tableOfContents = result.tableOfContents ?: ""
-                        val tocInfo = if (!result.tableOfContents.isNullOrBlank()) {
-                            val count = result.tableOfContents.lines().count { it.isNotBlank() }
-                            " · $count TOC chapters found"
-                        } else {
-                            " · No TOC available online (left empty)"
-                        }
-                        lookupBanner = "Populated via ${result.source ?: "API"}$tocInfo"
+                    lookupBanner = if (result != null) {
+                        applyLookupMetadata(result)
                     } else {
-                        lookupBanner = "Barcode: $scannedIsbn (Enter details manually or tap Auto-Fill)"
+                        "Barcode: $scannedIsbn (Enter details manually or tap Auto-Fill)"
                     }
                 }
             }
@@ -1341,10 +1345,7 @@ private fun AddEditBookDialog(
             decorFitsSystemWindows = false
         )
     ) {
-        val window = (LocalView.current.parent as? DialogWindowProvider)?.window
-        SideEffect {
-            window?.setDimAmount(0.32f)
-        }
+        DialogDimEffect(0.32f)
 
         Box(
             modifier = Modifier
@@ -1463,23 +1464,10 @@ private fun AddEditBookDialog(
                                     TextButton(
                                         onClick = {
                                             viewModel.lookupBook(isbn) { result ->
-                                                if (result != null) {
-                                                    title = result.title
-                                                    author = result.author
-                                                    edition = result.edition ?: edition
-                                                    shelfText = result.index ?: shelfText
-                                                    category = result.category
-                                                    overview = result.overview ?: overview
-                                                    tableOfContents = result.tableOfContents ?: ""
-                                                    val tocInfo = if (!result.tableOfContents.isNullOrBlank()) {
-                                                        val count = result.tableOfContents.lines().count { it.isNotBlank() }
-                                                        " · $count TOC chapters found"
-                                                    } else {
-                                                        " · No TOC available online (left empty)"
-                                                    }
-                                                    lookupBanner = "Populated via ${result.source ?: "API"}$tocInfo"
+                                                lookupBanner = if (result != null) {
+                                                    applyLookupMetadata(result)
                                                 } else {
-                                                    lookupBanner = "No metadata found for ISBN $isbn"
+                                                    "No metadata found for ISBN $isbn"
                                                 }
                                             }
                                         },

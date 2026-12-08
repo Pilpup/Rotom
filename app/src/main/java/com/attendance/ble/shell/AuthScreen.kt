@@ -73,6 +73,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -237,11 +238,18 @@ fun AuthScreen(
                             } else {
                                 otpStatus = OtpVisualStatus.ERROR
                                 otpErrorPulseKey += 1
+                                authErrorText = "Unexpected verification response. Please try again."
                             }
                         }
-                        is NetworkResult.Error, is NetworkResult.Exception -> {
+                        is NetworkResult.Error -> {
                             otpStatus = OtpVisualStatus.ERROR
                             otpErrorPulseKey += 1
+                            authErrorText = result.message
+                        }
+                        is NetworkResult.Exception -> {
+                            otpStatus = OtpVisualStatus.ERROR
+                            otpErrorPulseKey += 1
+                            authErrorText = result.throwable.localizedMessage ?: "Network error while verifying code"
                         }
                     }
                 }
@@ -260,9 +268,15 @@ fun AuthScreen(
                             pendingVerifiedSession = result.data
                             otpStatus = OtpVisualStatus.SUCCESS
                         }
-                        is NetworkResult.Error, is NetworkResult.Exception -> {
+                        is NetworkResult.Error -> {
                             otpStatus = OtpVisualStatus.ERROR
                             otpErrorPulseKey += 1
+                            authErrorText = result.message
+                        }
+                        is NetworkResult.Exception -> {
+                            otpStatus = OtpVisualStatus.ERROR
+                            otpErrorPulseKey += 1
+                            authErrorText = result.throwable.localizedMessage ?: "Network error while verifying code"
                         }
                     }
                 }
@@ -356,16 +370,19 @@ fun AuthScreen(
     val isImeVisible = imeBottomPx > 0
     val imeShrinkThresholdPx = with(density) { 8.dp.roundToPx() }
     var peakImeBottomPx by remember { mutableIntStateOf(0) }
-    if (imeBottomPx == 0 || imeTargetBottomPx == 0) {
-        peakImeBottomPx = 0
-    } else if (imeBottomPx > peakImeBottomPx) {
-        peakImeBottomPx = imeBottomPx
-    }
-    val isImeShrinking = peakImeBottomPx > 0 && (peakImeBottomPx - imeBottomPx) > imeShrinkThresholdPx
+    val isImeShrinking = imeBottomPx > 0 && imeTargetBottomPx > 0 &&
+        peakImeBottomPx > 0 && (peakImeBottomPx - imeBottomPx) > imeShrinkThresholdPx
 
     var isImeSettledOpen by remember { mutableStateOf(false) }
-    if (imeBottomPx == 0 || imeTargetBottomPx == 0 || isImeShrinking) {
-        isImeSettledOpen = false
+    SideEffect {
+        if (imeBottomPx == 0 || imeTargetBottomPx == 0) {
+            if (peakImeBottomPx != 0) peakImeBottomPx = 0
+        } else if (imeBottomPx > peakImeBottomPx) {
+            peakImeBottomPx = imeBottomPx
+        }
+        if ((imeBottomPx == 0 || imeTargetBottomPx == 0 || isImeShrinking) && isImeSettledOpen) {
+            isImeSettledOpen = false
+        }
     }
     LaunchedEffect(imeBottomPx, imeTargetBottomPx, isImeShrinking) {
         if (imeBottomPx > 0 && imeTargetBottomPx > 0 && imeBottomPx >= imeTargetBottomPx && !isImeShrinking) {
@@ -914,8 +931,10 @@ fun AuthScreen(
                                 for (idx in 0 until 6) {
                                     val digitChar = otpInput.getOrNull(idx)
                                     var lastDigit by remember(idx) { mutableStateOf(' ') }
-                                    if (digitChar != null) {
-                                        lastDigit = digitChar
+                                    SideEffect {
+                                        if (digitChar != null && lastDigit != digitChar) {
+                                            lastDigit = digitChar
+                                        }
                                     }
                                     val isCurrentCell = idx == otpInput.length && otpStatus == OtpVisualStatus.IDLE
                                     val isChecked = otpStatus == OtpVisualStatus.SUCCESS && idx < verifiedBoxCount
@@ -988,7 +1007,7 @@ fun AuthScreen(
                                             exit = fadeOut(tween(70))
                                         ) {
                                             Text(
-                                                text = lastDigit.toString(),
+                                                text = (digitChar ?: lastDigit).toString(),
                                                 fontSize = 20.sp,
                                                 fontWeight = FontWeight.Bold,
                                                 fontFamily = FontFamily.Monospace,
@@ -1034,8 +1053,11 @@ fun AuthScreen(
                                                 )
                                                 withContext(Dispatchers.Main) {
                                                     isAuthLoading = false
-                                                    if (result is NetworkResult.Success) {
-                                                        startCooldownTimer()
+                                                    when (result) {
+                                                        is NetworkResult.Success -> startCooldownTimer()
+                                                        is NetworkResult.Error -> authErrorText = result.message
+                                                        is NetworkResult.Exception ->
+                                                            authErrorText = result.throwable.localizedMessage ?: "Failed to resend code"
                                                     }
                                                 }
                                             }
@@ -1052,6 +1074,8 @@ fun AuthScreen(
                             }
                         }
                     }
+
+                    AuthErrorText(authErrorText, topPadding = 4.dp)
 
                     Spacer(modifier = Modifier.height(6.dp))
                 }

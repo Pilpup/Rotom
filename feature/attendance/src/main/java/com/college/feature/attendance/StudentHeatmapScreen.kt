@@ -16,9 +16,9 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -50,49 +50,53 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.rotate
 import kotlinx.coroutines.launch
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import androidx.compose.ui.window.DialogWindowProvider
 import com.college.core.model.UtcIsoDateFormat
 import com.college.core.ui.components.AppDivider
 import com.college.core.ui.components.CollapsingHeaderScaffold
+import com.college.core.ui.components.DialogDimEffect
 import com.college.core.ui.components.GlassDivider
 import com.college.core.ui.components.GlassGlowButton
 import com.college.core.ui.components.GlassPullToRefreshContainer
 import com.college.core.ui.components.GlassSurface
 import com.college.core.ui.components.connectedCardSliceShape
 import com.college.core.ui.components.connectedSliceEdge
+import com.college.core.ui.components.glassStatusAccent
 import com.college.core.ui.components.profileAccentColor
 import com.college.core.ui.components.rememberCollapsingHeaderState
 import com.college.core.ui.components.verticalEdgeFade
@@ -103,8 +107,6 @@ import com.college.feature.attendance.network.StudentHeatmapSessionItem
 import com.college.feature.attendance.network.StudentHeatmapSummary
 import com.college.feature.attendance.viewmodel.AttendanceViewModel
 import java.text.SimpleDateFormat
-import java.util.Calendar
-import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
 
@@ -135,72 +137,113 @@ internal data class HeatmapSelectionState(
 )
 
 private val HEATMAP_UTC: TimeZone = UtcIsoDateFormat.UTC_ZONE
-private val HEATMAP_MONTH_SHORT = object : ThreadLocal<SimpleDateFormat>() {
-    override fun initialValue(): SimpleDateFormat =
-        SimpleDateFormat("MMM", Locale.US).apply { timeZone = HEATMAP_UTC }
-}
+private val HEATMAP_MONTH_LABELS = arrayOf(
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+    "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"
+)
 private val HEATMAP_PRETTY_DAY = object : ThreadLocal<SimpleDateFormat>() {
     override fun initialValue(): SimpleDateFormat =
         SimpleDateFormat("EEE, dd MMM yyyy", Locale.getDefault()).apply { timeZone = HEATMAP_UTC }
 }
 
-// Builds discrete month-separated Mon-Sun week blocks over [startDate..endDate] without java.time (minSdk 24).
-internal fun buildHeatmapMonthBlocks(startDate: String, endDate: String): List<HeatmapMonthBlock> {
-    val monthFmt = HEATMAP_MONTH_SHORT.get() ?: return emptyList()
-    val startParsed = UtcIsoDateFormat.parseDate(startDate) ?: return emptyList()
-    val endParsed = UtcIsoDateFormat.parseDate(endDate) ?: return emptyList()
-    if (startParsed.after(endParsed)) return emptyList()
+private fun parseIsoYmd(raw: String): IntArray? {
+    val s = raw.trim()
+    if (s.length != 10 || s[4] != '-' || s[7] != '-') return null
+    val y = s.substring(0, 4).toIntOrNull() ?: return null
+    val m = s.substring(5, 7).toIntOrNull() ?: return null
+    val d = s.substring(8, 10).toIntOrNull() ?: return null
+    if (m !in 1..12 || d !in 1..31) return null
+    return intArrayOf(y, m, d)
+}
 
-    val monthCursor = Calendar.getInstance(HEATMAP_UTC, Locale.US).apply {
-        time = startParsed
-        set(Calendar.DAY_OF_MONTH, 1)
-    }
-    val endCal = Calendar.getInstance(HEATMAP_UTC, Locale.US).apply { time = endParsed }
+// Howard Hinnant Gregorian civil->epoch-day conversion (0 = 1970-01-01 Thursday).
+private fun daysFromCivil(year: Int, month: Int, day: Int): Int {
+    val y = year - if (month <= 2) 1 else 0
+    val era = if (y >= 0) y / 400 else (y - 399) / 400
+    val yoe = y - era * 400
+    val mAdjusted = month + if (month > 2) -3 else 9
+    val doy = (153 * mAdjusted + 2) / 5 + day - 1
+    val doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+    return era * 146097 + doe - 719468
+}
+
+private fun daysInMonth(year: Int, month: Int): Int = when (month) {
+    1, 3, 5, 7, 8, 10, 12 -> 31
+    4, 6, 9, 11 -> 30
+    2 -> if (year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)) 29 else 28
+    else -> 30
+}
+
+private fun formatCivilYmd(year: Int, month: Int, day: Int): String = buildString(10) {
+    append(year)
+    append('-')
+    if (month < 10) append('0')
+    append(month)
+    append('-')
+    if (day < 10) append('0')
+    append(day)
+}
+
+// Builds discrete month-separated Mon-Sun week blocks over [startDate..endDate] with pure integer Gregorian math.
+internal fun buildHeatmapMonthBlocks(startDate: String, endDate: String): List<HeatmapMonthBlock> {
+    val startYmd = parseIsoYmd(startDate) ?: return emptyList()
+    val endYmd = parseIsoYmd(endDate) ?: return emptyList()
+    val startEpoch = daysFromCivil(startYmd[0], startYmd[1], startYmd[2])
+    val endEpoch = daysFromCivil(endYmd[0], endYmd[1], endYmd[2])
+    if (startEpoch > endEpoch) return emptyList()
+
+    var curYear = startYmd[0]
+    var curMonth = startYmd[1]
+    val endYear = endYmd[0]
+    val endMonth = endYmd[1]
     val blocks = ArrayList<HeatmapMonthBlock>(8)
     var globalWeekIndex = 0
 
-    while (!monthCursor.after(endCal)) {
-        val monthFirstDay = monthCursor.time
-        val nextMonthCal = (monthCursor.clone() as Calendar).apply { add(Calendar.MONTH, 1) }
-        val monthLastDayCal = (nextMonthCal.clone() as Calendar).apply { add(Calendar.DAY_OF_MONTH, -1) }
+    while (curYear < endYear || (curYear == endYear && curMonth <= endMonth)) {
+        val monthDaysCount = daysInMonth(curYear, curMonth)
+        val effStartDay = if (curYear == startYmd[0] && curMonth == startYmd[1]) startYmd[2] else 1
+        val effEndDay = if (curYear == endYear && curMonth == endMonth) endYmd[2] else monthDaysCount
+        if (effStartDay <= effEndDay) {
+            val effStartEpoch = daysFromCivil(curYear, curMonth, effStartDay)
+            // 1970-01-01 was Thursday (index 3 in Mon=0..Sun=6)
+            val startDowMonZero = Math.floorMod(effStartEpoch + 3, 7)
+            val monthLabel = HEATMAP_MONTH_LABELS[curMonth - 1]
+            val monthColumns = ArrayList<HeatmapWeekColumn>(6)
+            var slot = -startDowMonZero
+            val lastSlot = effEndDay - effStartDay
+            var firstInMonth = true
 
-        val effectiveStart = if (monthFirstDay.before(startParsed)) startParsed else monthFirstDay
-        val effectiveEnd = if (monthLastDayCal.time.after(endParsed)) endParsed else monthLastDayCal.time
-
-        val weekCursor = Calendar.getInstance(HEATMAP_UTC, Locale.US).apply { time = effectiveStart }
-        val startDayOffset = (weekCursor.get(Calendar.DAY_OF_WEEK) + 5) % 7
-        weekCursor.add(Calendar.DAY_OF_MONTH, -startDayOffset)
-
-        val effEndCal = Calendar.getInstance(HEATMAP_UTC, Locale.US).apply { time = effectiveEnd }
-        val monthLabel = monthFmt.format(monthFirstDay)
-        val monthColumns = ArrayList<HeatmapWeekColumn>(6)
-        var firstInMonth = true
-
-        while (!weekCursor.after(effEndCal)) {
-            val weekDays = ArrayList<String?>(7)
-            for (dow in 0 until 7) {
-                val d = weekCursor.time
-                if (d.before(effectiveStart) || d.after(effectiveEnd)) {
-                    weekDays.add(null)
-                } else {
-                    weekDays.add(UtcIsoDateFormat.formatDate(d))
+            while (slot <= lastSlot) {
+                val weekDays = ArrayList<String?>(7)
+                for (dow in 0 until 7) {
+                    val dayOffset = slot + dow
+                    if (dayOffset in 0..lastSlot) {
+                        weekDays.add(formatCivilYmd(curYear, curMonth, effStartDay + dayOffset))
+                    } else {
+                        weekDays.add(null)
+                    }
                 }
-                weekCursor.add(Calendar.DAY_OF_MONTH, 1)
-            }
-            monthColumns.add(
-                HeatmapWeekColumn(
-                    weekIndex = globalWeekIndex++,
-                    monthLabel = if (firstInMonth) monthLabel else null,
-                    days = weekDays
+                monthColumns.add(
+                    HeatmapWeekColumn(
+                        weekIndex = globalWeekIndex++,
+                        monthLabel = if (firstInMonth) monthLabel else null,
+                        days = weekDays
+                    )
                 )
-            )
-            firstInMonth = false
-        }
+                firstInMonth = false
+                slot += 7
+            }
 
-        if (monthColumns.isNotEmpty()) {
-            blocks.add(HeatmapMonthBlock(monthLabel = monthLabel, columns = monthColumns))
+            if (monthColumns.isNotEmpty()) {
+                blocks.add(HeatmapMonthBlock(monthLabel = monthLabel, columns = monthColumns))
+            }
         }
-        monthCursor.time = nextMonthCal.time
+        if (curMonth == 12) {
+            curYear += 1
+            curMonth = 1
+        } else {
+            curMonth += 1
+        }
     }
     return blocks
 }
@@ -751,10 +794,7 @@ private fun HeatmapCourseFilterDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
-        val window = (LocalView.current.parent as? DialogWindowProvider)?.window
-        SideEffect {
-            window?.setDimAmount(0.28f)
-        }
+        DialogDimEffect(0.28f)
 
         GlassSurface(
             shape = RoundedCornerShape(26.dp),
@@ -944,65 +984,122 @@ private fun HeatmapGridCard(
                     }
                 }
 
-                // Horizontally scrollable discrete month blocks (each month starts in a fresh column)
-                Row(
+                // Horizontally scrollable discrete month blocks rendered onto a single Canvas (replaces ~200 nested cell Boxes)
+                val density = LocalDensity.current
+                val textMeasurer = rememberTextMeasurer()
+                val cellPx = with(density) { cellSize.toPx() }
+                val cellGapPx = with(density) { cellGap.toPx() }
+                val monthGapPx = with(density) { monthBlockGap.toPx() }
+                val headerPx = with(density) { monthHeaderHeight.toPx() }
+                val headerGridGapPx = with(density) { monthGridGap.toPx() }
+                val tileRadiusPx = with(density) { 4.dp.toPx() }
+                val selectionStrokePx = with(density) { 1.5.dp.toPx() }
+                val stepPx = cellPx + cellGapPx
+
+                val monthOffsetsPx = remember(monthBlocks, cellPx, cellGapPx, monthGapPx) {
+                    val offsets = FloatArray(monthBlocks.size)
+                    var cursor = 0f
+                    monthBlocks.forEachIndexed { idx, block ->
+                        offsets[idx] = cursor
+                        val blockW = if (block.columns.isEmpty()) 0f else {
+                            block.columns.size * cellPx + (block.columns.size - 1) * cellGapPx
+                        }
+                        cursor += blockW + if (idx < monthBlocks.lastIndex) monthGapPx else 0f
+                    }
+                    offsets to cursor
+                }
+                val blockStartXs = monthOffsetsPx.first
+                val totalCanvasWidthDp = with(density) { monthOffsetsPx.second.coerceAtLeast(1f).toDp() }
+                val totalCanvasHeightDp = monthHeaderHeight + monthGridGap + cellSize * 7 + cellGap * 6
+                val latestBlocks by rememberUpdatedState(monthBlocks)
+                val latestOnSelectDate by rememberUpdatedState(onSelectDate)
+                val latestHaptic by rememberUpdatedState(haptic)
+
+                Box(
                     modifier = Modifier
                         .weight(1f)
-                        .horizontalScroll(scrollState),
-                    horizontalArrangement = Arrangement.spacedBy(monthBlockGap)
+                        .horizontalScroll(scrollState)
                 ) {
-                    monthBlocks.forEach { block ->
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Box(
-                                modifier = Modifier.height(monthHeaderHeight),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = block.monthLabel,
-                                    style = monthLabelStyle,
-                                    maxLines = 1,
-                                    softWrap = false
-                                )
+                    Canvas(
+                        modifier = Modifier
+                            .size(width = totalCanvasWidthDp, height = totalCanvasHeightDp)
+                            .semantics {
+                                contentDescription = selectedDate?.let {
+                                    buildCellDescription(it, snapshotsByDate[it])
+                                } ?: "Attendance heatmap"
                             }
+                            .pointerInput(cellPx, cellGapPx, monthGapPx, headerPx, headerGridGapPx) {
+                                detectTapGestures { offset ->
+                                    val gridTop = headerPx + headerGridGapPx
+                                    if (offset.y < gridTop) return@detectTapGestures
+                                    val row = ((offset.y - gridTop) / stepPx).toInt()
+                                    if (row !in 0 until 7) return@detectTapGestures
+                                    val inRowY = (offset.y - gridTop) - row * stepPx
+                                    if (inRowY > cellPx) return@detectTapGestures
 
-                            Spacer(modifier = Modifier.height(monthGridGap))
-
-                            Row(horizontalArrangement = Arrangement.spacedBy(cellGap)) {
-                                block.columns.forEach { col ->
-                                    Column(verticalArrangement = Arrangement.spacedBy(cellGap)) {
-                                        col.days.forEach { dateStr ->
-                                            if (dateStr == null) {
-                                                Spacer(modifier = Modifier.size(cellSize))
-                                            } else {
-                                                val snap = snapshotsByDate[dateStr]
-                                                val fill = heatmapCellFillColor(snap)
-                                                val isSelected = dateStr == selectedDate
-                                                val cellDesc = buildCellDescription(dateStr, snap)
-
-                                                Box(
-                                                    modifier = Modifier
-                                                        .size(cellSize)
-                                                        .clip(RoundedCornerShape(4.dp))
-                                                        .background(fill)
-                                                        .then(
-                                                            if (isSelected) {
-                                                                Modifier.border(
-                                                                    width = 1.5.dp,
-                                                                    color = colors.textPrimary.copy(alpha = 0.90f),
-                                                                    shape = RoundedCornerShape(4.dp)
-                                                                )
-                                                            } else {
-                                                                Modifier
-                                                            }
-                                                        )
-                                                        .semantics { contentDescription = cellDesc }
-                                                        .clickable {
-                                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                            onSelectDate(dateStr)
-                                                        }
-                                                )
-                                            }
+                                    val blocks = latestBlocks
+                                    for (bIdx in blocks.indices) {
+                                        val block = blocks[bIdx]
+                                        val startX = blockStartXs.getOrNull(bIdx) ?: continue
+                                        val blockW = if (block.columns.isEmpty()) 0f else {
+                                            block.columns.size * cellPx + (block.columns.size - 1) * cellGapPx
                                         }
+                                        if (offset.x < startX || offset.x > startX + blockW) continue
+                                        val localX = offset.x - startX
+                                        val colIdx = (localX / stepPx).toInt()
+                                        if (colIdx !in block.columns.indices) break
+                                        if (localX - colIdx * stepPx > cellPx) break
+                                        val tappedDate = block.columns[colIdx].days.getOrNull(row) ?: break
+                                        latestHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        latestOnSelectDate(tappedDate)
+                                        break
+                                    }
+                                }
+                            }
+                    ) {
+                        val corner = CornerRadius(tileRadiusPx, tileRadiusPx)
+                        val tileSize = Size(cellPx, cellPx)
+                        val gridTop = headerPx + headerGridGapPx
+                        val selectedColor = colors.textPrimary.copy(alpha = 0.90f)
+
+                        monthBlocks.forEachIndexed { bIdx, block ->
+                            val blockX = blockStartXs[bIdx]
+                            val blockW = if (block.columns.isEmpty()) 0f else {
+                                block.columns.size * cellPx + (block.columns.size - 1) * cellGapPx
+                            }
+                            val layoutResult = textMeasurer.measure(
+                                text = block.monthLabel,
+                                style = monthLabelStyle
+                            )
+                            val labelX = (blockX + (blockW - layoutResult.size.width) * 0.5f)
+                                .coerceIn(0f, (size.width - layoutResult.size.width).coerceAtLeast(0f))
+                            val labelY = ((headerPx - layoutResult.size.height) * 0.5f).coerceAtLeast(0f)
+                            drawText(
+                                textLayoutResult = layoutResult,
+                                topLeft = Offset(labelX, labelY)
+                            )
+
+                            block.columns.forEachIndexed { cIdx, col ->
+                                val x = blockX + cIdx * stepPx
+                                for (row in 0 until 7) {
+                                    val dateStr = col.days[row] ?: continue
+                                    val y = gridTop + row * stepPx
+                                    val snap = snapshotsByDate[dateStr]
+                                    val fill = heatmapCellFillColor(snap)
+                                    drawRoundRect(
+                                        color = fill,
+                                        topLeft = Offset(x, y),
+                                        size = tileSize,
+                                        cornerRadius = corner
+                                    )
+                                    if (dateStr == selectedDate) {
+                                        drawRoundRect(
+                                            color = selectedColor,
+                                            topLeft = Offset(x + selectionStrokePx * 0.5f, y + selectionStrokePx * 0.5f),
+                                            size = Size(cellPx - selectionStrokePx, cellPx - selectionStrokePx),
+                                            cornerRadius = corner,
+                                            style = Stroke(width = selectionStrokePx)
+                                        )
                                     }
                                 }
                             }
@@ -1082,6 +1179,7 @@ private fun HeatmapGridCard(
 }
 
 private val HEATMAP_EMPTY_TILE_COLOR = Color.Black.copy(alpha = 0.42f)
+private val HEATMAP_MISSED_TILE_COLOR = Color(0xFF451A1E)
 
 private val GITHUB_HEAT_GREENS = listOf(
     Color(0xFF0E4429),
@@ -1091,8 +1189,11 @@ private val GITHUB_HEAT_GREENS = listOf(
 )
 
 private fun heatmapCellFillColor(snapshot: HeatmapDaySnapshot?): Color {
-    if (snapshot == null || snapshot.totalSessionsCount == 0 || snapshot.presentCount == 0) {
+    if (snapshot == null || snapshot.totalSessionsCount == 0) {
         return HEATMAP_EMPTY_TILE_COLOR
+    }
+    if (snapshot.presentCount == 0) {
+        return HEATMAP_MISSED_TILE_COLOR
     }
     return GITHUB_HEAT_GREENS[(snapshot.level - 1).coerceIn(0, GITHUB_HEAT_GREENS.lastIndex)]
 }
@@ -1146,27 +1247,7 @@ private fun HeatmapSessionRow(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .drawBehind {
-                        if (size.width <= 0f || size.height <= 0f) return@drawBehind
-                        // Subtle full-slice wash + wide right-side subsurface radial bloom matching Crystal Glass inner glow.
-                        drawRect(color = statusColor.copy(alpha = 0.045f))
-                        withTransform({
-                            translate(left = size.width * 0.90f, top = size.height * 0.50f)
-                            scale(scaleX = size.width * 0.78f, scaleY = size.height * 1.25f, pivot = Offset.Zero)
-                        }) {
-                            drawCircle(
-                                brush = Brush.radialGradient(
-                                    0.00f to statusColor.copy(alpha = 0.34f),
-                                    0.55f to statusColor.copy(alpha = 0.14f),
-                                    1.00f to Color.Transparent,
-                                    center = Offset.Zero,
-                                    radius = 1f
-                                ),
-                                radius = 1f,
-                                center = Offset.Zero
-                            )
-                        }
-                    }
+                    .glassStatusAccent(statusColor)
                     .semantics(mergeDescendants = true) {
                         contentDescription = "$title, $statusLabel"
                     }

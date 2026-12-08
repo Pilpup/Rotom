@@ -235,7 +235,6 @@ internal fun TeacherStudentsView(
     onOpenSavedList: (SavedStudentList) -> Unit,
     onToggleSavedListTick: (String) -> Unit,
     onToggleSavedListColumnState: (columnId: String, studentId: String) -> Unit,
-    onSetAllSavedListTicked: (Boolean) -> Unit,
     onRetrySavedListStudents: () -> Unit,
     onExportSavedList: () -> Unit,
     onRetryStudents: () -> Unit,
@@ -595,7 +594,6 @@ private fun TeacherStudentClassPicker(
                     val bounds = remember(listItem.id) {
                         dragState.itemBounds.getOrPut(listItem.id) { SavedListLayoutBounds() }
                     }
-                    dragState.itemSnapshotById[listItem.id] = listItem
 
                     val targetScale by animateFloatAsState(
                         targetValue = if (isMergeTarget) 1.03f else 1f,
@@ -891,10 +889,7 @@ private fun StudentListNameDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
-        val window = (LocalView.current.parent as? DialogWindowProvider)?.window
-        SideEffect {
-            window?.setDimAmount(0.28f)
-        }
+        com.college.core.ui.components.DialogDimEffect(0.28f)
 
         GlassSurface(
             shape = RoundedCornerShape(26.dp),
@@ -1741,10 +1736,7 @@ private fun TeacherStudentSortDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
-        val window = (LocalView.current.parent as? DialogWindowProvider)?.window
-        SideEffect {
-            window?.setDimAmount(0.28f)
-        }
+        com.college.core.ui.components.DialogDimEffect(0.28f)
 
         GlassSurface(
             shape = RoundedCornerShape(26.dp),

@@ -219,9 +219,20 @@ async def list_department_leave_applications(
         query = query.where(LeaveApplication.department.in_(_department_aliases(department)))
 
     res = await db.execute(query)
+    rows = res.all()
+    reviewer_ids = {app_obj.reviewed_by for app_obj, _ in rows if app_obj.reviewed_by}
+    reviewers: dict = {}
+    if reviewer_ids:
+        res_reviewers = await db.execute(select(User).where(User.id.in_(reviewer_ids)))
+        reviewers = {u.id: u for u in res_reviewers.scalars().all()}
     payload = [
-        _serialize_application(app_obj, student, can_review=True)
-        for app_obj, student in res.all()
+        _serialize_application(
+            app_obj,
+            student,
+            can_review=True,
+            reviewer=reviewers.get(app_obj.reviewed_by),
+        )
+        for app_obj, student in rows
     ]
     return conditional_json_response(request, payload, List[LeaveApplicationResponse])
 

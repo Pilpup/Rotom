@@ -1146,23 +1146,65 @@ async def create_manual_attendance_session(
     session_unit = _clean_meta_text(payload.unit, 64) or parsed_unit
     session_topic_covered = _clean_meta_text(payload.topic_covered) or parsed_topic
 
+    # Batch-fetch eligible students & approved leaves ONCE for all target_dates instead of N+1 queries.
+    roster_students: list[User] = []
+    leaves_by_student_id: dict[uuid.UUID, list[LeaveApplication]] = defaultdict(list)
+    eff_prog = (eligibility_program or "").strip()
+    if eff_prog and eligibility_semester is not None:
+        stu_res = await db.execute(
+            select(User).where(
+                User.college_id == college.id,
+                User.semester == eligibility_semester,
+                User.is_active.is_(True),
+                User.role == "STUDENT",
+            )
+        )
+        prog_key = _program_key(eff_prog)
+        roster_students = [u for u in stu_res.scalars().all() if _program_key(u.program) == prog_key]
+        roster_students.sort(key=lambda u: _roll_sort_key(u.roll_number, u.full_name))
+        if roster_students:
+            student_ids = [u.id for u in roster_students]
+            dated_targets = [d for d in target_dates if d is not None]
+            if dated_targets:
+                min_d, max_d = min(dated_targets), max(dated_targets)
+                coverage = [and_(LeaveApplication.from_date <= max_d, LeaveApplication.to_date >= min_d)]
+            else:
+                utc_d = now_utc.date()
+                loc_d = today_local
+                min_d, max_d = min(utc_d, loc_d), max(utc_d, loc_d)
+                coverage = [and_(LeaveApplication.from_date <= max_d, LeaveApplication.to_date >= min_d)]
+            leave_filters = [
+                LeaveApplication.student_id.in_(student_ids),
+                LeaveApplication.college_id == college.id,
+                LeaveApplication.status == "APPROVED",
+                *coverage,
+            ]
+            if college.active_term_id is not None:
+                leave_filters.append(LeaveApplication.term_id == college.active_term_id)
+            leave_res = await db.execute(
+                select(LeaveApplication).where(*leave_filters).order_by(LeaveApplication.created_at)
+            )
+            for lr in leave_res.scalars().all():
+                leaves_by_student_id[lr.student_id].append(lr)
+
     last_session: Optional[AttendanceSession] = None
     last_records: list[AttendanceRecord] = []
 
     for target_date in target_dates:
         if target_date is not None and target_date != today_local:
             session_ts = datetime(target_date.year, target_date.month, target_date.day, 12, 0, 0, tzinfo=local_tz).astimezone(timezone.utc)
+            check_dates = (target_date,)
         else:
             session_ts = now_utc
+            check_dates = (now_utc.date(), today_local) if today_local != now_utc.date() else (now_utc.date(),)
 
-        roster = await _load_roster_with_leaves(
-            db,
-            eligibility_program,
-            eligibility_semester,
-            now_utc,
-            target_date=target_date,
-            college=college,
-        )
+        roster: list[tuple[User, Optional[LeaveApplication]]] = []
+        for u in roster_students:
+            matched_leave: Optional[LeaveApplication] = None
+            for lr in leaves_by_student_id.get(u.id, ()):
+                if any(lr.from_date <= d <= lr.to_date for d in check_dates):
+                    matched_leave = lr
+            roster.append((u, matched_leave))
 
         session = AttendanceSession(
             id=uuid.uuid4(),
@@ -2811,7 +2853,8 @@ async def override_attendance_record(
     record_obj, session_obj = row
     if session_obj.term_id is not None and college.active_term_id is not None and session_obj.term_id != college.active_term_id:
         raise HTTPException(status_code=409, detail="Archived semester records cannot be overridden")
-    if session_obj.teacher_id != current_user.id:
+    user_role = (current_user.role or "").upper()
+    if session_obj.teacher_id != current_user.id and user_role not in ("DEVELOPER", "ADMIN"):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="You are not authorized to override records for this session",

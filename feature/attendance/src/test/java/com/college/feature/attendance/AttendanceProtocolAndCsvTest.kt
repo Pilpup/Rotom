@@ -181,8 +181,8 @@ class AttendanceProtocolAndCsvTest {
 
         assertTrue(csv.contains("Course,BTech"))
         assertTrue(csv.contains("Branch,CSE"))
-        val firstRowIdx = csv.indexOf("230010000002,\"First Listed\",Present")
-        val secondRowIdx = csv.indexOf("230010000010,\"Second Listed\",Absent")
+        val firstRowIdx = csv.indexOf("230010000002,First Listed,Present")
+        val secondRowIdx = csv.indexOf("230010000010,Second Listed,Absent")
         assertTrue(firstRowIdx > 0)
         assertTrue(secondRowIdx > firstRowIdx)
 

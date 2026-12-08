@@ -13,9 +13,9 @@ data class FrameQuality(
 // Evaluates raw camera luminance buffers for blur and exposure
 object FrameQualityScorer {
 
-    private const val MIN_FACE_BRIGHTNESS = 15.0
+    private const val MIN_FACE_BRIGHTNESS = 12.0
     private const val MAX_FACE_BRIGHTNESS = 240.0
-    private const val MAX_BACKLIGHT_RATIO = 2.5
+    private const val MAX_BACKLIGHT_RATIO = 3.0
     private const val DEFAULT_SAMPLE_STEP = 4
 
     // Evaluates a raw Y-plane buffer directly without allocating bitmaps or RGB conversions
@@ -27,7 +27,8 @@ object FrameQualityScorer {
         pixelStride: Int = 1,
         sampleStep: Int = DEFAULT_SAMPLE_STEP
     ): FrameQuality {
-        if (width < 8 || height < 8) {
+        val limit = buffer.limit()
+        if (width < 8 || height < 8 || rowStride <= 0 || pixelStride <= 0 || sampleStep <= 0 || limit <= 0) {
             return FrameQuality(
                 isAcceptable = false,
                 sharpnessScore = 0.0,
@@ -50,8 +51,10 @@ object FrameQualityScorer {
             val rOffset = (py * probeStepY) * rowStride
             val isPerimeterY = (py == 1 || py == 7)
             for (px in 1..7) {
+                val idx = rOffset + (px * probeStepX * pixelStride)
+                if (idx !in 0 until limit) continue
                 val isPerimeterX = (px == 1 || px == 7)
-                val pixel = buffer.get(rOffset + (px * probeStepX * pixelStride)).toInt() and 0xFF
+                val pixel = buffer.get(idx).toInt() and 0xFF
                 if (isPerimeterX || isPerimeterY) {
                     perimeterSum += pixel
                     perimeterCount++
@@ -60,6 +63,15 @@ object FrameQualityScorer {
                     centerCount++
                 }
             }
+        }
+
+        if (centerCount == 0 || perimeterCount == 0) {
+            return FrameQuality(
+                isAcceptable = false,
+                sharpnessScore = 0.0,
+                meanBrightness = 0.0,
+                rejectionReason = "Empty sample buffer"
+            )
         }
 
         val earlyCenterMean = centerSum.toDouble() / centerCount
@@ -90,11 +102,11 @@ object FrameQualityScorer {
             )
         }
 
-        // Center ROI bounds where face resides (matches downstream square crop)
-        val minRoiX = (width * 0.25).toInt().coerceAtLeast(sampleStep)
-        val maxRoiX = (width * 0.75).toInt().coerceAtMost(width - sampleStep)
-        val minRoiY = (height * 0.20).toInt().coerceAtLeast(sampleStep)
-        val maxRoiY = (height * 0.80).toInt().coerceAtMost(height - sampleStep)
+        // Center ROI bounds where face resides (matches downstream square crop), clamped inside valid 5-point stencil coordinates
+        val minRoiX = (width * 0.25).toInt().coerceAtLeast(sampleStep).coerceAtLeast(1)
+        val maxRoiX = (width * 0.75).toInt().coerceAtMost(width - sampleStep).coerceAtMost(width - 1)
+        val minRoiY = (height * 0.20).toInt().coerceAtLeast(sampleStep).coerceAtLeast(1)
+        val maxRoiY = (height * 0.80).toInt().coerceAtMost(height - sampleStep).coerceAtMost(height - 1)
 
         // Single-pass center ROI evaluation: measures face luminance and edge sharpness
         var brightnessSum = 0L
@@ -108,11 +120,19 @@ object FrameQualityScorer {
             var x = minRoiX
             while (x < maxRoiX) {
                 val centerIdx = rowOffset + (x * pixelStride)
+                val upIdx = centerIdx - rowStride
+                val downIdx = centerIdx + rowStride
+                val leftIdx = centerIdx - pixelStride
+                val rightIdx = centerIdx + pixelStride
+                if (upIdx < 0 || leftIdx < 0 || downIdx >= limit || rightIdx >= limit || centerIdx !in 0 until limit) {
+                    x += sampleStep
+                    continue
+                }
                 val center = buffer.get(centerIdx).toInt() and 0xFF
-                val up = buffer.get(centerIdx - rowStride).toInt() and 0xFF
-                val down = buffer.get(centerIdx + rowStride).toInt() and 0xFF
-                val left = buffer.get(centerIdx - pixelStride).toInt() and 0xFF
-                val right = buffer.get(centerIdx + pixelStride).toInt() and 0xFF
+                val up = buffer.get(upIdx).toInt() and 0xFF
+                val down = buffer.get(downIdx).toInt() and 0xFF
+                val left = buffer.get(leftIdx).toInt() and 0xFF
+                val right = buffer.get(rightIdx).toInt() and 0xFF
 
                 // Center pixel IS the sampled luminance
                 brightnessSum += center

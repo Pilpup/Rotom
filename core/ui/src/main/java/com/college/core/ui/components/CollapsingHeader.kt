@@ -36,6 +36,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -56,6 +57,7 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollDispatcher
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
@@ -298,25 +300,46 @@ fun CollapsingHeaderScaffold(
 
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
         val maxWidthPx = with(density) { maxWidth.toPx() }
-        val p = state.progress
-        val headerSpacerDp = with(density) { state.currentHeightPx.toDp() }
+        val hasDragZone by remember(state, collapsedHeightPx) {
+            derivedStateOf { state.currentHeightPx > collapsedHeightPx + 4f }
+        }
 
-        // Main content receives the dynamic top spacing and forwards nested scrolls
+        // Relayout-only body placement: collapses/expands height without recomposing child screens on scroll
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .nestedScroll(state.nestedScrollConnection)
+                .layout { measurable, constraints ->
+                    val topPx = state.currentHeightPx.roundToInt().coerceIn(0, constraints.maxHeight)
+                    val bodyHeight = (constraints.maxHeight - topPx).coerceAtLeast(0)
+                    val childConstraints = if (constraints.hasBoundedHeight) {
+                        constraints.copy(minHeight = 0, maxHeight = bodyHeight)
+                    } else {
+                        constraints
+                    }
+                    val placeable = measurable.measure(childConstraints)
+                    layout(constraints.maxWidth, constraints.maxHeight) {
+                        placeable.place(0, topPx)
+                    }
+                }
         ) {
-            content(headerSpacerDp)
+            content(0.dp)
         }
 
         // Invisible drag catch over the expanded hero zone so swiping the header area collapses or pulls to refresh
-        if (state.currentHeightPx > collapsedHeightPx + 4f) {
+        if (hasDragZone) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(with(density) { (state.currentHeightPx - collapsedHeightPx).toDp() })
-                    .offset { IntOffset(0, collapsedHeightPx.roundToInt()) }
+                    .layout { measurable, constraints ->
+                        val catchHeight = (state.currentHeightPx - collapsedHeightPx).roundToInt().coerceAtLeast(0)
+                        val placeable = measurable.measure(
+                            constraints.copy(minHeight = catchHeight, maxHeight = catchHeight)
+                        )
+                        layout(placeable.width, catchHeight) {
+                            placeable.place(0, collapsedHeightPx.roundToInt())
+                        }
+                    }
                     .nestedScroll(passThroughNestedConnection, heroScrollDispatcher)
                     .draggable(
                         orientation = Orientation.Vertical,
@@ -331,19 +354,9 @@ fun CollapsingHeaderScaffold(
             )
         }
 
-        // Pure One UI Glide: title moves along a curved trajectory from center hero to next to <-
-        val w = heroTitleWidthPx.toFloat()
-        val h = heroTitleHeightPx.toFloat()
+        // Pure One UI Glide: compute trajectory inside graphicsLayer so scroll frames skip recomposition
         val expandedCenterX = maxWidthPx * 0.5f
-        val expandedCenterY = state.expandedHeightPx * 0.5f
         val compactScale = 20f / 30f
-        val collapsedCenterX = collapsedLeftX + (w * compactScale) * 0.5f
-
-        val yProgress = EaseOutCubic.transform(p)
-        val xProgress = FastOutSlowInEasing.transform(p)
-        val scale = lerpFloat(1f, compactScale, p)
-        val cx = if (w > 0f) lerpFloat(expandedCenterX, collapsedCenterX, xProgress) else expandedCenterX
-        val cy = lerpFloat(expandedCenterY, topBarCenterY, yProgress)
 
         AnimatedContent(
             targetState = title,
@@ -369,6 +382,16 @@ fun CollapsingHeaderScaffold(
                     heroTitleHeightPx = it.height
                 }
                 .graphicsLayer {
+                    val w = heroTitleWidthPx.toFloat()
+                    val h = heroTitleHeightPx.toFloat()
+                    val p = state.progress
+                    val expandedCenterY = state.expandedHeightPx * 0.5f
+                    val collapsedCenterX = collapsedLeftX + (w * compactScale) * 0.5f
+                    val yProgress = EaseOutCubic.transform(p)
+                    val xProgress = FastOutSlowInEasing.transform(p)
+                    val scale = lerpFloat(1f, compactScale, p)
+                    val cx = if (w > 0f) lerpFloat(expandedCenterX, collapsedCenterX, xProgress) else expandedCenterX
+                    val cy = lerpFloat(expandedCenterY, topBarCenterY, yProgress)
                     alpha = if (w > 0f) 1f else 0f
                     translationX = cx - w * 0.5f
                     translationY = cy - h * 0.5f
@@ -380,7 +403,7 @@ fun CollapsingHeaderScaffold(
                 text = currentTitle,
                 fontSize = 30.sp,
                 fontWeight = FontWeight.Bold,
-                letterSpacing = lerpFloat(-0.6f, -0.25f, p).sp,
+                letterSpacing = (-0.4f).sp,
                 color = AppTheme.colors.textPrimary,
                 maxLines = 1
             )

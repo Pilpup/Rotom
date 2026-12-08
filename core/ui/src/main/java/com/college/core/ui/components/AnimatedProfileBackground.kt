@@ -20,6 +20,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -41,8 +42,10 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.repeatOnLifecycle
 import com.college.core.model.ProfilePalette
 import com.college.core.ui.theme.AppTheme
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.withContext
 import kotlin.math.sqrt
 
 // Faithful continuous floating-point implementation of the drifting 5-blob mesh + scrim
@@ -314,7 +317,28 @@ fun AnimatedProfileBackground(
     val colors = AppTheme.colors
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
-    val assets = remember(palette, colors) { GlassRenderCache.getOrBuild(palette, colors) }
+    val usesGpuMesh = remember {
+        LiquidMeshCapability.isSupported && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+    }
+    val assets = remember(palette, colors) {
+        GlassRenderCache.getOrBuild(palette, colors, includeCpuMeshes = false)
+    }
+    val cpuAssets by produceState<PaletteMeshAssets?>(
+        initialValue = if (usesGpuMesh) {
+            null
+        } else {
+            GlassRenderCache.getCachedOnly(palette, colors, includeCpuMeshes = true)
+        },
+        key1 = palette,
+        key2 = colors,
+        key3 = usesGpuMesh
+    ) {
+        if (!usesGpuMesh && value == null) {
+            value = withContext(Dispatchers.Default) {
+                GlassRenderCache.getOrBuild(palette, colors, includeCpuMeshes = true)
+            }
+        }
+    }
     val noiseBrush = GlassStaticAssets.bgNoiseBrush
     val activeEngine = engine ?: remember { BackgroundEngine() }
     val shouldDrive = drive || engine == null
@@ -412,10 +436,8 @@ fun AnimatedProfileBackground(
         }
     } else Modifier
 
-    val meshRenderer = remember {
-        if (LiquidMeshCapability.isSupported &&
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
-        ) {
+    val meshRenderer = remember(usesGpuMesh) {
+        if (usesGpuMesh) {
             LiquidMeshRenderer().takeIf { it.isAvailable }
         } else {
             null
@@ -426,7 +448,7 @@ fun AnimatedProfileBackground(
         modifier = (if (fill) modifier.fillMaxSize() else modifier)
             .then(sizeRecorder)
             .drawBehind {
-                if (meshRenderer != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                if (usesGpuMesh && meshRenderer != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                     meshRenderer.draw(
                         drawScope = this,
                         bg = colors.background,
@@ -439,29 +461,37 @@ fun AnimatedProfileBackground(
                         gy = activeEngine.gy
                     )
                 } else {
-                    drawMeshLayer(
-                        base = assets.rootBase,
-                        blobs = assets.rootBlobs,
-                        baseAlpha = 1f,
-                        blobBaseAlpha = blobBaseAlpha,
-                        nodeBlend = nodeBlend,
-                        flow = activeEngine.flow,
-                        sway = activeEngine.sway,
-                        breath = activeEngine.breath,
-                        gx = activeEngine.gx,
-                        gy = activeEngine.gy,
-                        viewportWidth = size.width,
-                        viewportHeight = size.height,
-                        offsetX = 0f,
-                        offsetY = 0f
-                    )
+                    val fallback = cpuAssets
+                    val rootBase = fallback?.rootBase
+                    val rootBlobs = fallback?.rootBlobs
+                    val scrim = fallback?.scrim
+                    if (rootBase != null && rootBlobs != null && scrim != null) {
+                        drawMeshLayer(
+                            base = rootBase,
+                            blobs = rootBlobs,
+                            baseAlpha = 1f,
+                            blobBaseAlpha = blobBaseAlpha,
+                            nodeBlend = nodeBlend,
+                            flow = activeEngine.flow,
+                            sway = activeEngine.sway,
+                            breath = activeEngine.breath,
+                            gx = activeEngine.gx,
+                            gy = activeEngine.gy,
+                            viewportWidth = size.width,
+                            viewportHeight = size.height,
+                            offsetX = 0f,
+                            offsetY = 0f
+                        )
 
-                    drawImage(
-                        image = assets.scrim,
-                        dstOffset = IntOffset.Zero,
-                        dstSize = IntSize(size.width.toInt().coerceAtLeast(1), size.height.toInt().coerceAtLeast(1)),
-                        filterQuality = FilterQuality.High
-                    )
+                        drawImage(
+                            image = scrim,
+                            dstOffset = IntOffset.Zero,
+                            dstSize = IntSize(size.width.toInt().coerceAtLeast(1), size.height.toInt().coerceAtLeast(1)),
+                            filterQuality = FilterQuality.High
+                        )
+                    } else {
+                        drawRect(color = colors.background)
+                    }
                 }
 
                 drawRect(

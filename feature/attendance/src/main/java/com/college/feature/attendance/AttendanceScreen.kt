@@ -9,16 +9,12 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -26,15 +22,11 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import com.college.core.model.Role
 import com.college.core.model.User
-import com.college.core.network.model.RegisterRequest
 import com.college.core.ui.components.CollapsingHeaderScaffold
 import com.college.core.ui.components.GlassDivider
 import com.college.core.ui.components.GlassPullToRefreshContainer
@@ -47,7 +39,6 @@ import com.college.feature.attendance.ui.theme.*
 import com.college.feature.attendance.viewmodel.AttendanceViewModel
 import com.college.feature.attendance.viewmodel.StudentPhase
 import com.college.feature.attendance.viewmodel.TeacherViewMode
-import com.college.feature.leave.viewmodel.LeaveViewModel
 
 @Immutable
 data class AttendanceScreenCallbacks(
@@ -67,8 +58,7 @@ fun AttendanceScreen(
     user: User,
     viewModel: AttendanceViewModel,
     callbacks: AttendanceScreenCallbacks,
-    onBack: () -> Unit,
-    leaveViewModel: LeaveViewModel? = null
+    onBack: () -> Unit
 ) {
     val isTeacherPrivileged = user.canTakeAttendance()
 
@@ -79,21 +69,6 @@ fun AttendanceScreen(
                 onBack = onBack
             )
             return
-        }
-        if (viewModel.showAuthDialog) {
-            AuthServerDialog(
-                isLoggedIn = viewModel.isLoggedIn,
-                userName = viewModel.currentUserName,
-                userRole = viewModel.currentUserRole,
-                rollNumber = viewModel.studentId,
-                isAuthLoading = viewModel.isAuthLoading,
-                authErrorText = viewModel.authErrorText,
-                onDismiss = { viewModel.showAuthDialog = false },
-                onLogin = { email, pass -> viewModel.login(email, pass) },
-                onRegister = { viewModel.register(it) },
-                onLogout = { viewModel.logout() },
-                onUpdateRollNumber = callbacks.onUpdateRollNumber
-            )
         }
         StudentSection(
             studentPhase = viewModel.studentPhase,
@@ -116,22 +91,6 @@ fun AttendanceScreen(
             }
         )
         return
-    }
-
-    if (viewModel.showAuthDialog) {
-        AuthServerDialog(
-            isLoggedIn = viewModel.isLoggedIn,
-            userName = viewModel.currentUserName,
-            userRole = viewModel.currentUserRole,
-            rollNumber = viewModel.studentId,
-            isAuthLoading = viewModel.isAuthLoading,
-            authErrorText = viewModel.authErrorText,
-            onDismiss = { viewModel.showAuthDialog = false },
-            onLogin = { email, pass -> viewModel.login(email, pass) },
-            onRegister = { viewModel.register(it) },
-            onLogout = { viewModel.logout() },
-            onUpdateRollNumber = callbacks.onUpdateRollNumber
-        )
     }
 
     val view = LocalView.current
@@ -201,7 +160,6 @@ fun AttendanceScreen(
         user.canTakeAttendance() -> {
             when (viewModel.teacherViewMode) {
                 TeacherViewMode.OLDER_SESSIONS -> "Older Sessions"
-                TeacherViewMode.LEAVE_REQUESTS -> "Leave Requests"
                 TeacherViewMode.STUDENTS -> when {
                     viewModel.selectedTeacherStudentForHeatmap != null ->
                         viewModel.selectedTeacherStudentForHeatmap?.name ?: "Students"
@@ -271,8 +229,6 @@ fun AttendanceScreen(
                 onBack()
             } else if (user.hasRole(Role.STUDENT) && viewModel.studentPhase != StudentPhase.STANDBY) {
                 viewModel.resetStudentSession()
-            } else if (user.canTakeAttendance() && viewModel.teacherViewMode == TeacherViewMode.LEAVE_REQUESTS) {
-                viewModel.teacherViewMode = TeacherViewMode.TAKE_ATTENDANCE
             } else if (user.canTakeAttendance() && viewModel.teacherViewMode == TeacherViewMode.STUDENTS) {
                 when {
                     viewModel.selectedTeacherStudentForHeatmap != null -> viewModel.clearTeacherStudentHeatmap()
@@ -386,14 +342,6 @@ fun AttendanceScreen(
                         availableCourses = viewModel.availableCourses,
                         onRefreshCourses = { viewModel.loadCourses() },
                         onSnapHeaderUp = { headerState.collapseIfExpanded() },
-                        departmentLeaveApplications = leaveViewModel?.departmentLeaveApplications ?: emptyList(),
-                        isLoadingDeptLeave = leaveViewModel?.isLoadingDept ?: false,
-                        isReviewingLeave = leaveViewModel?.isReviewing ?: false,
-                        deptLeaveMessage = leaveViewModel?.deptMessage,
-                        onLoadDeptLeave = { leaveViewModel?.loadDepartmentLeaveApplications() },
-                        onReviewLeave = { id, decision, comment ->
-                            leaveViewModel?.reviewLeaveApplication(id, decision, comment)
-                        },
                         teacherStudentsProgram = viewModel.teacherStudentsProgram,
                         teacherStudentsDepartment = viewModel.teacherStudentsDepartment,
                         teacherStudentsSemester = viewModel.teacherStudentsSemester,
@@ -432,9 +380,6 @@ fun AttendanceScreen(
                         },
                         onToggleSavedStudentListColumnState = { columnId, studentId ->
                             viewModel.toggleSavedListColumnStudentState(columnId, studentId)
-                        },
-                        onSetAllSavedStudentListTicked = { ticked ->
-                            viewModel.setAllSavedListStudentsTicked(ticked)
                         },
                         onRetrySavedStudentListStudents = { viewModel.refreshSavedListStudents() },
                         onExportSavedList = callbacks.onShareSavedList,
@@ -530,303 +475,6 @@ fun AttendanceScreen(
             }
         }
     }
-}
-
-
-// Authentication and backend connection configuration dialog
-@Composable
-private fun AuthServerDialog(
-    isLoggedIn: Boolean,
-    userName: String,
-    userRole: String,
-    rollNumber: String,
-    isAuthLoading: Boolean,
-    authErrorText: String?,
-    onDismiss: () -> Unit,
-    onLogin: (String, String) -> Unit,
-    onRegister: (RegisterRequest) -> Unit,
-    onLogout: () -> Unit,
-    onUpdateRollNumber: (String) -> Unit
-) {
-    var isRegisterMode by remember { mutableStateOf(false) }
-    var emailInput by remember { mutableStateOf("") }
-    var passwordInput by remember { mutableStateOf("") }
-    var nameInput by remember { mutableStateOf("") }
-    var roleInput by remember { mutableStateOf("STUDENT") }
-    var rollNumberInput by remember { mutableStateOf(rollNumber) }
-    var departmentInput by remember { mutableStateOf("CSE") }
-    var facultyCodeInput by remember { mutableStateOf("") }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = cardBg,
-        titleContentColor = textPrimary,
-        textContentColor = textSecondary,
-        title = {
-            Text(
-                text = if (isLoggedIn) "Account & Settings" else if (isRegisterMode) "Register" else "Sign In",
-                fontWeight = FontWeight.Bold,
-                fontSize = 18.sp
-            )
-        },
-        text = {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Text("STUDENT ROLL NUMBER", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = textSecondary)
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    OutlinedTextField(
-                        value = rollNumberInput,
-                        onValueChange = { rollNumberInput = it },
-                        label = { Text("Roll Number") },
-                        singleLine = true,
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = primaryBlue,
-                            unfocusedBorderColor = cardBorder,
-                            focusedTextColor = textPrimary,
-                            unfocusedTextColor = textPrimary
-                        ),
-                        modifier = Modifier.weight(1f)
-                    )
-                    Button(
-                        onClick = { onUpdateRollNumber(rollNumberInput) },
-                        enabled = rollNumberInput.isNotBlank() && rollNumberInput.trim().uppercase() != rollNumber,
-                        colors = ButtonDefaults.buttonColors(containerColor = primaryBlue)
-                    ) {
-                        Text("Save")
-                    }
-                }
-
-                GlassDivider()
-
-                if (isLoggedIn) {
-                    Card(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(10.dp),
-                        colors = CardDefaults.cardColors(containerColor = primaryBlueBg)
-                    ) {
-                        Column(modifier = Modifier.padding(12.dp)) {
-                            Text("User: $userName", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = primaryBlue)
-                            Text("Role: $userRole", fontSize = 12.sp, color = textSecondary)
-                            Text("Roll: $rollNumber", fontSize = 12.sp, color = textSecondary)
-                        }
-                    }
-                } else {
-                    TabRow(
-                        selectedTabIndex = if (isRegisterMode) 1 else 0,
-                        modifier = Modifier.clip(RoundedCornerShape(8.dp)),
-                        containerColor = logBg,
-                        divider = {}
-                    ) {
-                        Tab(
-                            selected = !isRegisterMode,
-                            onClick = { isRegisterMode = false },
-                            text = { Text("Sign In", fontWeight = FontWeight.SemiBold, fontSize = 12.sp) }
-                        )
-                        Tab(
-                            selected = isRegisterMode,
-                            onClick = { isRegisterMode = true },
-                            text = { Text("Register", fontWeight = FontWeight.SemiBold, fontSize = 12.sp) }
-                        )
-                    }
-
-                    if (isRegisterMode) {
-                        OutlinedTextField(
-                            value = nameInput,
-                            onValueChange = { nameInput = it },
-                            label = { Text("Full Name") },
-                            singleLine = true,
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedBorderColor = primaryBlue,
-                                unfocusedBorderColor = cardBorder,
-                                focusedTextColor = textPrimary,
-                                unfocusedTextColor = textPrimary
-                            ),
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        OutlinedTextField(
-                            value = emailInput,
-                            onValueChange = { emailInput = it },
-                            label = { Text("Email") },
-                            singleLine = true,
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedBorderColor = primaryBlue,
-                                unfocusedBorderColor = cardBorder,
-                                focusedTextColor = textPrimary,
-                                unfocusedTextColor = textPrimary
-                            ),
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        OutlinedTextField(
-                            value = passwordInput,
-                            onValueChange = { passwordInput = it },
-                            label = { Text("Password (min 6 chars)") },
-                            singleLine = true,
-                            visualTransformation = PasswordVisualTransformation(),
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedBorderColor = primaryBlue,
-                                unfocusedBorderColor = cardBorder,
-                                focusedTextColor = textPrimary,
-                                unfocusedTextColor = textPrimary
-                            ),
-                            modifier = Modifier.fillMaxWidth()
-                        )
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            FilterChip(
-                                selected = roleInput == "STUDENT",
-                                onClick = { roleInput = "STUDENT" },
-                                label = { Text("Student") },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = primaryBlueBg,
-                                    selectedLabelColor = primaryBlue
-                                )
-                            )
-                            FilterChip(
-                                selected = roleInput == "TEACHER",
-                                onClick = { roleInput = "TEACHER" },
-                                label = { Text("Teacher") },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = primaryBlueBg,
-                                    selectedLabelColor = primaryBlue
-                                )
-                            )
-                        }
-
-                        OutlinedTextField(
-                            value = departmentInput,
-                            onValueChange = { departmentInput = it },
-                            label = { Text("Department (e.g. CSE)") },
-                            singleLine = true,
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedBorderColor = primaryBlue,
-                                unfocusedBorderColor = cardBorder,
-                                focusedTextColor = textPrimary,
-                                unfocusedTextColor = textPrimary
-                            ),
-                            modifier = Modifier.fillMaxWidth()
-                        )
-
-                        if (roleInput == "TEACHER") {
-                            OutlinedTextField(
-                                value = facultyCodeInput,
-                                onValueChange = { facultyCodeInput = it },
-                                label = { Text("Faculty Signup Passcode") },
-                                singleLine = true,
-                                colors = OutlinedTextFieldDefaults.colors(
-                                    focusedBorderColor = primaryBlue,
-                                    unfocusedBorderColor = cardBorder,
-                                    focusedTextColor = textPrimary,
-                                    unfocusedTextColor = textPrimary
-                                ),
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                        }
-                    } else {
-                        OutlinedTextField(
-                            value = emailInput,
-                            onValueChange = { emailInput = it },
-                            label = { Text("Email") },
-                            singleLine = true,
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedBorderColor = primaryBlue,
-                                unfocusedBorderColor = cardBorder,
-                                focusedTextColor = textPrimary,
-                                unfocusedTextColor = textPrimary
-                            ),
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        OutlinedTextField(
-                            value = passwordInput,
-                            onValueChange = { passwordInput = it },
-                            label = { Text("Password") },
-                            singleLine = true,
-                            visualTransformation = PasswordVisualTransformation(),
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedBorderColor = primaryBlue,
-                                unfocusedBorderColor = cardBorder,
-                                focusedTextColor = textPrimary,
-                                unfocusedTextColor = textPrimary
-                            ),
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
-
-                    if (authErrorText != null) {
-                        Text(authErrorText, color = alertRed, fontSize = 12.sp)
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (isLoggedIn) {
-                    Button(
-                        onClick = {
-                            onLogout()
-                            onDismiss()
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = alertRed)
-                    ) {
-                        Text("Log Out")
-                    }
-                } else if (isRegisterMode) {
-                    Button(
-                        onClick = {
-                            onRegister(
-                                RegisterRequest(
-                                    name = nameInput,
-                                    email = emailInput,
-                                    password = passwordInput,
-                                    role = roleInput,
-                                    rollNumber = rollNumberInput,
-                                    department = departmentInput,
-                                    facultyCode = if (roleInput == "TEACHER") facultyCodeInput else null
-                                )
-                            )
-                        },
-                        enabled = !isAuthLoading && nameInput.isNotBlank() && emailInput.isNotBlank() && passwordInput.length >= 6,
-                        colors = ButtonDefaults.buttonColors(containerColor = primaryBlue)
-                    ) {
-                        if (isAuthLoading) {
-                            CircularProgressIndicator(modifier = Modifier.size(16.dp), color = Color.White)
-                        } else {
-                            Text("Register")
-                        }
-                    }
-                } else {
-                    Button(
-                        onClick = {
-                            onLogin(emailInput, passwordInput)
-                        },
-                        enabled = !isAuthLoading && emailInput.isNotBlank() && passwordInput.isNotBlank(),
-                        colors = ButtonDefaults.buttonColors(containerColor = primaryBlue)
-                    ) {
-                        if (isAuthLoading) {
-                            CircularProgressIndicator(modifier = Modifier.size(16.dp), color = Color.White)
-                        } else {
-                            Text("Sign In")
-                        }
-                    }
-                }
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Close", color = textSecondary)
-            }
-        }
-    )
 }
 
 @Composable

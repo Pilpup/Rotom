@@ -918,6 +918,62 @@ private fun rememberOverlayDropdownPositionProvider(): PopupPositionProvider {
 
 // Compact Crystal Glass dropdown selector matching Teacher setup & Auth forms.
 @Composable
+private fun DropdownOptionsList(
+    options: List<String>,
+    selectedValue: String,
+    accent: Color,
+    scrollable: Boolean,
+    maxDropdownHeight: Dp,
+    emptyLabel: String = "",
+    onSelect: (String) -> Unit
+) {
+    val itemShape = RoundedCornerShape(16.dp)
+    val columnModifier = if (scrollable) {
+        Modifier
+            .fillMaxWidth()
+            .heightIn(max = maxDropdownHeight)
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 6.dp, vertical = 6.dp)
+    } else {
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 6.dp, vertical = 6.dp)
+    }
+    Column(
+        modifier = columnModifier,
+        verticalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        options.forEach { option ->
+            val isSelected = option == selectedValue
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(itemShape)
+                    .oneUiSpringClickable(pressScale = 0.96f) {
+                        onSelect(option)
+                    }
+                    .background(
+                        color = if (isSelected) accent.copy(alpha = 0.22f) else Color.Transparent,
+                        shape = itemShape
+                    )
+                    .padding(horizontal = 12.dp, vertical = 11.dp)
+            ) {
+                Text(
+                    text = if (option.isEmpty() && emptyLabel.isNotEmpty()) emptyLabel else option,
+                    fontSize = 14.5.sp,
+                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                    color = if (option.isEmpty() && emptyLabel.isNotEmpty()) {
+                        AppTheme.colors.textSecondary
+                    } else {
+                        AppTheme.colors.textPrimary
+                    }
+                )
+            }
+        }
+    }
+}
+
+@Composable
 fun GlassDropdownField(
     label: String,
     selectedValue: String,
@@ -1027,48 +1083,17 @@ fun GlassDropdownField(
                     backdropBlur = true,
                     modifier = Modifier.width(if (anchorWidthDp > 0.dp) anchorWidthDp else 280.dp)
                 ) {
-                    val columnModifier = if (scrollable) {
-                        Modifier
-                            .fillMaxWidth()
-                            .heightIn(max = maxDropdownHeight)
-                            .verticalScroll(rememberScrollState())
-                            .padding(horizontal = 6.dp, vertical = 6.dp)
-                    } else {
-                        Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 6.dp, vertical = 6.dp)
-                    }
-
-                    val itemShape = RoundedCornerShape(16.dp)
-                    Column(
-                        modifier = columnModifier,
-                        verticalArrangement = Arrangement.spacedBy(2.dp)
-                    ) {
-                        options.forEach { option ->
-                            val isSelected = option == selectedValue
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(itemShape)
-                                    .oneUiSpringClickable(pressScale = 0.96f) {
-                                        onSelect(option)
-                                        expanded = false
-                                    }
-                                    .background(
-                                        color = if (isSelected) accent.copy(alpha = 0.22f) else Color.Transparent,
-                                        shape = itemShape
-                                    )
-                                    .padding(horizontal = 12.dp, vertical = 11.dp)
-                            ) {
-                                Text(
-                                    text = option,
-                                    fontSize = 14.5.sp,
-                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                                    color = AppTheme.colors.textPrimary
-                                )
-                            }
+                    DropdownOptionsList(
+                        options = options,
+                        selectedValue = selectedValue,
+                        accent = accent,
+                        scrollable = scrollable,
+                        maxDropdownHeight = maxDropdownHeight,
+                        onSelect = { option ->
+                            onSelect(option)
+                            expanded = false
                         }
-                    }
+                    )
                 }
             }
         }
@@ -1184,46 +1209,19 @@ fun AppDropdownField(
                         alpha = popupProgress.value
                         transformOrigin = TransformOrigin(0.5f, 0f)
                     }
-                val itemShape = RoundedCornerShape(16.dp)
                 val menuContent: @Composable () -> Unit = {
-                    val colModifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = if (scrollable) 196.dp else 440.dp)
-                        .verticalScroll(rememberScrollState())
-                        .padding(horizontal = 6.dp, vertical = 6.dp)
-                    Column(
-                        modifier = colModifier,
-                        verticalArrangement = Arrangement.spacedBy(2.dp)
-                    ) {
-                        allOptions.forEach { option ->
-                            val isSelected = option == selectedValue
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(itemShape)
-                                    .oneUiSpringClickable(pressScale = 0.96f) {
-                                        onSelect(option)
-                                        expanded = false
-                                    }
-                                    .background(
-                                        color = if (isSelected) accent.copy(alpha = 0.22f) else Color.Transparent,
-                                        shape = itemShape
-                                    )
-                                    .padding(horizontal = 12.dp, vertical = 11.dp)
-                            ) {
-                                Text(
-                                    text = if (option.isEmpty()) "— None (Empty) —" else option,
-                                    fontSize = 14.5.sp,
-                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                                    color = if (option.isEmpty()) {
-                                        AppTheme.colors.textSecondary
-                                    } else {
-                                        AppTheme.colors.textPrimary
-                                    }
-                                )
-                            }
+                    DropdownOptionsList(
+                        options = allOptions,
+                        selectedValue = selectedValue,
+                        accent = accent,
+                        scrollable = true,
+                        maxDropdownHeight = if (scrollable) 196.dp else 440.dp,
+                        emptyLabel = "— None (Empty) —",
+                        onSelect = { option ->
+                            onSelect(option)
+                            expanded = false
                         }
-                    }
+                    )
                 }
                 val isDark = AppTheme.colors.isDark
                 if (glass) {
@@ -1289,19 +1287,21 @@ fun AppTextField(
     glass: Boolean = false,
     colors: TextFieldColors = appTextFieldColors(glass = glass)
 ) {
-    // Track cursor selection state
+    // Track cursor selection state cleanly without mutating MutableState during composition
     var textFieldValue by remember {
         mutableStateOf(TextFieldValue(text = value, selection = TextRange(value.length)))
     }
-
-    // Synchronize selection when incoming text changes
-    if (textFieldValue.text != value) {
+    val syncedValue = if (textFieldValue.text != value) {
         val newEnd = textFieldValue.selection.end.coerceIn(0, value.length)
         val newStart = textFieldValue.selection.start.coerceIn(0, value.length)
-        textFieldValue = textFieldValue.copy(
-            text = value,
-            selection = TextRange(newStart, newEnd)
-        )
+        textFieldValue.copy(text = value, selection = TextRange(newStart, newEnd))
+    } else {
+        textFieldValue
+    }
+    LaunchedEffect(value) {
+        if (textFieldValue.text != value) {
+            textFieldValue = syncedValue
+        }
     }
 
     val scrollState = rememberScrollState()
@@ -1311,18 +1311,18 @@ fun AppTextField(
     val edgeThresholdPx = with(density) { 36.dp.toPx() }
 
     // Auto-scroll when dragging cursor or typing near edges
-    LaunchedEffect(textFieldValue.selection, textFieldValue.text, viewportWidthPx, textLayoutResult) {
+    LaunchedEffect(syncedValue.selection, syncedValue.text, viewportWidthPx, textLayoutResult) {
         val layout = textLayoutResult ?: return@LaunchedEffect
         if (viewportWidthPx <= 0) return@LaunchedEffect
 
         // Guard against stale text layout result when typing fast
-        val transformed = visualTransformation.filter(AnnotatedString(textFieldValue.text))
+        val transformed = visualTransformation.filter(AnnotatedString(syncedValue.text))
         val layoutLength = layout.layoutInput.text.length
         if (layoutLength != transformed.text.length) {
             return@LaunchedEffect
         }
 
-        val rawCursor = textFieldValue.selection.start.coerceIn(0, textFieldValue.text.length)
+        val rawCursor = syncedValue.selection.start.coerceIn(0, syncedValue.text.length)
         val transformedCursor = try {
             transformed.offsetMapping.originalToTransformed(rawCursor).coerceIn(0, layoutLength)
         } catch (_: Throwable) {
@@ -1357,10 +1357,17 @@ fun AppTextField(
 
     // Input component wrapped in horizontal scroller
     BasicTextField(
-        value = textFieldValue,
+        value = syncedValue,
         onValueChange = { newValue ->
             val sanitized = if (singleLine) {
-                newValue.copy(text = newValue.text.replace("\n", "").replace("\r", ""))
+                val cleaned = newValue.text.replace("\n", "").replace("\r", "")
+                newValue.copy(
+                    text = cleaned,
+                    selection = TextRange(
+                        newValue.selection.start.coerceIn(0, cleaned.length),
+                        newValue.selection.end.coerceIn(0, cleaned.length)
+                    )
+                )
             } else {
                 newValue
             }

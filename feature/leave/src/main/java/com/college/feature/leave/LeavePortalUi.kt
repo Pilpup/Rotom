@@ -74,6 +74,7 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
@@ -113,9 +114,12 @@ import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.PopupProperties
 import com.college.core.model.SessionState
 import com.college.core.model.UtcIsoDateFormat
+import com.college.core.ui.components.DialogDimEffect
 import com.college.core.ui.components.GlassDivider
 import com.college.core.ui.components.GlassGlowButton
 import com.college.core.ui.components.GlassSurface
+import com.college.core.ui.components.HoldDragController
+import com.college.core.ui.components.MinimalGlassDatePickerPopup
 import com.college.core.ui.components.SemesterEndedIsland
 import com.college.core.ui.components.formatDepartmentName
 import com.college.core.ui.components.glassButtonTransition
@@ -164,57 +168,30 @@ private val PRETTY_LEAVE_TS_FORMAT = object : ThreadLocal<SimpleDateFormat>() {
 private val LEAVE_MILLI_REGEX = Regex("\\.(\\d{3})\\d*")
 
 // Today's local calendar date projected to UTC-midnight millis — lower bound for selectable leave dates.
-fun todayUtcMidnightMillis(): Long {
-    val local = Calendar.getInstance()
-    return Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply {
-        clear()
-        set(local.get(Calendar.YEAR), local.get(Calendar.MONTH), local.get(Calendar.DAY_OF_MONTH), 0, 0, 0)
-    }.timeInMillis
-}
+fun todayUtcMidnightMillis(): Long = UtcIsoDateFormat.todayUtcMidnightMillis()
 
-// Builds 7-day calendar weeks for (year, monthZeroBased), hiding all dates before minDateUtcMillis
-// and trimming empty leading weeks so the first visible date matches minDateUtcMillis or month start.
+// Builds 7-day calendar weeks for (year, monthZeroBased), filtering dates before minDateUtcMillis.
 internal fun buildCalendarWeeksForMonth(
     year: Int,
     monthZeroBased: Int,
     minDateUtcMillis: Long? = null
-): List<List<Long?>> {
-    val utc = TimeZone.getTimeZone("UTC")
-    val cal = Calendar.getInstance(utc).apply {
-        clear()
-        set(year, monthZeroBased, 1, 0, 0, 0)
-    }
-    val daysInMonth = cal.getActualMaximum(Calendar.DAY_OF_MONTH)
-    val leadingBlanks = (cal.get(Calendar.DAY_OF_WEEK) - Calendar.SUNDAY).coerceIn(0, 6)
-    val slots = ArrayList<Long?>(leadingBlanks + daysInMonth + 6)
-    repeat(leadingBlanks) { slots.add(null) }
-    for (day in 1..daysInMonth) {
-        cal.set(year, monthZeroBased, day, 0, 0, 0)
-        cal.set(Calendar.MILLISECOND, 0)
-        val millis = cal.timeInMillis
-        slots.add(if (minDateUtcMillis == null || millis >= minDateUtcMillis) millis else null)
-    }
-    while (slots.size % 7 != 0) {
-        slots.add(null)
-    }
-    return slots.chunked(7).filter { week -> week.any { it != null } }
-}
+): List<List<Long?>> = com.college.core.ui.components.buildCalendarWeeksForMonth(
+    year = year,
+    monthZeroBased = monthZeroBased,
+    minDateUtcMillis = minDateUtcMillis
+)
 
-// Parses a wire date ("YYYY-MM-DD") into UTC-midnight millis, or null when
-// malformed. Same scheme the picker uses, so comparisons stay exact.
+// Parses a wire date ("YYYY-MM-DD") into UTC-midnight millis, or null when malformed.
 fun parseLeaveDate(raw: String?): Long? = UtcIsoDateFormat.parseMillis(raw)
 
 fun formatLeaveDate(millis: Long?): String = UtcIsoDateFormat.formatMillis(millis)
 
 // Interval intersection between a stored [from,to] and a candidate [from,to].
 fun leaveRangesOverlap(aFrom: Long, aTo: Long, bFrom: Long, bTo: Long): Boolean =
-    !(aTo < bFrom || aFrom > bTo)
+    UtcIsoDateFormat.rangesOverlap(aFrom, aTo, bFrom, bTo)
 
 // "2026-11-13" -> "13 Nov 2026" for card display
-fun prettyLeaveDate(isoDate: String): String {
-    val millis = parseLeaveDate(isoDate) ?: return isoDate
-    return PRETTY_LEAVE_DATE_FORMAT.get()?.format(Date(millis)) ?: isoDate
-}
+fun prettyLeaveDate(isoDate: String): String = UtcIsoDateFormat.prettyDate(isoDate)
 
 // Renders an ISO timestamp from the API as "13 Nov 2026, 9:41 AM". On any
 // surprise format the raw text is shown instead of crashing.
@@ -466,14 +443,22 @@ fun LeaveApplicationForm(
                     }
                 }
 
+                // Clear form fields ONLY after a successful submission (keep text/dates intact on error)
+                var wasSubmitting by remember { mutableStateOf(false) }
+                LaunchedEffect(isSubmitting, message) {
+                    if (wasSubmitting && !isSubmitting && message.isNullOrBlank()) {
+                        reason = ""
+                        fromMillis = null
+                        toMillis = null
+                    }
+                    wasSubmitting = isSubmitting
+                }
+
                 // --- Submit -------------------------------------------------------
                 GlassGlowButton(
                     onClick = {
                         if (canSubmit) {
                             onSubmit(fromText, toText, reasonTrimmed)
-                            reason = ""
-                            fromMillis = null
-                            toMillis = null
                         }
                     },
                     enabled = canSubmit,
@@ -492,337 +477,6 @@ fun LeaveApplicationForm(
                             text = if (submitting) "Submitting…" else "Submit application",
                             fontWeight = FontWeight.SemiBold,
                             color = if (canSubmit || submitting) AppTheme.colors.textPrimary else AppTheme.colors.textMuted
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-private val MONTH_YEAR_FORMAT = object : ThreadLocal<SimpleDateFormat>() {
-    override fun initialValue(): SimpleDateFormat = SimpleDateFormat("MMMM yyyy", Locale.US).apply {
-        timeZone = TimeZone.getTimeZone("UTC")
-    }
-}
-
-private val DAY_NUMBER_FORMAT = object : ThreadLocal<SimpleDateFormat>() {
-    override fun initialValue(): SimpleDateFormat = SimpleDateFormat("d", Locale.US).apply {
-        timeZone = TimeZone.getTimeZone("UTC")
-    }
-}
-
-private val WEEKDAY_HEADERS = listOf("S", "M", "T", "W", "T", "F", "S")
-
-// Minimal translucent glass date picker supporting optional upper bound,
-// gray Sundays, and hold-to-multi-select for batch date picking.
-@OptIn(ExperimentalFoundationApi::class)
-@Composable
-fun MinimalGlassDatePickerPopup(
-    anchorWidthPx: Int = 0,
-    minDateUtcMillis: Long? = null,
-    maxDateUtcMillis: Long? = null,
-    todayUtcMillis: Long,
-    selectedDateUtcMillis: Long? = null,
-    selectedDatesUtcMillis: Set<Long> = emptySet(),
-    allowMultiSelect: Boolean = false,
-    graySundays: Boolean = false,
-    onSelectDate: (Long) -> Unit = {},
-    onConfirmDates: (Set<Long>) -> Unit = {},
-    onDismiss: () -> Unit
-) {
-    val utc = remember { TimeZone.getTimeZone("UTC") }
-    val minCal = remember(minDateUtcMillis) {
-        minDateUtcMillis?.let { Calendar.getInstance(utc).apply { timeInMillis = it } }
-    }
-    val maxCal = remember(maxDateUtcMillis) {
-        maxDateUtcMillis?.let { Calendar.getInstance(utc).apply { timeInMillis = it } }
-    }
-    val minYear = minCal?.get(Calendar.YEAR)
-    val minMonth = minCal?.get(Calendar.MONTH)
-    val maxYear = maxCal?.get(Calendar.YEAR)
-    val maxMonth = maxCal?.get(Calendar.MONTH)
-
-    val initialCal = remember(selectedDateUtcMillis, selectedDatesUtcMillis, minDateUtcMillis, maxDateUtcMillis, todayUtcMillis) {
-        var target = selectedDateUtcMillis ?: selectedDatesUtcMillis.firstOrNull() ?: todayUtcMillis
-        if (minDateUtcMillis != null && target < minDateUtcMillis) target = minDateUtcMillis
-        if (maxDateUtcMillis != null && target > maxDateUtcMillis) target = maxDateUtcMillis
-        Calendar.getInstance(utc).apply { timeInMillis = target }
-    }
-    var displayYear by remember(minDateUtcMillis, maxDateUtcMillis) { mutableIntStateOf(initialCal.get(Calendar.YEAR)) }
-    var displayMonth by remember(minDateUtcMillis, maxDateUtcMillis) { mutableIntStateOf(initialCal.get(Calendar.MONTH)) }
-
-    var isMultiMode by remember(allowMultiSelect, selectedDatesUtcMillis) {
-        mutableStateOf(allowMultiSelect && selectedDatesUtcMillis.size > 1)
-    }
-    var draftDates by remember(selectedDateUtcMillis, selectedDatesUtcMillis) {
-        mutableStateOf(
-            if (selectedDatesUtcMillis.isNotEmpty()) selectedDatesUtcMillis else setOfNotNull(selectedDateUtcMillis)
-        )
-    }
-    val haptic = LocalHapticFeedback.current
-
-    val canGoPrev = minYear == null || minMonth == null ||
-        displayYear > minYear || (displayYear == minYear && displayMonth > minMonth)
-    val canGoNext = maxYear == null || maxMonth == null ||
-        displayYear < maxYear || (displayYear == maxYear && displayMonth < maxMonth)
-    val monthHeader = remember(displayYear, displayMonth) {
-        val c = Calendar.getInstance(utc).apply {
-            clear()
-            set(displayYear, displayMonth, 1, 0, 0, 0)
-        }
-        MONTH_YEAR_FORMAT.get()?.format(c.time).orEmpty()
-    }
-    val weeks = remember(displayYear, displayMonth, minDateUtcMillis) {
-        buildCalendarWeeksForMonth(displayYear, displayMonth, minDateUtcMillis)
-    }
-    val accent = profileAccentColor()
-    val colors = AppTheme.colors
-    val density = LocalDensity.current
-    val positionProvider = remember(density) {
-        object : PopupPositionProvider {
-            override fun calculatePosition(
-                anchorBounds: IntRect,
-                windowSize: IntSize,
-                layoutDirection: LayoutDirection,
-                popupContentSize: IntSize
-            ): IntOffset {
-                val offsetDownPx = with(density) { 12.dp.roundToPx() }
-                val maxY = (windowSize.height - popupContentSize.height).coerceAtLeast(0)
-                return IntOffset(
-                    x = anchorBounds.left,
-                    y = (anchorBounds.bottom + offsetDownPx).coerceIn(0, maxY)
-                )
-            }
-        }
-    }
-
-    Popup(
-        popupPositionProvider = positionProvider,
-        onDismissRequest = onDismiss,
-        properties = PopupProperties(
-            focusable = true,
-            dismissOnBackPress = true,
-            dismissOnClickOutside = true
-        )
-    ) {
-        val anchorWidthDp = with(density) { anchorWidthPx.toDp() }
-        GlassSurface(
-            shape = RoundedCornerShape(22.dp),
-            frosted = true,
-            backdropBlur = true,
-            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.20f)),
-            modifier = Modifier.width(if (anchorWidthDp > 0.dp) anchorWidthDp else 300.dp)
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 18.dp, vertical = 18.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                // Month + navigation arrows (no top title or pencil bar)
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text(
-                        text = monthHeader,
-                        fontSize = 17.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = colors.textPrimary,
-                        modifier = Modifier.padding(start = 6.dp)
-                    )
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(36.dp)
-                                .clip(CircleShape)
-                                .oneUiSpringClickable(enabled = canGoPrev, pressScale = 0.88f) {
-                                    if (displayMonth == 0) {
-                                        displayYear -= 1
-                                        displayMonth = 11
-                                    } else {
-                                        displayMonth -= 1
-                                    }
-                                },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
-                                contentDescription = "Previous month",
-                                tint = if (canGoPrev) colors.textPrimary else colors.textMuted.copy(alpha = 0.35f),
-                                modifier = Modifier.size(22.dp)
-                            )
-                        }
-                        Box(
-                            modifier = Modifier
-                                .size(36.dp)
-                                .clip(CircleShape)
-                                .oneUiSpringClickable(enabled = canGoNext, pressScale = 0.88f) {
-                                    if (displayMonth == 11) {
-                                        displayYear += 1
-                                        displayMonth = 0
-                                    } else {
-                                        displayMonth += 1
-                                    }
-                                },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                                contentDescription = "Next month",
-                                tint = if (canGoNext) colors.textPrimary else colors.textMuted.copy(alpha = 0.35f),
-                                modifier = Modifier.size(22.dp)
-                            )
-                        }
-                    }
-                }
-
-                // Weekday initials aligned to the 7-column grid
-                Row(modifier = Modifier.fillMaxWidth()) {
-                    WEEKDAY_HEADERS.forEachIndexed { colIdx, dayInitial ->
-                        val isSundayHeader = graySundays && colIdx == 0
-                        Box(
-                            modifier = Modifier.weight(1f),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = dayInitial,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = if (isSundayHeader) colors.textMuted.copy(alpha = 0.45f) else colors.textSecondary
-                            )
-                        }
-                    }
-                }
-
-                // Calendar rows
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    weeks.forEach { week ->
-                        Row(modifier = Modifier.fillMaxWidth()) {
-                            week.forEachIndexed { colIdx, dayMillis ->
-                                Box(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(40.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    if (dayMillis != null) {
-                                        val isEnabled = (minDateUtcMillis == null || dayMillis >= minDateUtcMillis) &&
-                                            (maxDateUtcMillis == null || dayMillis <= maxDateUtcMillis)
-                                        val isSunday = graySundays && colIdx == 0
-                                        val isSelected = if (isMultiMode) {
-                                            dayMillis in draftDates
-                                        } else {
-                                            selectedDateUtcMillis == dayMillis || dayMillis in draftDates
-                                        }
-                                        val isToday = dayMillis == todayUtcMillis
-                                        val dayLabel = DAY_NUMBER_FORMAT.get()?.format(Date(dayMillis)).orEmpty()
-                                        val cellInteraction = remember { MutableInteractionSource() }
-
-                                        Box(
-                                            modifier = Modifier
-                                                .size(38.dp)
-                                                .clip(CircleShape)
-                                                .then(
-                                                    if (isEnabled) {
-                                                        Modifier.combinedClickable(
-                                                            interactionSource = cellInteraction,
-                                                            indication = null,
-                                                            onClick = {
-                                                                if (isMultiMode) {
-                                                                    draftDates = if (dayMillis in draftDates) {
-                                                                        draftDates - dayMillis
-                                                                    } else {
-                                                                        draftDates + dayMillis
-                                                                    }
-                                                                } else {
-                                                                    onSelectDate(dayMillis)
-                                                                }
-                                                            },
-                                                            onLongClick = if (allowMultiSelect) {
-                                                                {
-                                                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                                    if (!isMultiMode) {
-                                                                        isMultiMode = true
-                                                                        draftDates = setOf(dayMillis)
-                                                                    } else {
-                                                                        draftDates = if (dayMillis in draftDates) {
-                                                                            draftDates - dayMillis
-                                                                        } else {
-                                                                            draftDates + dayMillis
-                                                                        }
-                                                                    }
-                                                                }
-                                                            } else null
-                                                        )
-                                                    } else {
-                                                        Modifier
-                                                    }
-                                                )
-                                                .then(
-                                                    when {
-                                                        isSelected -> Modifier
-                                                            .background(accent.copy(alpha = 0.32f), CircleShape)
-                                                            .border(1.dp, accent.copy(alpha = 0.85f), CircleShape)
-                                                        isToday -> Modifier
-                                                            .border(1.dp, Color.White.copy(alpha = 0.34f), CircleShape)
-                                                        else -> Modifier
-                                                    }
-                                                ),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            Text(
-                                                text = dayLabel,
-                                                fontSize = 14.sp,
-                                                fontWeight = if (isSelected || isToday) FontWeight.Bold else FontWeight.Medium,
-                                                color = when {
-                                                    !isEnabled -> colors.textMuted.copy(alpha = 0.25f)
-                                                    isSelected -> colors.textPrimary
-                                                    isSunday -> colors.textMuted.copy(alpha = 0.45f)
-                                                    else -> colors.textPrimary
-                                                }
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                if (allowMultiSelect && isMultiMode) {
-                    GlassDivider()
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(
-                            text = "${draftDates.size} selected",
-                            fontSize = 12.5.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = colors.textSecondary
-                        )
-                        Text(
-                            text = "Done",
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = if (draftDates.isNotEmpty()) accent else colors.textMuted.copy(alpha = 0.4f),
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(10.dp))
-                                .then(
-                                    if (draftDates.isNotEmpty()) {
-                                        Modifier.clickable { onConfirmDates(draftDates) }
-                                    } else {
-                                        Modifier
-                                    }
-                                )
-                                .padding(horizontal = 8.dp, vertical = 4.dp)
                         )
                     }
                 }
@@ -878,7 +532,7 @@ internal class LeaveHistoryDragState(
     var inDropZone by mutableStateOf(false)
     var cardTopLeftInRoot by mutableStateOf(Offset.Zero)
     var cardSize by mutableStateOf(IntSize.Zero)
-    val dragOffset: Animatable<Offset, AnimationVector2D> = Animatable(Offset.Zero, Offset.VectorConverter)
+    val dragController = HoldDragController(overlayScope)
     val dismissProgress: Animatable<Float, AnimationVector1D> = Animatable(0f)
     var dismissedCardIds by mutableStateOf<Set<String>>(emptySet())
 }
@@ -916,8 +570,7 @@ internal fun LeaveHistoryTracker(
     }
 
     val animScope = rememberCoroutineScope()
-    var latestOrdered by remember { mutableStateOf(ordered) }
-    latestOrdered = ordered
+    val latestOrdered by rememberUpdatedState(ordered)
 
     var renderedItems by remember { mutableStateOf(ordered) }
     var initialized by remember { mutableStateOf(false) }
@@ -1010,9 +663,19 @@ internal fun LeaveHistoryTracker(
             )
 
             if (showSkeleton) {
+                val skeletonTransition = rememberInfiniteTransition(label = "leave_skeleton")
+                val skeletonAlpha by skeletonTransition.animateFloat(
+                    initialValue = 0.30f,
+                    targetValue = 0.65f,
+                    animationSpec = infiniteRepeatable(
+                        animation = tween(750, easing = LinearEasing),
+                        repeatMode = RepeatMode.Reverse
+                    ),
+                    label = "leave_skeleton_alpha"
+                )
                 repeat(3) {
                     Spacer(modifier = Modifier.height(10.dp))
-                    LeaveSkeletonCard()
+                    LeaveSkeletonCard(alpha = skeletonAlpha)
                 }
             } else {
                 renderedItems.forEach { app ->
@@ -1122,6 +785,7 @@ private fun LeaveHistoryCard(
                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
 
                     var currentDrag = Offset.Zero
+                    dragState.dragController.beginDrag(currentDrag)
                     val startCenterY = bounds.posInRoot.y + bounds.size.height * 0.5f
 
                     try {
@@ -1139,11 +803,10 @@ private fun LeaveHistoryCard(
                                     x = (currentDrag.x + delta.x).coerceIn(-180f, 180f),
                                     y = currentDrag.y + delta.y
                                 )
-                                val targetDrag = currentDrag
-                                dragState.overlayScope.launch { dragState.dragOffset.snapTo(targetDrag) }
+                                dragState.dragController.updateDrag(currentDrag)
 
-                                val currentCenterY = startCenterY + targetDrag.y
-                                val inside = currentCenterY <= dropZoneCenterY && targetDrag.y <= -minUpwardTravelPx
+                                val currentCenterY = startCenterY + currentDrag.y
+                                val inside = currentCenterY <= dropZoneCenterY && currentDrag.y <= -minUpwardTravelPx
                                 if (inside != dragState.inDropZone) {
                                     dragState.inDropZone = inside
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -1168,7 +831,7 @@ private fun LeaveHistoryCard(
                                 } finally {
                                     if (dragState.floatingApp?.id == app.id) {
                                         dragState.floatingApp = null
-                                        dragState.dragOffset.snapTo(Offset.Zero)
+                                        dragState.dragController.snapZeroImmediate()
                                         dragState.dismissProgress.snapTo(0f)
                                     }
                                     delay(100L)
@@ -1177,15 +840,7 @@ private fun LeaveHistoryCard(
                             }
                         } else {
                             dragState.overlayScope.launch {
-                                try {
-                                    dragState.dragOffset.animateTo(
-                                        targetValue = Offset.Zero,
-                                        animationSpec = spring(
-                                            dampingRatio = Spring.DampingRatioMediumBouncy,
-                                            stiffness = Spring.StiffnessMedium
-                                        )
-                                    )
-                                } finally {
+                                dragState.dragController.springBack {
                                     if (dragState.floatingApp?.id == app.id) {
                                         dragState.floatingApp = null
                                     }
@@ -1431,17 +1086,7 @@ internal fun LeaveStatusBadge(status: String) {
 
 // Pulsing glassy placeholder card shown while history loads
 @Composable
-private fun LeaveSkeletonCard() {
-    val transition = rememberInfiniteTransition(label = "leave_skeleton")
-    val alpha by transition.animateFloat(
-        initialValue = 0.30f,
-        targetValue = 0.65f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(750, easing = LinearEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "leave_skeleton_alpha"
-    )
+private fun LeaveSkeletonCard(alpha: Float) {
     GlassSurface(
         shape = RoundedCornerShape(22.dp),
         modifier = Modifier.fillMaxWidth()
@@ -1615,10 +1260,7 @@ fun LeaveReviewDialog(
             decorFitsSystemWindows = false
         )
     ) {
-        val window = (LocalView.current.parent as? DialogWindowProvider)?.window
-        SideEffect {
-            window?.setDimAmount(0.32f)
-        }
+        DialogDimEffect(0.32f)
 
         // Fixed full-screen overlay inside the Dialog window prevents Android's WindowManager
         // from synchronously resizing/re-centering the OS window surface during expand/collapse.
@@ -1754,7 +1396,7 @@ fun LeaveReviewDialog(
                                 focusedBorderColor = Color.White.copy(alpha = 0.45f),
                                 unfocusedBorderColor = Color.White.copy(alpha = 0.16f),
                                 focusedLabelColor = Color.White,
-                                unfocusedLabelColor = colors.textSecondary,
+                                unfocusedLabelColor = Color.White.copy(alpha = 0.72f),
                                 cursorColor = Color.White
                             )
                         )

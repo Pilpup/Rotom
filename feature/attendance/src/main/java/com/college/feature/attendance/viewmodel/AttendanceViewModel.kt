@@ -11,6 +11,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.college.core.model.SessionState
 import com.college.core.network.DeviceCacheStore
 import com.college.core.network.NetworkResult
 import com.college.core.network.SessionManager
@@ -40,6 +41,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -61,7 +63,6 @@ enum class TeacherViewMode {
     MENU,
     TAKE_ATTENDANCE,
     OLDER_SESSIONS,
-    LEAVE_REQUESTS,
     STUDENTS
 }
 
@@ -289,6 +290,7 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
     var gameEndsAtIso: String? by mutableStateOf(null)
     private var serverTimeOffsetMs: Long = 0L
     private var uploadJob: Job? = null
+    private var postGameFallbackJob: Job? = null
     private var scheduleTickJob: Job? = null
     private var listeningCapJob: Job? = null
     private var teardownJob: Job? = null
@@ -371,10 +373,6 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
         get() = if (isSessionActive) {
             AttendanceBleProtocol.buildTeacherBeacon(sessionId, sessionSalt, selectedClassSemester())
         } else "IDLE"
-
-    init {
-        loadSavedStudentLists()
-    }
 
     companion object {
         // 60s timeline (server schedule). Kept for UI fallback only.
@@ -607,19 +605,24 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
     private var studentTimer: CountDownTimer? = null
 
     init {
-        SessionManager.default.init(application.applicationContext)
-        currentRollNumber = SessionManager.default.currentUser?.rollNumber
-            ?: prefs.getString("roll_number", defaultLocalId)
-            ?: defaultLocalId
-        // Server endpoint is hardcoded in core/network; dynamic URL switching removed.
-        hydrateSessionFromLegacyPrefs()
-        hydrateAcademicCachesFromDisk()
-        if (isTeacherMode) {
-            loadCourses()
-        }
+        loadSavedStudentLists()
+        SessionManager.default.initAsync(application.applicationContext)
         viewModelScope.launch {
+            // Wait for asynchronous Keystore restore before reading session state or running legacy migration
+            val resolved = SessionManager.default.state.first { it !is SessionState.Loading }
+            currentRollNumber = SessionManager.default.currentUser?.rollNumber
+                ?: prefs.getString("roll_number", defaultLocalId)
+                ?: defaultLocalId
+            hydrateSessionFromLegacyPrefs()
+            hydrateAcademicCachesFromDisk()
+            if (resolved is SessionState.Authenticated && isTeacherMode) {
+                loadCourses()
+            }
             SessionManager.default.state.collect { state ->
-                if (state is com.college.core.model.SessionState.Authenticated) {
+                if (state is SessionState.Authenticated) {
+                    currentRollNumber = state.user.rollNumber
+                        ?: prefs.getString("roll_number", defaultLocalId)
+                        ?: defaultLocalId
                     hydrateAcademicCachesFromDisk()
                     if (isTeacherMode) {
                         loadCourses()
@@ -1027,10 +1030,12 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
                 delay(3000L)
                 if (teacherResultsEpoch != resultsEpoch) return@launch
                 try {
+                    val previousVerified = withContext(Dispatchers.Main) {
+                        finalizedRecords.filter { isVerified(it.status) }.map { it.bleDeviceId }.toSet()
+                    }
                     val res = api.getSessionDetails(sessId)
                     val session = if (res.isSuccessful) res.body() ?: return@launch else return@launch
                     val records = session.records ?: return@launch
-                    val previousVerified = finalizedRecords.filter { isVerified(it.status) }.map { it.bleDeviceId }.toSet()
                     withContext(Dispatchers.Main) {
                         if (teacherResultsEpoch != resultsEpoch) return@withContext
                         finalizedRecords = records
@@ -1091,8 +1096,11 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun markStudentVerified(recordOrDeviceId: String) {
-        val target = finalizedRecords.firstOrNull { it.id == recordOrDeviceId || it.bleDeviceId == recordOrDeviceId || it.rollNumber == recordOrDeviceId }
-        finalizedRecords = finalizedRecords.map { rec ->
+        val previousRecords = finalizedRecords
+        val target = previousRecords.firstOrNull {
+            it.id == recordOrDeviceId || it.bleDeviceId == recordOrDeviceId || it.rollNumber == recordOrDeviceId
+        }
+        finalizedRecords = previousRecords.map { rec ->
             if (rec.id == recordOrDeviceId || rec.bleDeviceId == recordOrDeviceId || rec.rollNumber == recordOrDeviceId) {
                 rec.copy(
                     status = "VERIFIED",
@@ -1106,12 +1114,21 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
         if (target?.id != null) {
             val activeSessId = backendSessionId
             viewModelScope.launch(Dispatchers.IO) {
-                try {
+                val ok = try {
                     val overrideRes = api.overrideRecord(target.id, RecordOverrideRequest())
                     if (overrideRes.isSuccessful && !activeSessId.isNullOrBlank()) {
                         DeviceCacheStore.default.write("session_detail_$activeSessId", null)
                     }
-                } catch (_: Exception) { }
+                    overrideRes.isSuccessful
+                } catch (_: Exception) {
+                    false
+                }
+                if (!ok) {
+                    withContext(Dispatchers.Main) {
+                        finalizedRecords = previousRecords
+                        cloudStatusMessage = "Could not verify student on server — rolled back"
+                    }
+                }
             }
         }
 
@@ -1779,6 +1796,7 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
 
     private fun stopStudentScheduleJobs() {
         uploadJob?.cancel(); uploadJob = null
+        postGameFallbackJob?.cancel(); postGameFallbackJob = null
         scheduleTickJob?.cancel(); scheduleTickJob = null
         listeningCapJob?.cancel(); listeningCapJob = null
         teardownJob?.cancel(); teardownJob = null
@@ -1805,7 +1823,8 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
                     onStopScanning?.invoke()
                     onStopBroadcasting?.invoke()
                     // Fallback: if capture hasn't arrived shortly, upload anyway.
-                    viewModelScope.launch {
+                    postGameFallbackJob?.cancel()
+                    postGameFallbackJob = viewModelScope.launch {
                         delay(4000L)
                         withContext(Dispatchers.Main) { maybeTriggerPostGameUpload() }
                     }
@@ -2062,7 +2081,7 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
                         withContext(Dispatchers.Main) {
                             auditedRecord = myRecord
                             if (myRecord != null) {
-                                if (isVerified(myRecord.status) && !hasLocalDefenseFailed) {
+                                if (isVerified(myRecord.status)) {
                                     applyOrDeferStudentPhase(
                                         StudentPhase.VERIFIED_PRESENT,
                                         "Attendance Confirmed",
@@ -2110,9 +2129,30 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
         teacherTimer = null
         studentTimer?.cancel()
         studentTimer = null
+        listeningCapJob?.cancel()
+        listeningCapJob = null
+        scheduleTickJob?.cancel()
+        scheduleTickJob = null
+        uploadJob?.cancel()
+        uploadJob = null
+        postGameFallbackJob?.cancel()
+        postGameFallbackJob = null
+        teardownJob?.cancel()
+        teardownJob = null
+        heatmapFetchJob?.cancel()
+        heatmapFetchJob = null
+        teacherStudentsJob?.cancel()
+        teacherStudentsJob = null
+        teacherStudentHeatmapJob?.cancel()
+        teacherStudentHeatmapJob = null
+        detailFetchJob?.cancel()
+        detailFetchJob = null
+        finalizedRefreshJob?.cancel()
+        finalizedRefreshJob = null
         stopAirVerdicts()
         auditPollingJob?.cancel()
         auditPollingJob = null
+        releaseProbingWakeLock()
         // R8 (review §0.2): drop the Activity-wired BLE bridge lambdas. The
         // cleared ViewModel used to keep referencing lambdas that capture the
         // scanner bound to the (destroying) Activity — an Activity leak for as
@@ -2122,6 +2162,7 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
         onStopBroadcasting = null
         onStartScanning = null
         onStopScanning = null
+        onSwitchScanLatency = null
     }
 }
 

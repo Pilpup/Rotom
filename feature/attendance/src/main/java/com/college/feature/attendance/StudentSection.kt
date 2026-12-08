@@ -443,13 +443,14 @@ internal fun StudentSection(
                     onFinished = { score ->
                         lastGameScore = score
                         onChimpScore?.invoke(score)
-                        onChimpChallengeActive?.invoke(false)
                         gameScope.launch {
                             val lockedCandidate = faceCaptureManager.stopCameraAndTakeCandidate()
                             val faceResult = withContext(Dispatchers.Default) {
                                 lockedCandidate?.let { faceCaptureManager.encodeCandidateResult(it) }
                             }
                             withContext(Dispatchers.Main) {
+                                // Drop challenge active guard AFTER camera capture + encode complete
+                                onChimpChallengeActive?.invoke(false)
                                 if (faceResult != null) {
                                     onFaceCaptured(faceResult.base64, faceResult.bytes)
                                 }

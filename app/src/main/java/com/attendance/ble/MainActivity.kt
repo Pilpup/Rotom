@@ -77,11 +77,11 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         WindowCompat.setDecorFitsSystemWindows(window, false)
 
-        // Initialize persistent session, server config, and disk caches
-        com.college.core.network.SessionManager.default.init(applicationContext)
+        // Initialize lightweight config/disk caches synchronously; Keystore-backed SessionManager warms off the main thread
         com.college.core.network.ServerConfigManager.default.init(applicationContext)
         com.college.core.network.NetworkClient.init(applicationContext)
         com.college.core.network.DeviceCacheStore.default.init(applicationContext)
+        com.college.core.network.SessionManager.default.initAsync(applicationContext)
 
 
 

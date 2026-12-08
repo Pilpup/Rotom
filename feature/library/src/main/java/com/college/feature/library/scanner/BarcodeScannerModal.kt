@@ -66,6 +66,7 @@ import com.google.mlkit.vision.barcode.BarcodeScanning
 import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.common.InputImage
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 
 // Camera and barcode scanner modal supporting ISBN detection and manual entry
 @OptIn(ExperimentalGetImage::class)
@@ -99,7 +100,7 @@ fun BarcodeScannerModal(
     }
 
     var manualIsbnInput by remember { mutableStateOf("") }
-    var alreadyScanned by remember { mutableStateOf(false) }
+    val alreadyScanned = remember { AtomicBoolean(false) }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -220,20 +221,19 @@ fun BarcodeScannerModal(
 
                                     imageAnalysis.setAnalyzer(cameraExecutor) { imageProxy ->
                                         val mediaImage = imageProxy.image
-                                        if (mediaImage != null && !alreadyScanned) {
+                                        if (mediaImage != null && !alreadyScanned.get()) {
                                             val image = InputImage.fromMediaImage(
                                                 mediaImage,
                                                 imageProxy.imageInfo.rotationDegrees
                                             )
                                             barcodeScanner.process(image)
                                                 .addOnSuccessListener { barcodes ->
-                                                    if (!alreadyScanned && barcodes.isNotEmpty()) {
+                                                    if (!alreadyScanned.get() && barcodes.isNotEmpty()) {
                                                         for (barcode in barcodes) {
                                                             val raw = barcode.rawValue ?: barcode.displayValue
                                                             if (!raw.isNullOrBlank()) {
                                                                 val clean = raw.trim().replace("-", "")
-                                                                if (clean.any { it.isDigit() }) {
-                                                                    alreadyScanned = true
+                                                                if (clean.any { it.isDigit() } && alreadyScanned.compareAndSet(false, true)) {
                                                                     onBarcodeScanned(clean)
                                                                     onDismiss()
                                                                     break

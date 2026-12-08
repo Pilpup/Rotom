@@ -32,6 +32,7 @@ class BestFrameAnalyzer(
 
     @Volatile
     private var bestCandidate: BestFrameCandidate? = null
+    private var resetGeneration = 0L
     private val lock = Any()
 
     // Evaluates incoming camera frames against lighting and sharpness criteria
@@ -68,23 +69,36 @@ class BestFrameAnalyzer(
 
             var updatedScore: Double? = null
             var oldBitmapToRecycle: Bitmap? = null
+            var genAtCheck = 0L
+            var shouldConvert = false
 
             synchronized(lock) {
                 val currentBest = bestCandidate
-                val shouldUpdate = currentBest == null ||
+                shouldConvert = currentBest == null ||
                     (quality.sharpnessScore >= currentBest.sharpnessScore * SHARPNESS_IMPROVEMENT_RATIO)
+                genAtCheck = resetGeneration
+            }
 
-                if (shouldUpdate) {
-                    val rawBitmap = imageProxy.toBitmap()
-                    oldBitmapToRecycle = currentBest?.bitmap
-
-                    bestCandidate = BestFrameCandidate(
-                        bitmap = rawBitmap,
-                        sharpnessScore = quality.sharpnessScore,
-                        rotationDegrees = imageProxy.imageInfo.rotationDegrees,
-                        timestamp = now
-                    )
-                    updatedScore = quality.sharpnessScore
+            if (shouldConvert) {
+                // Convert YUV->Bitmap outside lock to keep takeBestCandidate()/reset() responsive
+                val rawBitmap = imageProxy.toBitmap()
+                val rotationDegrees = imageProxy.imageInfo.rotationDegrees
+                synchronized(lock) {
+                    val currentBest = bestCandidate
+                    val stillBetter = currentBest == null ||
+                        (quality.sharpnessScore >= currentBest.sharpnessScore * SHARPNESS_IMPROVEMENT_RATIO)
+                    if (resetGeneration == genAtCheck && stillBetter && !isPaused.get()) {
+                        oldBitmapToRecycle = currentBest?.bitmap
+                        bestCandidate = BestFrameCandidate(
+                            bitmap = rawBitmap,
+                            sharpnessScore = quality.sharpnessScore,
+                            rotationDegrees = rotationDegrees,
+                            timestamp = now
+                        )
+                        updatedScore = quality.sharpnessScore
+                    } else {
+                        oldBitmapToRecycle = rawBitmap
+                    }
                 }
             }
 
@@ -124,6 +138,7 @@ class BestFrameAnalyzer(
     // Purges stored candidate bitmap from memory
     fun reset() {
         synchronized(lock) {
+            resetGeneration++
             bestCandidate?.bitmap?.recycle()
             bestCandidate = null
             lastSampleTimestamp = 0L

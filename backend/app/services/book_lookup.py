@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+import weakref
 from typing import Optional
 import httpx
 
@@ -10,6 +11,17 @@ from app.config import settings
 from app.schemas.library import BookLookupResponse
 
 logger = logging.getLogger("uvicorn.error")
+
+_lookup_clients_by_loop: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, httpx.AsyncClient] = weakref.WeakKeyDictionary()
+
+
+def _get_lookup_client() -> httpx.AsyncClient:
+    loop = asyncio.get_running_loop()
+    client = _lookup_clients_by_loop.get(loop)
+    if client is None or client.is_closed:
+        client = httpx.AsyncClient(timeout=8.0, follow_redirects=True)
+        _lookup_clients_by_loop[loop] = client
+    return client
 
 
 # Strips non-alphanumeric characters and normalizes ISBN string
@@ -225,13 +237,13 @@ async def lookup_book_by_isbn(isbn: str) -> Optional[BookLookupResponse]:
     if not clean_isbn:
         return None
 
-    # Queries providers concurrently via HTTP client
-    async with httpx.AsyncClient() as client:
-        gb_data, ol_data, isbndb_data = await asyncio.gather(
-            query_google_books(clean_isbn, client),
-            query_open_library(clean_isbn, client),
-            query_isbndb(clean_isbn, client),
-        )
+    # Queries providers concurrently via event-loop-pooled HTTP client
+    client = _get_lookup_client()
+    gb_data, ol_data, isbndb_data = await asyncio.gather(
+        query_google_books(clean_isbn, client),
+        query_open_library(clean_isbn, client),
+        query_isbndb(clean_isbn, client),
+    )
 
     sources = [s for s in (gb_data, ol_data, isbndb_data) if s]
     if not sources:
@@ -259,8 +271,9 @@ async def lookup_book_by_isbn(isbn: str) -> Optional[BookLookupResponse]:
         if not edition and secondary.get("edition"):
             edition = secondary["edition"]
             contributed = True
-        if (not category or category == "GENERAL") and secondary.get("category"):
-            category = secondary["category"]
+        sec_cat = secondary.get("category")
+        if (not category or category == "GENERAL") and sec_cat and sec_cat != "GENERAL":
+            category = sec_cat
             contributed = True
         if not overview and secondary.get("overview"):
             overview = secondary["overview"]
@@ -268,8 +281,9 @@ async def lookup_book_by_isbn(isbn: str) -> Optional[BookLookupResponse]:
         if not table_of_contents and secondary.get("table_of_contents"):
             table_of_contents = secondary["table_of_contents"]
             contributed = True
-        if (not index or index == "Main Hall") and secondary.get("index"):
-            index = secondary["index"]
+        sec_idx = secondary.get("index")
+        if (not index or index == "Main Hall") and sec_idx and sec_idx != "Main Hall":
+            index = sec_idx
             contributed = True
         # Provenance only lists providers that actually contributed a field.
         if contributed:

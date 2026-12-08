@@ -20,10 +20,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -35,7 +35,6 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
@@ -43,11 +42,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import androidx.compose.ui.window.DialogWindowProvider
+import com.college.core.ui.components.DialogDimEffect
 import com.college.core.ui.components.GlassGlowButton
 import com.college.core.ui.components.GlassSurface
 import com.college.core.ui.components.profileAccentColor
 import com.college.core.ui.theme.AppTheme
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import kotlin.math.max
@@ -72,7 +74,14 @@ private fun decodeCropSource(bytes: ByteArray): Bitmap? = try {
             decoder.isMutableRequired = true
         }
     } else {
-        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+        val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, boundsOpts)
+        var sampleSize = 1
+        while (boundsOpts.outWidth / sampleSize > 1600 || boundsOpts.outHeight / sampleSize > 1600) {
+            sampleSize *= 2
+        }
+        val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts)
     }
 } catch (_: Exception) {
     null
@@ -94,18 +103,17 @@ fun PhotoCropDialog(
     val imageBitmap: ImageBitmap? = remember(image) { image?.asImageBitmap() }
     var scale by remember(sourceBytes) { mutableStateOf(1f) }
     var pan by remember(sourceBytes) { mutableStateOf(Offset.Zero) }
+    var isEncoding by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
 
     val boxSize = 320.dp
     val boxPx = with(LocalDensity.current) { boxSize.toPx() }
 
     Dialog(
-        onDismissRequest = onCancel,
+        onDismissRequest = { if (!isEncoding) onCancel() },
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
-        val window = (LocalView.current.parent as? DialogWindowProvider)?.window
-        SideEffect {
-            window?.setDimAmount(0.32f)
-        }
+        DialogDimEffect(0.32f)
 
         GlassSurface(
             shape = RoundedCornerShape(22.dp),
@@ -187,20 +195,36 @@ fun PhotoCropDialog(
                             Text("Cancel", color = AppTheme.colors.textSecondary)
                         }
                         GlassGlowButton(
+                            enabled = !isEncoding,
                             onClick = {
-                                val srcLeft = (-left / totalScale).roundToInt()
+                                if (isEncoding) return@GlassGlowButton
+                                isEncoding = true
+                                val cropLeft = (-left / totalScale).roundToInt()
                                     .coerceIn(0, image.width - 1)
-                                val srcTop = (-top / totalScale).roundToInt()
+                                val cropTop = (-top / totalScale).roundToInt()
                                     .coerceIn(0, image.height - 1)
-                                val side = min(
+                                val cropSide = min(
                                     (boxPx / totalScale).roundToInt(),
-                                    min(image.width - srcLeft, image.height - srcTop)
+                                    min(image.width - cropLeft, image.height - cropTop)
                                 ).coerceAtLeast(1)
-                                val square = Bitmap.createBitmap(image, srcLeft, srcTop, side, side)
-                                val final = Bitmap.createScaledBitmap(square, 512, 512, true)
-                                val out = ByteArrayOutputStream()
-                                final.compress(Bitmap.CompressFormat.JPEG, 85, out)
-                                onConfirm(out.toByteArray())
+                                scope.launch(Dispatchers.Default) {
+                                    var square: Bitmap? = null
+                                    var scaled: Bitmap? = null
+                                    val compressed = try {
+                                        square = Bitmap.createBitmap(image, cropLeft, cropTop, cropSide, cropSide)
+                                        scaled = Bitmap.createScaledBitmap(square, 512, 512, true)
+                                        ByteArrayOutputStream().apply {
+                                            scaled.compress(Bitmap.CompressFormat.JPEG, 85, this)
+                                        }.toByteArray()
+                                    } finally {
+                                        if (scaled != null && scaled !== square) scaled.recycle()
+                                        square?.recycle()
+                                    }
+                                    withContext(Dispatchers.Main) {
+                                        isEncoding = false
+                                        onConfirm(compressed)
+                                    }
+                                }
                             },
                             fillMaxWidth = true,
                             minHeight = 44.dp,

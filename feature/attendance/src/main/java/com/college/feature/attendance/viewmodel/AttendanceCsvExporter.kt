@@ -91,19 +91,19 @@ internal object AttendanceCsvExporter {
                 selectedTopicCovered?.takeIf { it.isNotBlank() } ?: "N/A"
             }
 
-        sb.append("Course,$courseProg\n")
+        sb.append("Course,${escapeCsvCell(courseProg)}\n")
         if (courseProg != "BCA") {
-            sb.append("Branch,$branch\n")
+            sb.append("Branch,${escapeCsvCell(branch)}\n")
         }
-        sb.append("Semester,$sem\n")
-        sb.append("Subject Name,\"$subject\"\n")
-        sb.append("Class Type,$clsType\n")
-        sb.append("Batch,$batch\n")
-        sb.append("Unit,$unit\n")
-        sb.append("Topic Covered,\"$topic\"\n")
+        sb.append("Semester,${escapeCsvCell(sem)}\n")
+        sb.append("Subject Name,${escapeCsvCell(subject)}\n")
+        sb.append("Class Type,${escapeCsvCell(clsType)}\n")
+        sb.append("Batch,${escapeCsvCell(batch)}\n")
+        sb.append("Unit,${escapeCsvCell(unit)}\n")
+        sb.append("Topic Covered,${escapeCsvCell(topic)}\n")
         val timestamp = activeSession?.startedAt ?: AttendanceExportDateFormats.formatExportNow()
-        sb.append("Date,$timestamp\n")
-        sb.append("Session Code,$sid\n\n")
+        sb.append("Date,${escapeCsvCell(timestamp)}\n")
+        sb.append("Session Code,${escapeCsvCell(sid)}\n\n")
 
         sb.append("Roll Number,Student Name,Status\n")
         val sortedList = recordsToExport.sortedWith { r1, r2 ->
@@ -118,7 +118,7 @@ internal object AttendanceCsvExporter {
             val roll = rec.rollNumber?.takeIf { it.isNotBlank() } ?: rec.bleDeviceId.removePrefix("BLE-")
             val studentName = getDisplayStudentName(rec)
             val status = getRecordAuditStatus(rec)
-            sb.append("$roll,\"$studentName\",$status\n")
+            sb.append("${escapeCsvCell(roll)},${escapeCsvCell(studentName)},${escapeCsvCell(status)}\n")
         }
         return sb.toString()
     }

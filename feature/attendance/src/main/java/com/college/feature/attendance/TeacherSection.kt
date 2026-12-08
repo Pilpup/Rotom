@@ -88,6 +88,12 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.PopupProperties
+import com.college.core.model.UtcIsoDateFormat
+import com.college.core.ui.components.AppSearchPill
+import com.college.core.ui.components.AppTextField
+import com.college.core.ui.components.MinimalGlassDatePickerPopup
+import com.college.core.ui.components.appTextFieldColors
+import com.college.core.ui.components.verticalEdgeFade
 import com.college.feature.attendance.network.AttendanceRecordItem
 import com.college.feature.attendance.network.AttendanceSessionResponse
 import com.college.feature.attendance.network.CourseResponse
@@ -95,20 +101,9 @@ import com.college.feature.attendance.network.RosterStudentItem
 import com.college.feature.attendance.network.SavedStudentList
 import com.college.feature.attendance.network.StudentHeatmapResponse
 import com.college.feature.attendance.network.TeacherStudentSummaryItem
-import com.college.feature.leave.HodLeaveRequestsView
-import com.college.feature.leave.MinimalGlassDatePickerPopup
-import com.college.feature.leave.formatLeaveDate
-import com.college.feature.leave.network.LeaveApplicationResponse
-import com.college.feature.leave.parseLeaveDate
-import com.college.feature.leave.prettyLeaveDate
-import com.college.feature.leave.todayUtcMidnightMillis
 import com.college.feature.attendance.ui.theme.*
 import com.college.feature.attendance.viewmodel.TeacherStudentSortOption
 import com.college.feature.attendance.viewmodel.TeacherViewMode
-import com.college.core.ui.components.AppSearchPill
-import com.college.core.ui.components.AppTextField
-import com.college.core.ui.components.appTextFieldColors
-import com.college.core.ui.components.verticalEdgeFade
 
 // Determines if a student record is marked Present (via BLE consensus or manual teacher verification)
 internal fun isRecordPresent(rec: AttendanceRecordItem): Boolean {
@@ -229,14 +224,6 @@ internal fun TeacherSection(
     availableCourses: List<CourseResponse> = emptyList(),
     onRefreshCourses: () -> Unit = {},
     onSnapHeaderUp: () -> Boolean = { false },
-    // Leave requests (department queue)
-    departmentLeaveApplications: List<LeaveApplicationResponse> = emptyList(),
-    isLoadingDeptLeave: Boolean = false,
-    isReviewingLeave: Boolean = false,
-    deptLeaveMessage: String? = null,
-    onLoadDeptLeave: () -> Unit = {},
-    // (applicationId, decision, feedback) — feedback optional on approve, required on reject
-    onReviewLeave: (String, String, String?) -> Unit = { _, _, _ -> },
     // Teacher "Students" browser + scoped student heatmap
     teacherStudentsProgram: String = "",
     teacherStudentsDepartment: String = "",
@@ -773,17 +760,6 @@ internal fun TeacherSection(
                 )
             }
 
-            TeacherViewMode.LEAVE_REQUESTS -> {
-                LaunchedEffect(Unit) { onLoadDeptLeave() }
-                HodLeaveRequestsView(
-                    applications = departmentLeaveApplications,
-                    isLoading = isLoadingDeptLeave,
-                    isReviewing = isReviewingLeave,
-                    message = deptLeaveMessage,
-                    onReview = onReviewLeave
-                )
-            }
-
             TeacherViewMode.STUDENTS -> {
                 val fallbackScope = rememberCoroutineScope()
                 val effectiveDragState = listsDragState ?: remember(fallbackScope) {
@@ -816,7 +792,6 @@ internal fun TeacherSection(
                     onOpenSavedList = onOpenSavedStudentList,
                     onToggleSavedListTick = onToggleSavedStudentListTick,
                     onToggleSavedListColumnState = onToggleSavedStudentListColumnState,
-                    onSetAllSavedListTicked = onSetAllSavedStudentListTicked,
                     onRetrySavedListStudents = onRetrySavedStudentListStudents,
                     onExportSavedList = onExportSavedList,
                     onRetryStudents = onRetryTeacherStudents,
@@ -848,14 +823,14 @@ private fun ManualAttendanceChecklistView(
     var showDatePicker by remember { mutableStateOf(false) }
     var headerWidthPx by remember { mutableIntStateOf(0) }
 
-    val todayUtc = remember { todayUtcMidnightMillis() }
-    val todayIso = remember(todayUtc) { formatLeaveDate(todayUtc) }
+    val todayUtc = remember { UtcIsoDateFormat.todayUtcMidnightMillis() }
+    val todayIso = remember(todayUtc) { UtcIsoDateFormat.formatMillis(todayUtc) }
     val dateDisplayLabel = remember(selectedDatesIso, todayIso) {
         when {
             selectedDatesIso.isEmpty() -> "Select date"
             selectedDatesIso.size == 1 -> {
                 val iso = selectedDatesIso.first()
-                if (iso == todayIso) "Select date" else prettyLeaveDate(iso)
+                if (iso == todayIso) "Select date" else UtcIsoDateFormat.prettyDate(iso)
             }
             else -> "${selectedDatesIso.size} dates"
         }
@@ -1039,7 +1014,7 @@ private fun ManualAttendanceChecklistView(
 
                         if (showDatePicker) {
                             val selectedSetUtc = remember(selectedDatesIso) {
-                                selectedDatesIso.mapNotNull(::parseLeaveDate).toSet()
+                                selectedDatesIso.mapNotNull(UtcIsoDateFormat::parseMillis).toSet()
                             }
                             MinimalGlassDatePickerPopup(
                                 anchorWidthPx = headerWidthPx,
@@ -1051,13 +1026,13 @@ private fun ManualAttendanceChecklistView(
                                 allowMultiSelect = true,
                                 graySundays = true,
                                 onSelectDate = { picked ->
-                                    val iso = formatLeaveDate(picked)
+                                    val iso = UtcIsoDateFormat.formatMillis(picked)
                                     if (iso.isNotBlank()) onSelectDatesIso(listOf(iso))
                                     showDatePicker = false
                                 },
                                 onConfirmDates = { pickedSet ->
                                     val sortedIsos = pickedSet.sorted().mapNotNull { ms ->
-                                        formatLeaveDate(ms).takeIf { it.isNotBlank() }
+                                        UtcIsoDateFormat.formatMillis(ms).takeIf { it.isNotBlank() }
                                     }
                                     if (sortedIsos.isNotEmpty()) onSelectDatesIso(sortedIsos)
                                     showDatePicker = false

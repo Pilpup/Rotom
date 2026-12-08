@@ -33,7 +33,6 @@
 -keep class com.college.core.model.** { *; }
 -keep class com.college.core.network.** { *; }
 -keep class com.college.feature.attendance.network.** { *; }
--keep class com.college.feature.attendance.telemetry.** { *; }
 -keep class com.college.feature.library.model.** { *; }
 -keep class com.college.feature.library.network.** { *; }
 # :feature:leave DTOs — Gson deserializes these reflectively; without this
@@ -71,8 +70,6 @@
 -keep class androidx.camera.camera2.** { *; }
 -keep class androidx.camera.lifecycle.** { *; }
 
-# Feature Dashboard Cards & Registry
--keep class com.college.core.ui.DashboardCard { *; }
--keep class com.college.core.ui.DashboardRegistry { *; }
+# Feature Dashboard Cards
 -keep class com.college.feature.attendance.AttendanceDashboardCard { *; }
 -keep class com.college.feature.library.LibraryDashboardCard { *; }

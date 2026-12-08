@@ -21,5 +21,4 @@ data class Book(
     val tableOfContents: String? = null
 ) {
     val isAvailable: Boolean get() = availableCopies > 0
-    val index: String get() = shelfLocation
 }

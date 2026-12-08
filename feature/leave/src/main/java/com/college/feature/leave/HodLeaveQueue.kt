@@ -22,6 +22,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -59,6 +60,19 @@ fun HodLeaveRequestsView(
 ) {
     var reviewTarget by remember { mutableStateOf<LeaveApplicationResponse?>(null) }
     var showPendingOnly by remember { mutableStateOf(false) }
+    var wasReviewing by remember { mutableStateOf(false) }
+    val awaitingReview = reviewTarget != null
+
+    LaunchedEffect(isReviewing, message) {
+        if (wasReviewing && !isReviewing && awaitingReview) {
+            val succeeded = message != null &&
+                (message.contains("approved", true) || message.contains("rejected", true))
+            if (succeeded) {
+                reviewTarget = null
+            }
+        }
+        wasReviewing = isReviewing
+    }
 
     val pendingCount = remember(applications) {
         applications.count { it.status.equals("PENDING", ignoreCase = true) }
@@ -71,6 +85,21 @@ fun HodLeaveRequestsView(
         }
     }
     val accent = AppTheme.colors.featureLeaveApprovals
+    val showSkeleton = isLoading && applications.isEmpty()
+    val skeletonAlpha: Float = if (showSkeleton) {
+        val skeletonTransition = rememberInfiniteTransition(label = "hod_leave_skeleton")
+        skeletonTransition.animateFloat(
+            initialValue = 0.30f,
+            targetValue = 0.65f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(750, easing = LinearEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "hod_skeleton_alpha"
+        ).value
+    } else {
+        0.5f
+    }
 
     LazyColumn(
         modifier = modifier
@@ -155,9 +184,9 @@ fun HodLeaveRequestsView(
             }
         }
 
-        if (isLoading && applications.isEmpty()) {
+        if (showSkeleton) {
             items(count = 3, key = { "hod_skeleton_$it" }) { index ->
-                HodLeaveSkeletonRow(index = index, totalCount = 3)
+                HodLeaveSkeletonRow(index = index, totalCount = 3, pulse = skeletonAlpha)
             }
         } else if (visibleApplications.isEmpty()) {
             item(key = "hod_leave_empty") {
@@ -199,30 +228,22 @@ fun HodLeaveRequestsView(
     }
 
     reviewTarget?.let { target ->
+        val liveTarget = visibleApplications.firstOrNull { it.id == target.id }
+            ?: applications.firstOrNull { it.id == target.id }
+            ?: target
         LeaveReviewDialog(
-            app = target,
+            app = liveTarget,
             isReviewing = isReviewing,
-            onDismiss = { reviewTarget = null },
+            onDismiss = { if (!isReviewing) reviewTarget = null },
             onConfirm = { decision, comment ->
                 onReview(target.id, decision, comment)
-                reviewTarget = null
             }
         )
     }
 }
 
 @Composable
-private fun HodLeaveSkeletonRow(index: Int, totalCount: Int) {
-    val transition = rememberInfiniteTransition(label = "hod_leave_skeleton")
-    val pulse by transition.animateFloat(
-        initialValue = 0.30f,
-        targetValue = 0.65f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(750, easing = LinearEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "hod_skeleton_alpha"
-    )
+private fun HodLeaveSkeletonRow(index: Int, totalCount: Int, pulse: Float) {
     GlassSurface(
         shape = connectedCardSliceShape(index, totalCount, 22.dp),
         sliceEdge = connectedSliceEdge(index, totalCount),

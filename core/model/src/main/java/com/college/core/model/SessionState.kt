@@ -1,6 +1,7 @@
 package com.college.core.model
 
 sealed interface SessionState {
+    data object Loading : SessionState
     data object LoggedOut : SessionState
     data class Authenticated(
         val user: User,

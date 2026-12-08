@@ -85,8 +85,6 @@ import androidx.compose.ui.window.PopupProperties
 import com.college.feature.attendance.network.AttendanceRecordItem
 import com.college.feature.attendance.network.AttendanceSessionResponse
 import com.college.feature.attendance.network.CourseResponse
-import com.college.feature.leave.HodLeaveRequestsView
-import com.college.feature.leave.network.LeaveApplicationResponse
 import com.college.feature.attendance.ui.theme.*
 import com.college.feature.attendance.viewmodel.TeacherViewMode
 import com.college.core.ui.components.AppSearchPill

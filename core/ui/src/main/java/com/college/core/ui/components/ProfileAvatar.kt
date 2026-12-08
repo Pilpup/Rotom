@@ -28,6 +28,7 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
@@ -191,10 +192,12 @@ fun ProfileAvatar(
         contentAlignment = Alignment.Center
     ) {
         if (!url.isNullOrBlank()) {
-            val request = remember(url, size) {
+            val density = LocalDensity.current
+            val targetPx = with(density) { size.roundToPx() }.coerceIn(64, 512)
+            val request = remember(url, targetPx) {
                 ImageRequest.Builder(context)
                     .data(resolveAvatarUrl(url))
-                    .size(size.value.toInt().coerceAtLeast(64).coerceAtMost(256))
+                    .size(targetPx)
                     .build()
             }
             AsyncImage(

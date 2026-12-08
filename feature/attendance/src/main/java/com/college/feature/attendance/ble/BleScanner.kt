@@ -18,6 +18,27 @@ class BleScanner(
 ) {
     companion object {
         private const val TAG = "BleScanner"
+        private val SESSION_PREFIX_BYTES = "SESSION:".toByteArray(Charsets.US_ASCII)
+
+        internal fun matchesAsciiPrefix(bytes: ByteArray, prefix: ByteArray): Boolean {
+            if (bytes.size < prefix.size) return false
+            for (i in prefix.indices) {
+                if (bytes[i] != prefix[i]) return false
+            }
+            return true
+        }
+
+        internal fun passesRawByteShapeGate(bytes: ByteArray): Boolean {
+            if (bytes.isEmpty()) return false
+            val len = bytes.size
+            val b0 = bytes[0]
+            val isBeacon = b0 == 0x2F.toByte() || // '/' H5 beacon
+                (b0 == 0x53.toByte() && len >= 2 && bytes[1] == 0x3A.toByte()) || // 'S:'
+                matchesAsciiPrefix(bytes, SESSION_PREFIX_BYTES) // 'SESSION:'
+            val isVerdict = b0 == 0x5C.toByte() || // '\' H5 verdict
+                (b0 == 0x56.toByte() && len >= 2 && bytes[1] == 0x3A.toByte()) // 'V:'
+            return isBeacon || isVerdict || len == 10
+        }
 
         // R11 + H5: payload shapes the VM consumes — teacher beacon (legacy
         // S:/SESSION: and H5 compact '/'+token+wire[+sem]), air verdict (legacy
@@ -118,10 +139,6 @@ class BleScanner(
             // reject it alongside the weak-signal floor.
             if (rssi == 127 || rssi < -95) return
 
-            val antennaTime = result.timestampNanos
-            val osTime = SystemClock.elapsedRealtimeNanos()
-            val latencyMs = (osTime - antennaTime) / 1_000_000.0
-
             // Extract service data payload for the classroom UUID using singleton ParcelUuid
             val scanRecord = result.scanRecord ?: return
             val serviceDataBytes = scanRecord.getServiceData(BleConstants.PARCEL_UUID)
@@ -129,21 +146,15 @@ class BleScanner(
                     it.key.uuid == BleConstants.TEST_UUID
                 }?.value
 
-            if (serviceDataBytes == null || serviceDataBytes.isEmpty()) return
-
-            // Raw-byte shape precheck (allocation-free): pass beacons, verdicts,
-            // or exact 10-byte probe candidates.
-            val len = serviceDataBytes.size
-            val b0 = serviceDataBytes[0]
-            val isBeacon = b0 == 0x2F.toByte() || // '/' H5 beacon
-                (b0 == 0x53.toByte() && len >= 2 && serviceDataBytes[1] == 0x3A.toByte()) // 'S:'
-            val isVerdict = b0 == 0x5C.toByte() || // '\' H5 verdict
-                (b0 == 0x56.toByte() && len >= 2 && serviceDataBytes[1] == 0x3A.toByte()) // 'V:'
-            if (!isBeacon && !isVerdict && len != 10) return
+            if (serviceDataBytes == null || !passesRawByteShapeGate(serviceDataBytes)) return
 
             val messageText = String(serviceDataBytes, Charsets.UTF_8)
             // Second gate: canonical shape check (trim-aware, SESSION: prefix).
             if (!looksLikeAttendanceMessage(messageText)) return
+
+            val antennaTime = result.timestampNanos
+            val osTime = SystemClock.elapsedRealtimeNanos()
+            val latencyMs = (osTime - antennaTime) / 1_000_000.0
 
             // Dispatch received packet to the main thread
             mainHandler.post {

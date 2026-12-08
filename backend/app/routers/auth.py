@@ -6,9 +6,10 @@ from datetime import datetime, timedelta, timezone
 from typing import Optional
 import jwt
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response, status
-from sqlalchemy import delete, or_, select
+from sqlalchemy import delete, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import load_only
 
 from app.config import settings
 from app.core.college import (
@@ -63,13 +64,62 @@ def ensure_utc(dt: datetime) -> datetime:
     return dt
 
 
+async def _increment_otp_attempts_atomic(db: AsyncSession, otp_id: uuid.UUID) -> int:
+    """Atomically increment EmailOTP.attempts in SQL so concurrent wrong guesses cannot bypass the limit."""
+    res = await db.execute(
+        update(EmailOTP)
+        .where(EmailOTP.id == otp_id)
+        .values(attempts=EmailOTP.attempts + 1)
+        .returning(EmailOTP.attempts)
+    )
+    new_attempts = res.scalar_one_or_none()
+    await db.commit()
+    return int(new_attempts if new_attempts is not None else 5)
+
+
+async def _verify_otp_code_or_raise(db: AsyncSession, otp_record: EmailOTP, submitted_code: str) -> None:
+    """Validate OTP attempt count and submitted code, atomically recording failures."""
+    if otp_record.attempts >= 5:
+        await db.delete(otp_record)
+        await db.commit()
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many incorrect attempts. Please request a new code.",
+        )
+
+    # Constant-time byte comparison avoids TypeError on non-ASCII user input.
+    if not secrets.compare_digest(otp_record.otp_code.encode(), submitted_code.strip().encode()):
+        new_attempts = await _increment_otp_attempts_atomic(db, otp_record.id)
+        if new_attempts > 5:
+            await db.execute(delete(EmailOTP).where(EmailOTP.id == otp_record.id))
+            await db.commit()
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="Too many incorrect attempts. Please request a new code.",
+            )
+        remaining = max(0, 5 - new_attempts)
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Incorrect verification code ({remaining} attempts remaining).",
+        )
+
+
 # Convert User model instance to UserResponse schema. The photo row is a
 # separate small table, so this costs one indexed lookup only when a user
 # payload is actually built (login / register / me / photo mutation).
 async def _to_user_response(user: User, db: AsyncSession) -> UserResponse:
     photo = (
         await db.execute(
-            select(UserProfilePhoto).where(UserProfilePhoto.user_id == user.id)
+            select(UserProfilePhoto)
+            .options(
+                load_only(
+                    UserProfilePhoto.etag,
+                    UserProfilePhoto.color_primary,
+                    UserProfilePhoto.color_secondary,
+                    UserProfilePhoto.color_tertiary,
+                )
+            )
+            .where(UserProfilePhoto.user_id == user.id)
         )
     ).scalars().first()
     college = await get_college_for_user(db, user)
@@ -392,25 +442,7 @@ async def register_verify_otp(
             detail="Verification code is invalid or has expired. Please request a new code.",
         )
 
-    # Enforce attempt rate limit
-    if otp_record.attempts >= 5:
-        await db.delete(otp_record)
-        await db.commit()
-        raise HTTPException(
-            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-            detail="Too many incorrect attempts. Please request a new code.",
-        )
-
-    # Check submitted OTP code against stored code using constant-time comparison
-    # (encoded to bytes so non-ASCII input can't raise TypeError inside compare_digest)
-    if not secrets.compare_digest(otp_record.otp_code.encode(), payload.otp_code.strip().encode()):
-        otp_record.attempts += 1
-        await db.commit()
-        remaining = 5 - otp_record.attempts
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Incorrect verification code ({remaining} attempts remaining).",
-        )
+    await _verify_otp_code_or_raise(db, otp_record, payload.otp_code)
 
     data = otp_record.temp_payload or {}
     reg_email = (data.get("email", email) or "").strip().lower()
@@ -668,6 +700,11 @@ async def login(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid email or password",
         )
+    if not user.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Account has been deactivated",
+        )
 
     # Generate 2FA OTP code and expiration
     otp_code = generate_otp()
@@ -735,30 +772,23 @@ async def login_verify_otp(
             detail="Verification code is invalid or has expired. Please request a new code.",
         )
 
-    # Enforce attempt rate limit
-    if otp_record.attempts >= 5:
-        await db.delete(otp_record)
-        await db.commit()
-        raise HTTPException(
-            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-            detail="Too many incorrect attempts. Please request a new code.",
-        )
-
-    # Check submitted OTP code against stored code using constant-time comparison
-    # (encoded to bytes so non-ASCII input can't raise TypeError inside compare_digest)
-    if not secrets.compare_digest(otp_record.otp_code.encode(), payload.otp_code.strip().encode()):
-        otp_record.attempts += 1
-        await db.commit()
-        remaining = 5 - otp_record.attempts
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Incorrect verification code ({remaining} attempts remaining).",
-        )
+    await _verify_otp_code_or_raise(db, otp_record, payload.otp_code)
 
     otp_college_id = otp_record.college_id or (college.id if college else None)
-    # Remove verified OTP record
-    await db.delete(otp_record)
+    # Atomically consume verified OTP record so concurrent replays fail
+    consumed_id = (
+        await db.execute(
+            delete(EmailOTP)
+            .where(EmailOTP.id == otp_record.id, EmailOTP.attempts < 5)
+            .returning(EmailOTP.id)
+        )
+    ).scalar_one_or_none()
     await db.commit()
+    if consumed_id is None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Verification code is invalid or has expired. Please request a new code.",
+        )
 
     # Look up authenticated user scoped cleanly by college
     u_stmt = select(User).where(User.email == email)
@@ -768,6 +798,11 @@ async def login_verify_otp(
     user = u_res.scalars().first()
     if not user:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
+    if not user.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Account has been deactivated",
+        )
 
     return await _issue_token_for_user(user, db)
 

@@ -48,6 +48,7 @@ def test_face_engine_landmarks_rlock_and_json_image_b_b64():
 
     orig_detector = engine.detector
     engine.detector = _FakeDetector()
+    session_audit._schedule.clear()
     try:
         cap = engine.extract_capture(_make_jpeg_bytes())
         assert cap.has_face
@@ -102,6 +103,7 @@ async def test_audit_scheduler_clears_audit_due_after_audit():
         await conn.run_sync(Base.metadata.create_all)
     factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
 
+    session_audit._schedule.clear()
     try:
         async with factory() as db:
             now = datetime.now(timezone.utc)
@@ -151,6 +153,7 @@ async def test_audit_scheduler_clears_audit_due_after_audit():
             assert session_audit._schedule[sid][0] is None
             await session_audit.unregister_session_schedule(sid)
     finally:
+        session_audit._schedule.clear()
         await engine.dispose()
 
 
@@ -169,6 +172,7 @@ async def test_identity_mismatch_review_frozen_and_raw_headers_422():
     app.dependency_overrides[get_db] = override_get_db
     raw = _make_jpeg_bytes()
 
+    session_audit._schedule.clear()
     try:
         transport = ASGITransport(app=app)
         async with AsyncClient(transport=transport, base_url="http://test") as client:

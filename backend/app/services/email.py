@@ -2,6 +2,7 @@ import asyncio
 import logging
 import secrets
 import smtplib
+import weakref
 from email.mime.text import MIMEText
 
 import httpx
@@ -14,6 +15,17 @@ from app.core.security import is_test_environment
 # dispatch line (including successful Brevo 202s) vanished from production
 # logs and non-delivery was undiagnosable.
 logger = logging.getLogger("uvicorn.error")
+
+_email_clients_by_loop: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, httpx.AsyncClient] = weakref.WeakKeyDictionary()
+
+
+def _get_email_client() -> httpx.AsyncClient:
+    loop = asyncio.get_running_loop()
+    client = _email_clients_by_loop.get(loop)
+    if client is None or client.is_closed:
+        client = httpx.AsyncClient(timeout=10.0)
+        _email_clients_by_loop[loop] = client
+    return client
 
 
 # Generates a cryptographically secure 6-digit numeric OTP code
@@ -40,13 +52,13 @@ async def _send_brevo_email_async(to_email: str, subject: str, text_content: str
         "textContent": text_content,
     }
     try:
-        async with httpx.AsyncClient(timeout=10.0) as client:
-            resp = await client.post(url, headers=headers, json=payload)
-            if resp.status_code in (200, 201, 202):
-                logger.info(f"Dispatched OTP email via Brevo to {to_email}")
-                return True
-            logger.error(f"Failed to send email via Brevo ({resp.status_code}): {resp.text}")
-            return False
+        client = _get_email_client()
+        resp = await client.post(url, headers=headers, json=payload)
+        if resp.status_code in (200, 201, 202):
+            logger.info(f"Dispatched OTP email via Brevo to {to_email}")
+            return True
+        logger.error(f"Failed to send email via Brevo ({resp.status_code}): {resp.text}")
+        return False
     except Exception as e:
         logger.error(f"Brevo API request failed: {e}")
         return False

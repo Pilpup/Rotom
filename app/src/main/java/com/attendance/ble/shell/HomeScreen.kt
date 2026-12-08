@@ -121,7 +121,9 @@ import com.college.core.ui.components.rememberLatchedPressedState
 import com.college.core.ui.components.ProfilePhotoPreviewDialog
 import com.college.core.ui.components.PokemonTrainerCard
 import com.college.core.ui.components.GlassDivider
+import com.college.core.ui.components.DialogDimEffect
 import com.college.core.ui.components.TopDangerAmbientOverlay
+import com.college.core.ui.components.rememberHoldDragController
 import com.college.core.ui.theme.AppTheme
 import com.college.feature.attendance.AttendanceDashboardCard
 import com.college.feature.library.LibraryDashboardCard
@@ -603,7 +605,7 @@ private fun PokemonTrainerCardDialog(
     var isAvatarTouched by remember { mutableStateOf(false) }
     var isDraggingCard by remember { mutableStateOf(false) }
     var inDropZone by remember { mutableStateOf(false) }
-    val dragOffset = remember { Animatable(Offset.Zero, Offset.VectorConverter) }
+    val dragController = rememberHoldDragController()
     val cardScale by animateFloatAsState(
         targetValue = when {
             isDraggingCard && inDropZone -> 0.92f
@@ -672,11 +674,26 @@ private fun PokemonTrainerCardDialog(
         photoError = null
         scope.launch(Dispatchers.IO) {
             try {
-                val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                    ?: throw IllegalStateException("Could not read the selected image")
-                if (bytes.size > 20 * 1024 * 1024) {
+                val maxBytes = 20L * 1024L * 1024L
+                val declaredLen = context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { it.length } ?: -1L
+                if (declaredLen > maxBytes) {
                     throw IllegalStateException("Image is too large (20 MB limit)")
                 }
+                val bytes = context.contentResolver.openInputStream(uri)?.use { stream ->
+                    val out = java.io.ByteArrayOutputStream()
+                    val buf = ByteArray(16 * 1024)
+                    var total = 0L
+                    while (true) {
+                        val read = stream.read(buf)
+                        if (read < 0) break
+                        total += read
+                        if (total > maxBytes) {
+                            throw IllegalStateException("Image is too large (20 MB limit)")
+                        }
+                        out.write(buf, 0, read)
+                    }
+                    out.toByteArray()
+                } ?: throw IllegalStateException("Could not read the selected image")
                 withContext(Dispatchers.Main) { cropBytes = bytes }
             } catch (e: Exception) {
                 withContext(Dispatchers.Main) { photoError = e.message ?: "Could not read image" }
@@ -728,7 +745,7 @@ private fun PokemonTrainerCardDialog(
             // Reactive red ambient occlusion glow along top edge while holding & dragging up
             TopDangerAmbientOverlay(
                 visible = isDraggingCard,
-                pullFraction = { ((-dragOffset.value.y) / (-dropThresholdPx)).coerceIn(0f, 1f) }
+                pullFraction = { ((-dragController.offset.y) / (-dropThresholdPx)).coerceIn(0f, 1f) }
             )
 
             // Centered draggable trainer card: pointerInput stays on the stationary outer Box
@@ -793,7 +810,8 @@ private fun PokemonTrainerCardDialog(
                                 isDraggingCard = true
                                 inDropZone = false
                                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                var currentDrag = dragOffset.value
+                                var currentDrag = dragController.offset
+                                dragController.beginDrag(currentDrag)
 
                                 try {
                                     while (true) {
@@ -810,9 +828,8 @@ private fun PokemonTrainerCardDialog(
                                                 x = (currentDrag.x + delta.x).coerceIn(-220f, 220f),
                                                 y = currentDrag.y + delta.y
                                             )
-                                            val targetDrag = currentDrag
-                                            scope.launch { dragOffset.snapTo(targetDrag) }
-                                            val inside = targetDrag.y <= dropThresholdPx
+                                            dragController.updateDrag(currentDrag)
+                                            val inside = currentDrag.y <= dropThresholdPx
                                             if (inside != inDropZone) {
                                                 inDropZone = inside
                                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -824,17 +841,12 @@ private fun PokemonTrainerCardDialog(
                                     isDraggingCard = false
                                     inDropZone = false
                                     if (shouldSignOut) {
+                                        dragController.snapZeroImmediate()
                                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                         onSignOut()
                                     } else {
                                         scope.launch {
-                                            dragOffset.animateTo(
-                                                targetValue = Offset.Zero,
-                                                animationSpec = spring(
-                                                    dampingRatio = Spring.DampingRatioMediumBouncy,
-                                                    stiffness = Spring.StiffnessMedium
-                                                )
-                                            )
+                                            dragController.springBack()
                                         }
                                     }
                                 }
@@ -845,11 +857,11 @@ private fun PokemonTrainerCardDialog(
                         modifier = Modifier
                             .fillMaxWidth()
                             .graphicsLayer {
-                                translationX = dragOffset.value.x
-                                translationY = dragOffset.value.y
+                                translationX = dragController.offset.x
+                                translationY = dragController.offset.y
                                 scaleX = cardScale
                                 scaleY = cardScale
-                                rotationZ = (dragOffset.value.x / 42f).coerceIn(-6f, 6f)
+                                rotationZ = (dragController.offset.x / 42f).coerceIn(-6f, 6f)
                             }
                     ) {
                         PokemonTrainerCard(
@@ -926,10 +938,7 @@ private fun DevActingDialog(onDismiss: () -> Unit) {
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
-        val window = (LocalView.current.parent as? DialogWindowProvider)?.window
-        SideEffect {
-            window?.setDimAmount(0.32f)
-        }
+        DialogDimEffect(0.32f)
 
         GlassSurface(
             shape = RoundedCornerShape(22.dp),
@@ -1046,10 +1055,7 @@ private fun TemporaryServerUrlDialog(onDismiss: () -> Unit) {
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
-        val window = (LocalView.current.parent as? DialogWindowProvider)?.window
-        SideEffect {
-            window?.setDimAmount(0.32f)
-        }
+        DialogDimEffect(0.32f)
 
         GlassSurface(
             shape = RoundedCornerShape(22.dp),

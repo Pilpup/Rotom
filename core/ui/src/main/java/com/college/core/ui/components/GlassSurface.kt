@@ -354,51 +354,13 @@ fun GlassSurface(
                 }
             )
             .clip(shape)
-            .drawWithContent {
+            .then(
                 if (frostedTint.alpha > 0.001f) {
-                    drawRect(color = frostedTint)
-                }
-
-                drawContent()
-
-                if (pressTintAlpha > 0.005f && sliceEdge == GlassSliceEdge.STANDALONE) {
-                    val washColor = if (colors.isDark) Color.White else Color.Black
-                    drawRect(color = washColor.copy(alpha = 0.035f * pressTintAlpha))
-                }
-
-                if (usesShaderCap && capShader != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    val radii = extractGlassCornerRadii(
-                        shape = shape,
-                        widthPx = size.width,
-                        heightPx = size.height,
-                        density = this,
-                        layoutDirection = layoutDirection,
-                        sliceEdge = sliceEdge,
-                        fallbackCornerPx = sliceCornerRadius.toPx()
-                    )
-                    capShader.draw(
-                        drawScope = this,
-                        radii = radii,
-                        sliceMask = sliceMaskForEdge(sliceEdge),
-                        tiltX = engine?.gx ?: 0f,
-                        tiltY = engine?.gy ?: 1f,
-                        nested = nested,
-                        isDark = colors.isDark
-                    )
+                    Modifier.background(frostedTint)
                 } else {
-                    if (sliceEdge == GlassSliceEdge.STANDALONE || sliceEdge == GlassSliceEdge.TOP) {
-                        drawRect(brush = topGlossBrush)
-                    }
-                    if (sliceEdge != GlassSliceEdge.STANDALONE && border == null) {
-                        drawSliceRim(
-                            sliceEdge = sliceEdge,
-                            brush = rimBrush,
-                            strokeWidthPx = 1.dp.toPx(),
-                            cornerRadiusPx = sliceCornerRadius.toPx()
-                        )
-                    }
+                    Modifier
                 }
-            }
+            )
             .then(if (standaloneBorder != null) Modifier.border(standaloneBorder, shape) else Modifier)
             .then(
                 if (pressInteraction != null && onClick != null && enabled) {
@@ -453,6 +415,51 @@ fun GlassSurface(
         } else {
             content()
         }
+
+        // Isolate 33 Hz tilt-specular & press-tint overlay in a leaf draw node so content never redraws at 33fps.
+        Box(
+            modifier = Modifier
+                .matchParentSize()
+                .drawBehind {
+                    if (pressTintAlpha > 0.005f && sliceEdge == GlassSliceEdge.STANDALONE) {
+                        val washColor = if (colors.isDark) Color.White else Color.Black
+                        drawRect(color = washColor.copy(alpha = 0.035f * pressTintAlpha))
+                    }
+
+                    if (usesShaderCap && capShader != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        val radii = extractGlassCornerRadii(
+                            shape = shape,
+                            widthPx = size.width,
+                            heightPx = size.height,
+                            density = this,
+                            layoutDirection = layoutDirection,
+                            sliceEdge = sliceEdge,
+                            fallbackCornerPx = sliceCornerRadius.toPx()
+                        )
+                        capShader.draw(
+                            drawScope = this,
+                            radii = radii,
+                            sliceMask = sliceMaskForEdge(sliceEdge),
+                            tiltX = engine?.gx ?: 0f,
+                            tiltY = engine?.gy ?: 1f,
+                            nested = nested,
+                            isDark = colors.isDark
+                        )
+                    } else {
+                        if (sliceEdge == GlassSliceEdge.STANDALONE || sliceEdge == GlassSliceEdge.TOP) {
+                            drawRect(brush = topGlossBrush)
+                        }
+                        if (sliceEdge != GlassSliceEdge.STANDALONE && border == null) {
+                            drawSliceRim(
+                                sliceEdge = sliceEdge,
+                                brush = rimBrush,
+                                strokeWidthPx = 1.dp.toPx(),
+                                cornerRadiusPx = sliceCornerRadius.toPx()
+                            )
+                        }
+                    }
+                }
+        )
     }
 }
 
@@ -608,19 +615,24 @@ private fun boxBlurBitmap(src: Bitmap, passes: Int): Bitmap {
             for (x in 0 until w) {
                 val xPrev = (x - 1).coerceAtLeast(0)
                 val xNext = (x + 1).coerceAtMost(w - 1)
-                var r = 0
-                var g = 0
-                var b = 0
-                val samples = intArrayOf(
-                    pixels[yPrev + xPrev], pixels[yPrev + x], pixels[yPrev + xNext],
-                    pixels[yCur + xPrev], pixels[yCur + x], pixels[yCur + xNext],
-                    pixels[yNext + xPrev], pixels[yNext + x], pixels[yNext + xNext]
-                )
-                for (c in samples) {
-                    r += (c ushr 16) and 0xFF
-                    g += (c ushr 8) and 0xFF
-                    b += c and 0xFF
-                }
+                val c0 = pixels[yPrev + xPrev]
+                val c1 = pixels[yPrev + x]
+                val c2 = pixels[yPrev + xNext]
+                val c3 = pixels[yCur + xPrev]
+                val c4 = pixels[yCur + x]
+                val c5 = pixels[yCur + xNext]
+                val c6 = pixels[yNext + xPrev]
+                val c7 = pixels[yNext + x]
+                val c8 = pixels[yNext + xNext]
+                val r = ((c0 ushr 16) and 0xFF) + ((c1 ushr 16) and 0xFF) + ((c2 ushr 16) and 0xFF) +
+                    ((c3 ushr 16) and 0xFF) + ((c4 ushr 16) and 0xFF) + ((c5 ushr 16) and 0xFF) +
+                    ((c6 ushr 16) and 0xFF) + ((c7 ushr 16) and 0xFF) + ((c8 ushr 16) and 0xFF)
+                val g = ((c0 ushr 8) and 0xFF) + ((c1 ushr 8) and 0xFF) + ((c2 ushr 8) and 0xFF) +
+                    ((c3 ushr 8) and 0xFF) + ((c4 ushr 8) and 0xFF) + ((c5 ushr 8) and 0xFF) +
+                    ((c6 ushr 8) and 0xFF) + ((c7 ushr 8) and 0xFF) + ((c8 ushr 8) and 0xFF)
+                val b = (c0 and 0xFF) + (c1 and 0xFF) + (c2 and 0xFF) +
+                    (c3 and 0xFF) + (c4 and 0xFF) + (c5 and 0xFF) +
+                    (c6 and 0xFF) + (c7 and 0xFF) + (c8 and 0xFF)
                 next[yCur + x] = (0xFF shl 24) or ((r / 9) shl 16) or ((g / 9) shl 8) or (b / 9)
             }
         }
