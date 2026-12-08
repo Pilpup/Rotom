@@ -1,5 +1,4 @@
-import uuid
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, timedelta
 
 import pytest
 from httpx import ASGITransport, AsyncClient
@@ -7,10 +6,9 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from app.config import settings
-from app.core.security import create_access_token
 from app.database import get_db
 from app.main import app
-from app.models.attendance import Base, EmailOTP, User
+from app.models.attendance import Base, EmailOTP
 
 
 async def _register_with_college(

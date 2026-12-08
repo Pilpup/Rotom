@@ -40,7 +40,6 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Person
@@ -92,7 +91,6 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -537,170 +535,6 @@ fun AppCardGroup(
             modifier = modifier.fillMaxWidth()
         ) {
             Column(modifier = Modifier.fillMaxWidth(), content = content)
-        }
-    }
-}
-
-// Menu row item with icon badge, title, subtitle, and chevron
-@Composable
-fun AppCardItem(
-    icon: ImageVector,
-    iconTint: Color,
-    iconBg: Color,
-    title: String,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    subtitle: String? = null,
-    glassIcon: Boolean = false,
-    trailing: (@Composable () -> Unit)? = null
-) {
-    val colors = AppTheme.colors
-    val interactionSource = remember { MutableInteractionSource() }
-    val isPressed by rememberLatchedPressedState(interactionSource)
-    val density = LocalDensity.current
-    val chevronTargetShiftPx = with(density) { 4.dp.toPx() }
-
-    val rowScale by animateFloatAsState(
-        targetValue = if (isPressed) 0.980f else 1f,
-        animationSpec = OneUiPressSpring,
-        label = "card_row_scale"
-    )
-    val badgeScale by animateFloatAsState(
-        targetValue = if (isPressed) 1.14f else 1f,
-        animationSpec = OneUiPressSpring,
-        label = "card_badge_scale"
-    )
-    val innerScale by animateFloatAsState(
-        targetValue = if (isPressed) 1.032f else 1f,
-        animationSpec = OneUiPressSpring,
-        label = "card_inner_scale"
-    )
-    val chevronShiftPx by animateFloatAsState(
-        targetValue = if (isPressed) chevronTargetShiftPx else 0f,
-        animationSpec = OneUiPressSpring,
-        label = "card_chevron_shift"
-    )
-
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .graphicsLayer {
-                scaleX = rowScale
-                scaleY = rowScale
-            }
-            .clip(RoundedCornerShape(18.dp))
-            .clickable(
-                interactionSource = interactionSource,
-                indication = null,
-                onClick = onClick
-            )
-            .padding(horizontal = 16.dp, vertical = if (subtitle != null) 12.dp else 13.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        // Icon badge scaling up cleanly on tap & hold
-        if (glassIcon) {
-            GlassSurface(
-                shape = CircleShape,
-                nested = true,
-                modifier = Modifier
-                    .size(36.dp)
-                    .graphicsLayer {
-                        scaleX = badgeScale
-                        scaleY = badgeScale
-                    }
-            ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .drawBehind {
-                            drawCircle(color = Color.White.copy(alpha = if (colors.isDark) 0.05f else 0.34f))
-                            drawCircle(
-                                brush = Brush.verticalGradient(
-                                    0.0f to Color.White.copy(alpha = if (colors.isDark) 0.16f else 0.38f),
-                                    0.48f to Color.Transparent
-                                )
-                            )
-                        },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = icon,
-                        contentDescription = title,
-                        tint = iconBg,
-                        modifier = Modifier.size(19.dp)
-                    )
-                }
-            }
-        } else {
-            Box(
-                modifier = Modifier
-                    .size(36.dp)
-                    .graphicsLayer {
-                        scaleX = badgeScale
-                        scaleY = badgeScale
-                    }
-                    .background(iconBg, CircleShape),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = title,
-                    tint = iconTint,
-                    modifier = Modifier.size(19.dp)
-                )
-            }
-        }
-
-        Spacer(modifier = Modifier.width(14.dp))
-
-        // Title and optional subtitle scaling gently inward/up under touch
-        Column(
-            modifier = Modifier
-                .weight(1f)
-                .graphicsLayer {
-                    scaleX = innerScale
-                    scaleY = innerScale
-                }
-        ) {
-            Text(
-                text = title,
-                fontSize = 16.5.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = colors.textPrimary
-            )
-            if (subtitle != null) {
-                Spacer(modifier = Modifier.height(2.dp))
-                Text(
-                    text = subtitle,
-                    fontSize = 12.sp,
-                    color = colors.textSecondary
-                )
-            }
-        }
-
-        // Trailing content or arrow chevron
-        if (trailing != null) {
-            Box(
-                modifier = Modifier.graphicsLayer {
-                    scaleX = innerScale
-                    scaleY = innerScale
-                }
-            ) {
-                trailing()
-            }
-        } else {
-            Icon(
-                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                contentDescription = null,
-                tint = colors.textMuted.copy(alpha = 0.6f),
-                modifier = Modifier
-                    .size(18.dp)
-                    .graphicsLayer {
-                        scaleX = innerScale
-                        scaleY = innerScale
-                        translationX = chevronShiftPx
-                    }
-            )
         }
     }
 }

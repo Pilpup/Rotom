@@ -27,7 +27,6 @@ import com.college.feature.attendance.network.MeshAuditRunRequest
 import com.college.feature.attendance.network.RecordOverrideRequest
 import com.college.feature.attendance.network.ChecklistMarkState
 import com.college.feature.attendance.network.RosterStudentItem
-import com.college.feature.attendance.network.SavedListColumn
 import com.college.feature.attendance.network.SavedStudentList
 import com.college.feature.attendance.network.SessionCreateRequest
 import com.college.feature.attendance.network.SessionJoinRequest

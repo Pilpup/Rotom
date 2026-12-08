@@ -50,7 +50,6 @@ from app.core.security import (
     get_current_user,
     get_optional_user,
     is_test_environment,
-    limiter_ip,
     require_student,
     require_teacher,
 )
@@ -65,7 +64,7 @@ from app.models.attendance import (
     UnitTopic,
     User,
 )
-from app.models.college import AcademicTerm, College
+from app.models.college import College
 from app.schemas.attendance import (
     AttendanceRecordResponse,
     AttendanceSessionDetailResponse,
@@ -1610,13 +1609,13 @@ async def finalize_attendance_session(
             rec = by_device.get(device_id)
             if rec is None and item.student_id:
                 rec = by_student.get(item.student_id)
-            status = getattr(item, "status", None) or "UNVERIFIED"
-            if status == "VERIFIED_PRESENT":
-                status = "VERIFIED"
+            record_status = getattr(item, "status", None) or "UNVERIFIED"
+            if record_status == "VERIFIED_PRESENT":
+                record_status = "VERIFIED"
             if rec is None:
                 rec = AttendanceRecord(
                     id=uuid.uuid4(), session_id=session_obj.id, student_id=item.student_id,
-                    ble_device_id=device_id, status=status,
+                    ble_device_id=device_id, status=record_status,
                     verification_method=getattr(item, "verification_method", "NONE") or "NONE",
                     affinity_score=float(getattr(item, "affinity_score", 0.0) or 0.0),
                     bridge_device_id=(item.bridge_device_id.upper() if getattr(item, "bridge_device_id", None) else None),
@@ -1631,7 +1630,7 @@ async def finalize_attendance_session(
                     by_student[item.student_id] = rec
             else:
                 if rec.status not in FROZEN_SECURITY_STATUSES:
-                    rec.status = status
+                    rec.status = record_status
                     rec.verification_method = getattr(item, "verification_method", rec.verification_method) or rec.verification_method
                     rec.affinity_score = float(getattr(item, "affinity_score", rec.affinity_score) or 0.0)
                     if getattr(item, "remarks", None) is not None:

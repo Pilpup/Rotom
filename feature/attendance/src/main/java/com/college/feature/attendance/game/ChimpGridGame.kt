@@ -76,7 +76,6 @@ import com.college.core.ui.components.profileAccentColor
 import com.college.core.ui.theme.AppTheme
 import com.college.feature.attendance.R
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import kotlin.random.Random
 
 // 4x4 grid packed in one 64-bit Long: 16 cells * 4 bits (nibble) = 64 bits.

@@ -2,7 +2,6 @@ package com.college.feature.attendance.camera
 
 import android.graphics.Bitmap
 import android.graphics.Matrix
-import android.util.Log
 import java.io.ByteArrayOutputStream
 import kotlin.math.min
 

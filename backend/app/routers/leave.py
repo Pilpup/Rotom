@@ -21,7 +21,6 @@ from app.core.academic import (
 from app.core.security import get_current_user, require_student, require_teacher
 from app.database import get_db
 from app.models.attendance import LeaveApplication, LeaveApplicationAttachment, User
-from app.models.college import AcademicTerm
 from app.schemas.leave import (
     LeaveApplicationResponse,
     LeaveCreateRequest,

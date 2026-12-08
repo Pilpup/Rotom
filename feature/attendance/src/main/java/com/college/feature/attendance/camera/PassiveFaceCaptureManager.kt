@@ -3,7 +3,6 @@ package com.college.feature.attendance.camera
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
-import android.util.Log
 import android.util.Size
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.FocusMeteringAction

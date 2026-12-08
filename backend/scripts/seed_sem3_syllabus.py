@@ -7,7 +7,6 @@ Safe to run multiple times (idempotent upserts).
 
 import argparse
 import asyncio
-import sys
 import uuid
 from typing import List, Dict, Any
 

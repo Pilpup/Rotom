@@ -432,7 +432,6 @@ async def test_session_auto_supersede():
 # Verifies beacon salt enforcement rejecting remote check-in attempts without physical beacon
 @pytest.mark.anyio
 async def test_submit_neighbors_salt_enforcement():
-    import uuid
     from httpx import AsyncClient, ASGITransport
     from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker, AsyncSession
     from app.database import get_db
@@ -606,7 +605,6 @@ async def test_submit_neighbors_salt_enforcement():
 # roles pass; attempts surface as ELIGIBILITY_REJECTED on the audit dashboard
 @pytest.mark.anyio
 async def test_session_eligibility_gate():
-    import uuid
     from httpx import AsyncClient, ASGITransport
     from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker, AsyncSession
     from sqlalchemy import select
@@ -993,7 +991,6 @@ def test_session_face_registry():
     import base64
     import io
     from PIL import Image
-    from httpx import AsyncClient, ASGITransport
     from app.services.face_engine import SessionFaceRegistry
 
     registry = SessionFaceRegistry()
@@ -1551,7 +1548,7 @@ async def test_finalize_binds_unbound_witness_rows_to_roster():
 
     from app.database import get_db
     from app.models.attendance import Base
-    from app.models.attendance import AttendanceRecord, AttendanceSession, Base, User
+    from app.models.attendance import AttendanceRecord, Base, User
     from app.routers.attendance import derive_short_device_key
 
     test_engine = create_async_engine("sqlite+aiosqlite:///:memory:", echo=False)
@@ -2882,7 +2879,6 @@ async def test_ttl_expire_does_not_corrupt_completed_sessions():
 # department. Invalid ranges, oversized spans, and re-reviews are rejected.
 @pytest.mark.anyio
 async def test_leave_submission_and_hod_review_flow():
-    import uuid
     from httpx import AsyncClient, ASGITransport
     from sqlalchemy import select
     from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker, AsyncSession
@@ -3272,7 +3268,7 @@ async def test_hod_retains_teacher_powers():
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
         tok_teacher = await _register_test_teacher(client, test_session_factory, "Prof. HOD Powers", "hod.powers@univ.edu")
-        tok_student = await _register_roll_student(client, test_session_factory, "Powers Student", "powers.stud@univ.edu", "22B5502")
+        await _register_roll_student(client, test_session_factory, "Powers Student", "powers.stud@univ.edu", "22B5502")
 
         async with test_session_factory() as s:
             hod_row = (await s.execute(select(User).where(User.email == "hod.powers@univ.edu"))).scalars().first()
@@ -3324,7 +3320,7 @@ async def test_leave_overlay_marks_leave_in_legacy_finalize():
         tok_b = await _register_roll_student(client, test_session_factory, "Overlay Bravo", "overlay.b@univ.edu", "22B6602")
         tok_c = await _register_roll_student(client, test_session_factory, "Overlay Charlie", "overlay.c@univ.edu", "22B6603")
         tok_d = await _register_roll_student(client, test_session_factory, "Overlay Delta", "overlay.d@univ.edu", "22B6604")
-        tok_e = await _register_roll_student(client, test_session_factory, "Overlay Echo", "overlay.e@univ.edu", "22B6605")
+        await _register_roll_student(client, test_session_factory, "Overlay Echo", "overlay.e@univ.edu", "22B6605")
 
         async with test_session_factory() as s:
             hod_row = (await s.execute(select(User).where(User.email == "leave.overlay@univ.edu"))).scalars().first()
@@ -3440,7 +3436,7 @@ async def test_leave_overlay_in_audit_finalize():
     async with AsyncClient(transport=transport, base_url="http://test") as client:
         tok_teacher = await _register_test_teacher(client, test_session_factory, "Prof. Audit Leave", "audit.leave@univ.edu")
         tok_a = await _register_roll_student(client, test_session_factory, "Audit Leave Stud", "audit.leave.stud@univ.edu", "22B6701")
-        tok_e = await _register_roll_student(client, test_session_factory, "Audit No Leave", "audit.noleave@univ.edu", "22B6702")
+        await _register_roll_student(client, test_session_factory, "Audit No Leave", "audit.noleave@univ.edu", "22B6702")
 
         async with test_session_factory() as s:
             hod_row = (await s.execute(select(User).where(User.email == "audit.leave@univ.edu"))).scalars().first()
@@ -3747,7 +3743,6 @@ async def test_duplicate_face_does_not_vandalize_matched_student():
                 select(AttendanceRecord).where(AttendanceRecord.session_id == sess_row.id)
             )).scalars().all()
 
-        roll_a_key = None
         # Resolve both battery students' device keys from their accounts
         from app.models.attendance import User
         async with test_session_factory() as s:
@@ -4059,7 +4054,6 @@ async def test_engine_audit_persists_offline_peer_witness_for_roster_only():
 @pytest.mark.anyio
 async def test_straggler_recheckin_does_not_downgrade_verified():
     from httpx import AsyncClient, ASGITransport
-    from sqlalchemy import select
     from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker, AsyncSession
 
     from app.database import get_db
@@ -4376,7 +4370,6 @@ async def test_create_course_duplicate_code_conflict():
 # same 0-26 range as the JSON schema — 99 must not pass the >= 15 gate.
 @pytest.mark.anyio
 async def test_raw_header_game_score_capped():
-    import base64
     import io
     from PIL import Image
     from httpx import AsyncClient, ASGITransport
@@ -4973,7 +4966,7 @@ async def test_teacher_history_omits_records_and_paginates():
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
     from app.database import get_db
-    from app.models.attendance import AttendanceRecord, AttendanceSession, Base, Course
+    from app.models.attendance import AttendanceRecord, AttendanceSession, Base
     from app.routers.attendance import derive_short_device_key
 
     test_engine = create_async_engine("sqlite+aiosqlite:///:memory:", echo=False)
@@ -5071,7 +5064,7 @@ async def test_teacher_history_omits_records_and_paginates():
 @pytest.mark.anyio
 async def test_query_cleanups_dedup_counters_and_batch_finalize():
     import uuid
-    from datetime import date, datetime, timedelta, timezone
+    from datetime import date, datetime, timezone
     from httpx import ASGITransport, AsyncClient
     from sqlalchemy import event, select
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
@@ -5081,7 +5074,6 @@ async def test_query_cleanups_dedup_counters_and_batch_finalize():
         AttendanceRecord,
         AttendanceSession,
         Base,
-        Course,
         LeaveApplication,
         User,
     )
@@ -5251,7 +5243,6 @@ async def test_query_cleanups_dedup_counters_and_batch_finalize():
 
 @pytest.mark.anyio
 async def test_session_academic_metadata_persisted_and_hydrated():
-    import uuid
     from httpx import ASGITransport, AsyncClient
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
@@ -5547,7 +5538,7 @@ async def test_two_phase_registration_flow():
 @pytest.mark.anyio
 async def test_manual_attendance_roster_and_create_session():
     import uuid
-    from datetime import date, datetime, timedelta, timezone
+    from datetime import datetime, timedelta, timezone
     from httpx import ASGITransport, AsyncClient
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
@@ -6070,4 +6061,53 @@ async def test_etag_304_conditional_sync_across_academic_endpoints():
     finally:
         app.dependency_overrides.pop(get_db, None)
         await test_engine.dispose()
+
+
+@pytest.mark.anyio
+async def test_finalize_session_error_paths_do_not_unbound_local():
+    from httpx import AsyncClient, ASGITransport
+    from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker, AsyncSession
+
+    from app.database import get_db
+    from app.models.attendance import Base
+
+    test_engine = create_async_engine("sqlite+aiosqlite:///:memory:", echo=False)
+    async with test_engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    test_session_factory = async_sessionmaker(test_engine, class_=AsyncSession, expire_on_commit=False)
+
+    async def override_get_db():
+        async with test_session_factory() as s:
+            yield s
+
+    app.dependency_overrides[get_db] = override_get_db
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            tok_owner = await _register_test_teacher(client, test_session_factory, "Owner Teacher", "fin.owner@univ.edu")
+            tok_other = await _register_test_teacher(client, test_session_factory, "Other Teacher", "fin.other@univ.edu")
+            c_res = await client.post(
+                "/api/v1/attendance/courses",
+                headers={"Authorization": f"Bearer {tok_owner}"},
+                json={"course_code": "CN401", "course_name": "Comp Networks"},
+            )
+            assert c_res.status_code == 201, c_res.text
+            s_res = await client.post(
+                "/api/v1/attendance/sessions",
+                headers={"Authorization": f"Bearer {tok_owner}"},
+                json={"course_id": c_res.json()["id"], "session_token": "CN01", "total_enrolled": 5},
+            )
+            assert s_res.status_code == 201, s_res.text
+            sid = s_res.json()["id"]
+
+            # Previously raised UnboundLocalError -> 500 because `status` was assigned in loop below
+            wrong_teacher = await client.post(
+                f"/api/v1/attendance/sessions/{sid}/finalize",
+                headers={"Authorization": f"Bearer {tok_other}"},
+                json={"records": []},
+            )
+            assert wrong_teacher.status_code == 403
+    finally:
+        app.dependency_overrides.pop(get_db, None)
+        await test_engine.dispose()
+
 

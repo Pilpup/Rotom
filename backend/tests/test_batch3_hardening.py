@@ -184,7 +184,6 @@ async def test_batch3_auth_leave_and_attendance_hardening(tmp_path):
                     )
                 )
                 await session.commit()
-                hod_id = hod.id
 
             # 1. _to_user_response load_only via /auth/me
             me_resp = await client.get("/api/v1/auth/me", headers={"Authorization": f"Bearer {tok_teacher}"})
