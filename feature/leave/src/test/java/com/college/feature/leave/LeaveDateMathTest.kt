@@ -102,6 +102,20 @@ class LeaveDateMathTest {
             assertEquals("2nd Year", formatStudentYearLabel(3))
             assertEquals("3rd Year", formatStudentYearLabel(5))
             assertEquals("4th Year", formatStudentYearLabel(8))
+
+            // Unified date trigger label & discrete non-contiguous date span formatting
+            assertEquals("Select Date", formatSelectedLeaveDatesLabel(emptyList()))
+            val dec10 = parseLeaveDate("2026-12-10")!!
+            val dec11 = parseLeaveDate("2026-12-11")!!
+            val dec12 = parseLeaveDate("2026-12-12")!!
+            val dec14 = parseLeaveDate("2026-12-14")!!
+            assertEquals("10 Dec 2026", formatSelectedLeaveDatesLabel(listOf(dec10)))
+            assertEquals("10–12 Dec 2026", formatSelectedLeaveDatesLabel(listOf(dec10, dec11, dec12)))
+            assertEquals("10, 12, 14 Dec 2026", formatSelectedLeaveDatesLabel(listOf(dec10, dec12, dec14)))
+            assertEquals(
+                "for 2 days (10, 12 Dec 2026)",
+                formatSmartLeaveSpan("2026-12-10", "2026-12-12", listOf("2026-12-10", "2026-12-12"))
+            )
         } finally {
             TimeZone.setDefault(originalTz)
         }

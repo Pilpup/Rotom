@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
@@ -38,9 +39,11 @@ import com.college.core.ui.components.rememberCollapsingHeaderState
 import com.college.core.ui.components.verticalEdgeFade
 import com.college.core.ui.theme.AppTheme
 import com.college.feature.leave.network.LeaveApplicationResponse
+import com.college.feature.leave.network.LeaveAttachmentDraft
 
-// Standalone leave application screen (student): form (From/To date range,
-// overlap guard, reason) and history (badges, reviewer feedback, hold-to-drag cancel).
+// Standalone leave application screen (student): form (multi-date selection,
+// overlap guard, reason, optional <1MB attachment) and history (badges, reviewer
+// feedback, hold-to-drag cancel).
 @Composable
 fun LeaveApplicationScreen(
     applications: List<LeaveApplicationResponse>,
@@ -49,7 +52,7 @@ fun LeaveApplicationScreen(
     isCancelling: Boolean,
     message: String?,
     onLoad: () -> Unit,
-    onSubmit: (fromDate: String, toDate: String, reason: String) -> Unit,
+    onSubmit: (selectedDatesIso: List<String>, reason: String, attachment: LeaveAttachmentDraft?) -> Unit,
     onCancel: (String) -> Unit,
     onBack: () -> Unit
 ) {
@@ -59,6 +62,7 @@ fun LeaveApplicationScreen(
     val dragState = remember(scope) { LeaveHistoryDragState(scope) }
     val density = LocalDensity.current
     val statusBarTopPx = WindowInsets.statusBars.getTop(density).toFloat()
+    val isImeVisible = WindowInsets.ime.getBottom(density) > 0
     var rootOriginInRoot by remember { mutableStateOf(Offset.Zero) }
 
     BoxWithConstraints(
@@ -85,6 +89,13 @@ fun LeaveApplicationScreen(
                     expandedHeight = viewingAreaHeight,
                     collapsedHeight = 56.dp
                 )
+                val formScrollState = rememberScrollState()
+
+                LaunchedEffect(isImeVisible) {
+                    if (isImeVisible) {
+                        headerState.collapseIfExpanded()
+                    }
+                }
 
                 CollapsingHeaderScaffold(
                     title = "Leave Application",
@@ -104,7 +115,7 @@ fun LeaveApplicationScreen(
                             Column(
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .verticalScroll(rememberScrollState())
+                                    .verticalScroll(formScrollState)
                                     .padding(horizontal = 16.dp)
                             ) {
                                 Spacer(modifier = Modifier.height(18.dp))
@@ -113,6 +124,7 @@ fun LeaveApplicationScreen(
                                     applications = applications,
                                     isSubmitting = isSubmitting,
                                     message = message,
+                                    onReasonFocused = { headerState.collapseIfExpanded() },
                                     onSubmit = onSubmit
                                 )
 

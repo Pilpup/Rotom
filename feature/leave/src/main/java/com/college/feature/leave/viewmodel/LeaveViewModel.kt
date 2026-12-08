@@ -9,6 +9,7 @@ import com.college.core.network.DeviceCacheStore
 import com.college.core.network.SessionManager
 import com.college.feature.leave.network.LeaveApiClient
 import com.college.feature.leave.network.LeaveApplicationResponse
+import com.college.feature.leave.network.LeaveAttachmentDraft
 import com.college.feature.leave.network.LeaveCreateRequest
 import com.college.feature.leave.network.LeaveReviewRequest
 import kotlinx.coroutines.Dispatchers
@@ -73,22 +74,15 @@ class LeaveViewModel : ViewModel() {
     private fun fetchMyLeaveApplications(showSkeleton: Boolean) {
         if (!SessionManager.default.isLoggedIn) return
         val cacheKey = myLeaveCacheKey()
-        val shouldShowSkeleton = showSkeleton && myLeaveApplications.isEmpty()
-        if (shouldShowSkeleton) {
-            isLoading = true
-        }
-        viewModelScope.launch(Dispatchers.IO) {
-            if (myLeaveApplications.isEmpty()) {
-                val cached = DeviceCacheStore.default.readList<LeaveApplicationResponse>(cacheKey)
-                if (!cached.isNullOrEmpty()) {
-                    withContext(Dispatchers.Main) {
-                        if (myLeaveApplications.isEmpty()) {
-                            myLeaveApplications = cached
-                            isLoading = false
-                        }
-                    }
-                }
+        if (myLeaveApplications.isEmpty()) {
+            val cached = DeviceCacheStore.default.readList<LeaveApplicationResponse>(cacheKey)
+            if (!cached.isNullOrEmpty()) {
+                myLeaveApplications = cached
             }
+        }
+        val shouldShowSkeleton = showSkeleton && myLeaveApplications.isEmpty()
+        isLoading = shouldShowSkeleton
+        viewModelScope.launch(Dispatchers.IO) {
             try {
                 val res = api.getMyLeaveApplications()
                 if (res.code() == 401) {
@@ -126,12 +120,19 @@ class LeaveViewModel : ViewModel() {
         }
     }
 
-    fun submitLeaveApplication(fromDate: String, toDate: String, reason: String) {
+    fun submitLeaveApplication(
+        selectedDatesIso: List<String>,
+        reason: String,
+        attachment: LeaveAttachmentDraft? = null
+    ) {
         val user = SessionManager.default.currentUser ?: return
         if (user.isSemesterPaused()) {
             message = "Semester ended — leave submissions are paused until the next semester starts."
             return
         }
+        val normalizedDates = selectedDatesIso.distinct().sorted()
+        val fromDate = normalizedDates.firstOrNull() ?: return
+        val toDate = normalizedDates.lastOrNull() ?: return
         isSubmitting = true
         message = null
         viewModelScope.launch(Dispatchers.IO) {
@@ -140,8 +141,12 @@ class LeaveViewModel : ViewModel() {
                     LeaveCreateRequest(
                         fromDate = fromDate,
                         toDate = toDate,
+                        selectedDates = normalizedDates,
                         reason = reason.trim(),
-                        applicantReason = reason.trim()
+                        applicantReason = reason.trim(),
+                        attachmentName = attachment?.fileName,
+                        attachmentMime = attachment?.mimeType,
+                        attachmentBase64 = attachment?.base64Data
                     )
                 )
                 if (res.code() == 401) {
@@ -227,23 +232,18 @@ class LeaveViewModel : ViewModel() {
     fun loadDepartmentLeaveApplications(preserveMessage: Boolean = false) {
         if (!SessionManager.default.isLoggedIn) return
         val cacheKey = deptLeaveCacheKey()
+        if (departmentLeaveApplications.isEmpty()) {
+            val cached = DeviceCacheStore.default.readList<LeaveApplicationResponse>(cacheKey)
+            if (!cached.isNullOrEmpty()) {
+                departmentLeaveApplications = cached
+            }
+        }
         val shouldShowSkeleton = departmentLeaveApplications.isEmpty()
         isLoadingDept = shouldShowSkeleton
         if (!preserveMessage) {
             deptMessage = null
         }
         viewModelScope.launch(Dispatchers.IO) {
-            if (departmentLeaveApplications.isEmpty()) {
-                val cached = DeviceCacheStore.default.readList<LeaveApplicationResponse>(cacheKey)
-                if (!cached.isNullOrEmpty()) {
-                    withContext(Dispatchers.Main) {
-                        if (departmentLeaveApplications.isEmpty()) {
-                            departmentLeaveApplications = cached
-                            isLoadingDept = false
-                        }
-                    }
-                }
-            }
             try {
                 val res = api.getDepartmentLeaveApplications()
                 if (res.code() == 401) {

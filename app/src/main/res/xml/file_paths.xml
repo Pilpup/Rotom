@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths>
-    <!-- Limit FileProvider grants to exported CSVs only, not the whole cache dir. -->
+    <!-- Limit FileProvider grants to exported CSVs and downloaded leave attachments only. -->
     <cache-path name="shared_csv" path="exports/" />
+    <cache-path name="leave_attachments" path="leave_attachments/" />
 </paths>

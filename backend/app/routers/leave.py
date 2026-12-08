@@ -1,10 +1,10 @@
 from __future__ import annotations
 
 import uuid
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from app.core.college import (
     get_college_for_user,
     require_open_semester,
@@ -18,9 +18,9 @@ from app.core.academic import (
     department_aliases as _department_aliases,
     normalize_department_upper as _normalize_department,
 )
-from app.core.security import require_student, require_teacher
+from app.core.security import get_current_user, require_student, require_teacher
 from app.database import get_db
-from app.models.attendance import LeaveApplication, User
+from app.models.attendance import LeaveApplication, LeaveApplicationAttachment, User
 from app.models.college import AcademicTerm
 from app.schemas.leave import (
     LeaveApplicationResponse,
@@ -29,6 +29,24 @@ from app.schemas.leave import (
 )
 
 router = APIRouter(prefix="/leave", tags=["Leave"])
+
+
+def _effective_leave_date_set(
+    from_date: date,
+    to_date: date,
+    selected_dates: Optional[list[str]] = None,
+) -> set[date]:
+    if selected_dates:
+        parsed: set[date] = set()
+        for raw in selected_dates:
+            try:
+                parsed.add(date.fromisoformat(str(raw)))
+            except ValueError:
+                pass
+        if parsed:
+            return parsed
+    span = (to_date - from_date).days
+    return {from_date + timedelta(days=offset) for offset in range(max(0, span) + 1)}
 
 
 # Serializes a LeaveApplication row. The v2 contract names (user_id /
@@ -40,6 +58,7 @@ def _serialize_application(
     can_review: bool,
     reviewer: Optional[User] = None,
 ) -> dict:
+    has_attachment = bool(app_obj.attachment_name and app_obj.attachment_mime)
     return {
         "id": str(app_obj.id),
         "user_id": str(app_obj.student_id),
@@ -51,8 +70,15 @@ def _serialize_application(
         "department": app_obj.department,
         "from_date": app_obj.from_date.isoformat(),
         "to_date": app_obj.to_date.isoformat(),
+        "selected_dates": app_obj.selected_dates,
         "applicant_reason": app_obj.reason,
         "reason": app_obj.reason,
+        "attachment_url": (
+            f"api/v1/leave/applications/{app_obj.id}/attachment" if has_attachment else None
+        ),
+        "attachment_name": app_obj.attachment_name,
+        "attachment_mime": app_obj.attachment_mime,
+        "attachment_size": app_obj.attachment_size,
         "status": app_obj.status,
         "reviewer_feedback": app_obj.review_comment,
         "review_comment": app_obj.review_comment,
@@ -90,9 +116,13 @@ async def submit_leave_application(
             detail="Your account has no department set — ask an ADMIN to set it before applying for leave",
         )
 
+    requested_dates = (
+        set(payload.selected_dates)
+        if payload.selected_dates
+        else _effective_leave_date_set(payload.from_date, payload.to_date)
+    )
     overlapping = await db.execute(
-        select(LeaveApplication)
-        .where(
+        select(LeaveApplication).where(
             LeaveApplication.college_id == college.id,
             LeaveApplication.term_id == college.active_term_id,
             LeaveApplication.student_id == current_user.id,
@@ -100,21 +130,36 @@ async def submit_leave_application(
             LeaveApplication.from_date <= payload.to_date,
             LeaveApplication.to_date >= payload.from_date,
         )
-        .limit(1)
     )
-    clash = overlapping.scalars().first()
+    clash = next(
+        (
+            existing
+            for existing in overlapping.scalars().all()
+            if _effective_leave_date_set(
+                existing.from_date, existing.to_date, existing.selected_dates
+            )
+            & requested_dates
+        ),
+        None,
+    )
     if clash:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail=(
-                "You already have a {status} leave from {from_date} to {to_date} that "
-                "overlaps these dates".format(
+                "You already have a {status} leave overlapping these dates".format(
                     status=clash.status.lower(),
-                    from_date=clash.from_date.isoformat(),
-                    to_date=clash.to_date.isoformat(),
                 )
             ),
         )
+
+    attachment_bytes = payload._attachment_bytes
+    attachment_mime = payload._canonical_mime
+    attachment_name = payload._safe_filename
+    serialized_dates = (
+        [d.isoformat() for d in payload.selected_dates]
+        if payload.selected_dates
+        else None
+    )
 
     application = LeaveApplication(
         college_id=college.id,
@@ -123,9 +168,24 @@ async def submit_leave_application(
         department=department,
         from_date=payload.from_date,
         to_date=payload.to_date,
+        selected_dates=serialized_dates,
         reason=payload.applicant_reason or payload.reason or "",
+        attachment_name=attachment_name,
+        attachment_mime=attachment_mime,
+        attachment_size=len(attachment_bytes) if attachment_bytes is not None else None,
     )
     db.add(application)
+    await db.flush()
+    if attachment_bytes is not None and attachment_mime and attachment_name:
+        db.add(
+            LeaveApplicationAttachment(
+                application_id=application.id,
+                filename=attachment_name,
+                mime=attachment_mime,
+                size_bytes=len(attachment_bytes),
+                data=attachment_bytes,
+            )
+        )
     await db.commit()
     await db.refresh(application)
     return _serialize_application(application, current_user, can_review=False)
@@ -274,6 +334,11 @@ async def cancel_leave_application(
             detail="You can only cancel your own leave applications",
         )
 
+    await db.execute(
+        delete(LeaveApplicationAttachment).where(
+            LeaveApplicationAttachment.application_id == application_id
+        )
+    )
     delete_result = await db.execute(
         delete(LeaveApplication).where(
             LeaveApplication.id == application_id,
@@ -373,3 +438,76 @@ async def review_leave_application(
 
     student = await _get_user(db, app_obj.student_id)
     return _serialize_application(app_obj, student, can_review=True, reviewer=current_user)
+
+
+# Authenticated download for a leave proof attachment: restricted to the owning
+# student or the department HOD (or DEVELOPER acting in that college).
+@router.get("/applications/{application_id}/attachment")
+async def get_leave_attachment(
+    application_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    college = await get_college_for_user(db, current_user)
+    app_obj = (
+        await db.execute(
+            select(LeaveApplication).where(
+                LeaveApplication.id == application_id,
+                LeaveApplication.college_id == college.id,
+            )
+        )
+    ).scalars().first()
+    if not app_obj:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Leave application not found",
+        )
+
+    user_role = (current_user.role or "").upper()
+    is_owner = app_obj.student_id == current_user.id
+    if not is_owner:
+        if user_role not in ("HOD", "DEVELOPER"):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Only the applicant or department HOD can view this attachment",
+            )
+        hod_department = _normalize_department(current_user.department)
+        if not hod_department and user_role != "DEVELOPER":
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Set your department to view leave attachments",
+            )
+        if (
+            user_role != "DEVELOPER"
+            and hod_department != "FACULTY"
+            and _normalize_department(app_obj.department) not in _department_aliases(hod_department)
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="This application belongs to another department",
+            )
+
+    attachment = (
+        await db.execute(
+            select(LeaveApplicationAttachment).where(
+                LeaveApplicationAttachment.application_id == application_id
+            )
+        )
+    ).scalars().first()
+    if attachment is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="No attachment found for this leave application",
+        )
+
+    safe_name = attachment.filename.replace('"', "")
+    return Response(
+        content=attachment.data,
+        media_type=attachment.mime,
+        headers={
+            "Cache-Control": "private, max-age=31536000, immutable",
+            "X-Content-Type-Options": "nosniff",
+            "Content-Disposition": f'inline; filename="{safe_name}"',
+        },
+    )
+

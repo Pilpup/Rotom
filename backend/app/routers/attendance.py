@@ -1036,7 +1036,14 @@ async def _load_roster_with_leaves(
         select(LeaveApplication).where(*leave_filters).order_by(LeaveApplication.created_at)
     )
     leave_by_student: dict[uuid.UUID, LeaveApplication] = {}
+    check_dates_iso = (
+        {target_date.isoformat()}
+        if target_date is not None
+        else {session_date.isoformat(), local_date.isoformat()}
+    )
     for lr in leave_res.scalars().all():
+        if lr.selected_dates and not any(d in lr.selected_dates for d in check_dates_iso):
+            continue
         leave_by_student[lr.student_id] = lr
 
     students.sort(key=lambda u: _roll_sort_key(u.roll_number, u.full_name))
@@ -1044,6 +1051,11 @@ async def _load_roster_with_leaves(
 
 
 def _format_leave_remarks(leave_row: LeaveApplication) -> str:
+    if leave_row.selected_dates and len(leave_row.selected_dates) > 1:
+        dates = leave_row.selected_dates
+        if len(dates) <= 3:
+            return f"Approved leave {', '.join(dates)}"
+        return f"Approved leave ({len(dates)} days)"
     range_text = (
         f"{leave_row.from_date.isoformat()}"
         if leave_row.from_date == leave_row.to_date
@@ -1202,7 +1214,10 @@ async def create_manual_attendance_session(
         for u in roster_students:
             matched_leave: Optional[LeaveApplication] = None
             for lr in leaves_by_student_id.get(u.id, ()):
-                if any(lr.from_date <= d <= lr.to_date for d in check_dates):
+                if lr.selected_dates:
+                    if any(d.isoformat() in lr.selected_dates for d in check_dates):
+                        matched_leave = lr
+                elif any(lr.from_date <= d <= lr.to_date for d in check_dates):
                     matched_leave = lr
             roster.append((u, matched_leave))
 

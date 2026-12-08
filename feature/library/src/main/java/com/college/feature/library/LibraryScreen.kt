@@ -65,6 +65,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -134,6 +135,9 @@ fun LibraryScreen(
     onBack: () -> Unit
 ) {
     val viewModel: LibraryViewModel = viewModel()
+    LaunchedEffect(Unit) {
+        viewModel.refreshFromCloud()
+    }
 
     // Role-dependent tab set (catalogue is for everyone, extra tiers are gated)
     val tabsEnabled = buildList {

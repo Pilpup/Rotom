@@ -20,6 +20,7 @@ import com.college.feature.library.network.BookDto
 import retrofit2.Response
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.UUID
@@ -80,7 +81,7 @@ object LibraryCatalogStore {
     /** Replaces the store with server truth (called after a successful cloud fetch). */
     fun replaceAll(remote: List<Book>) {
         books.clear()
-        books.addAll(remote)
+        books.addAll(remote.distinctBy { it.id })
     }
 }
 
@@ -373,33 +374,44 @@ class LibraryViewModel internal constructor(
                 -1 // transport failure (offline / DNS / timeout)
             }
 
-            withContext(Dispatchers.Main) {
-                if (failureCode != null) {
-                    onFailure?.invoke(failureCode)
-                }
-                onComplete?.invoke()
+                var snapshotToCache: List<Book>? = null
+                withContext(Dispatchers.Main) {
+                    if (failureCode != null) {
+                        onFailure?.invoke(failureCode)
+                    }
+                    onComplete?.invoke()
 
-                cloudStatusMessage = when {
-                    failureCode == null -> null
-                    failureCode == -1 ->
-                        "Could not reach the backend — changes kept in the in-memory catalogue"
-                    failureCode == 401 ->
-                        "Live persistence needs a real backend sign-in — change kept locally for now"
-                    failureCode == 403 ->
-                        "The backend rejected this role for cloud persistence — change kept locally for now"
-                    failureCode == 409 ->
-                        "This book was just taken by another reader — catalogue updated"
-                    else ->
-                        "Backend refused the change (HTTP $failureCode) — kept in the in-memory catalogue"
-                }
-            }
+                    cloudStatusMessage = when {
+                        failureCode == null -> null
+                        failureCode == -1 ->
+                            "Could not reach the backend — changes kept in the in-memory catalogue"
+                        failureCode == 401 ->
+                            "Live persistence needs a real backend sign-in — change kept locally for now"
+                        failureCode == 403 ->
+                            "The backend rejected this role for cloud persistence — change kept locally for now"
+                        failureCode == 409 ->
+                            "This book was just taken by another reader — catalogue updated"
+                        else ->
+                            "Backend refused the change (HTTP $failureCode) — kept in the in-memory catalogue"
+                    }
 
-            if (failureCode == null || failureCode == 409) {
-                DeviceCacheStore.default.write(CACHE_KEY_BOOKS, LibraryCatalogStore.books.toList())
-                refreshFromCloud()
-            }
+                    if (failureCode == null || failureCode == 409) {
+                        snapshotToCache = LibraryCatalogStore.books.toList()
+                        refreshFromCloud()
+                    }
+                }
+
+                snapshotToCache?.let { booksSnapshot ->
+                    try {
+                        DeviceCacheStore.default.write(CACHE_KEY_BOOKS, booksSnapshot)
+                    } catch (_: Exception) {
+                        // Best-effort cache write.
+                    }
+                }
         }
     }
+
+    private var refreshJob: Job? = null
 
     /**
      * Hydrates the catalogue from the live backend (every authenticated role
@@ -413,12 +425,20 @@ class LibraryViewModel internal constructor(
             LibraryCatalogStore.clearCache()
         }
         lastLoadedScope = scope
-        if (LibraryCatalogStore.books.isEmpty()) {
+        val needsCacheHydration = LibraryCatalogStore.books.isEmpty()
+        if (needsCacheHydration) {
             isLoading = true
         }
-        viewModelScope.launch(ioDispatcher) {
-            if (LibraryCatalogStore.books.isEmpty()) {
-                val cached = DeviceCacheStore.default.readList<Book>(CACHE_KEY_BOOKS)
+        refreshJob?.cancel()
+        refreshJob = viewModelScope.launch(ioDispatcher) {
+            if (needsCacheHydration) {
+                val cached = try {
+                    DeviceCacheStore.default.readList<Book>(CACHE_KEY_BOOKS)
+                        ?.mapNotNull { it.sanitizedOrNull() }
+                        ?.distinctBy { it.id }
+                } catch (_: Exception) {
+                    null
+                }
                 if (!cached.isNullOrEmpty()) {
                     withContext(Dispatchers.Main) {
                         if (LibraryCatalogStore.books.isEmpty()) {
@@ -431,8 +451,14 @@ class LibraryViewModel internal constructor(
             try {
                 val response = apiProvider().listBooks()
                 if (response.isSuccessful) {
-                    val remoteBooks = (response.body() ?: emptyList()).map { dto -> dto.toDomain() }
-                    DeviceCacheStore.default.write(CACHE_KEY_BOOKS, remoteBooks)
+                    val remoteBooks = (response.body() ?: emptyList())
+                        .mapNotNull { dto -> dto.toDomain() }
+                        .distinctBy { it.id }
+                    try {
+                        DeviceCacheStore.default.write(CACHE_KEY_BOOKS, remoteBooks)
+                    } catch (_: Exception) {
+                        // Best-effort cache write.
+                    }
                     withContext(Dispatchers.Main) {
                         isLoading = false
                         if (LibraryCatalogStore.books.toList() != remoteBooks) {
@@ -478,18 +504,40 @@ class LibraryViewModel internal constructor(
         private const val CACHE_KEY_BOOKS = "library_books"
     }
 
+    /** Guard against Gson Unsafe setting non-nullable String fields to null on stale cache files. */
+    private fun Book.sanitizedOrNull(): Book? {
+        val safeId = (id as String?)?.takeIf { it.isNotBlank() } ?: return null
+        val safeTitle = (title as String?)?.takeIf { it.isNotBlank() } ?: return null
+        val safeAuthor = (author as String?) ?: ""
+        val safeIsbn = (isbn as String?) ?: ""
+        val safeCategory = (category as String?)?.takeIf { it.isNotBlank() } ?: "GENERAL"
+        val safeShelf = (shelfLocation as String?)?.takeIf { it.isNotBlank() } ?: "Main Hall"
+        return copy(
+            id = safeId,
+            title = safeTitle,
+            author = safeAuthor,
+            isbn = safeIsbn,
+            category = safeCategory,
+            shelfLocation = safeShelf
+        )
+    }
+
     /** Wire format → domain (server rows carry the authoritative copy counts). */
-    private fun BookDto.toDomain(): Book = Book(
-        id = id,
-        title = title,
-        author = author,
-        isbn = isbn,
-        category = category,
-        totalCopies = totalCopies,
-        availableCopies = availableCopies,
-        shelfLocation = shelfLocation ?: "Main Hall",
-        edition = edition,
-        overview = overview,
-        tableOfContents = tableOfContents
-    )
+    private fun BookDto.toDomain(): Book? {
+        val safeId = (id as String?)?.takeIf { it.isNotBlank() } ?: return null
+        val safeTitle = (title as String?)?.takeIf { it.isNotBlank() } ?: return null
+        return Book(
+            id = safeId,
+            title = safeTitle,
+            author = (author as String?) ?: "",
+            isbn = (isbn as String?) ?: "",
+            category = (category as String?)?.takeIf { it.isNotBlank() } ?: "GENERAL",
+            totalCopies = totalCopies.coerceAtLeast(0),
+            availableCopies = availableCopies.coerceIn(0, totalCopies.coerceAtLeast(0)),
+            shelfLocation = shelfLocation?.takeIf { it.isNotBlank() } ?: "Main Hall",
+            edition = edition,
+            overview = overview,
+            tableOfContents = tableOfContents
+        )
+    }
 }

@@ -358,7 +358,13 @@ class LeaveApplication(Base):
     department: Mapped[str] = mapped_column(String(100), nullable=False)
     from_date: Mapped[date] = mapped_column(Date, nullable=False)
     to_date: Mapped[date] = mapped_column(Date, nullable=False)
+    selected_dates: Mapped[Optional[list[str]]] = mapped_column(
+        JSON().with_variant(JSONB, "postgresql"), nullable=True
+    )
     reason: Mapped[str] = mapped_column(Text, nullable=False)
+    attachment_name: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    attachment_mime: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    attachment_size: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     status: Mapped[str] = mapped_column(String(20), default="PENDING", nullable=False)
     reviewed_by: Mapped[Optional[uuid.UUID]] = mapped_column(
         UUID(as_uuid=True), ForeignKey("users.id"), nullable=True
@@ -382,4 +388,22 @@ class LeaveApplication(Base):
             "status IN ('PENDING', 'APPROVED', 'REJECTED')",
             name="ck_leave_apps_status",
         ),
+    )
+
+
+# Binary proof/attachment stored separately so list queries never pull up-to-1MB BLOBs.
+class LeaveApplicationAttachment(Base):
+    __tablename__ = "leave_application_attachments"
+
+    application_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("leave_applications.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    filename: Mapped[str] = mapped_column(String(255), nullable=False)
+    mime: Mapped[str] = mapped_column(String(64), nullable=False)
+    size_bytes: Mapped[int] = mapped_column(Integer, nullable=False)
+    data: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
     )

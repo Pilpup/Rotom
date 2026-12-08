@@ -1,5 +1,16 @@
 package com.college.feature.leave
 
+import android.content.ActivityNotFoundException
+import android.content.Context
+import android.content.Intent
+import android.graphics.BitmapFactory
+import android.net.Uri
+import android.provider.OpenableColumns
+import android.util.Base64
+import android.view.HapticFeedbackConstants
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
@@ -23,6 +34,7 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -51,8 +63,12 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.AttachFile
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -83,22 +99,28 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.IntSize
@@ -108,6 +130,9 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.content.FileProvider
+import com.college.core.network.NetworkClient
+import com.college.core.network.ServerConfigManager
 import com.college.core.network.SessionManager
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupPositionProvider
@@ -127,10 +152,16 @@ import com.college.core.ui.components.oneUiSpringClickable
 import com.college.core.ui.components.profileAccentColor
 import com.college.core.ui.theme.AppTheme
 import com.college.feature.leave.network.LeaveApplicationResponse
+import com.college.feature.leave.network.LeaveAttachmentDraft
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.Request
+import java.io.ByteArrayOutputStream
+import java.io.File
 import java.text.ParseException
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -213,11 +244,172 @@ fun prettyLeaveTimestamp(iso: String?): String {
 
 private const val MAX_REASON_LENGTH = 1000
 private const val MIN_REASON_LENGTH = 3
+internal const val MAX_LEAVE_ATTACHMENT_BYTES = 1_000_000
+private const val MILLIS_PER_DAY = 86_400_000L
+
+private fun effectiveLeaveMillisSet(app: LeaveApplicationResponse): Set<Long> {
+    val discrete = app.selectedDates?.mapNotNull(::parseLeaveDate)?.toSet()
+    if (!discrete.isNullOrEmpty()) return discrete
+    val start = parseLeaveDate(app.fromDate) ?: return emptySet()
+    val end = parseLeaveDate(app.toDate) ?: return setOf(start)
+    if (end < start) return setOf(start)
+    val result = LinkedHashSet<Long>()
+    var cur = start
+    while (cur <= end) {
+        result.add(cur)
+        cur += MILLIS_PER_DAY
+    }
+    return result
+}
+
+private fun areConsecutiveUtcMillis(sortedMillis: List<Long>): Boolean {
+    if (sortedMillis.size <= 1) return true
+    for (i in 1 until sortedMillis.size) {
+        if (sortedMillis[i] - sortedMillis[i - 1] != MILLIS_PER_DAY) return false
+    }
+    return true
+}
+
+internal fun formatSelectedLeaveDatesLabel(sortedMillis: List<Long>): String {
+    if (sortedMillis.isEmpty()) return "Select Date"
+    if (sortedMillis.size == 1) {
+        return prettyLeaveDate(formatLeaveDate(sortedMillis.first()))
+    }
+    val utc = TimeZone.getTimeZone("UTC")
+    val cFirst = Calendar.getInstance(utc).apply { timeInMillis = sortedMillis.first() }
+    val cLast = Calendar.getInstance(utc).apply { timeInMillis = sortedMillis.last() }
+    val sameYear = cFirst.get(Calendar.YEAR) == cLast.get(Calendar.YEAR)
+    val sameMonth = sameYear && cFirst.get(Calendar.MONTH) == cLast.get(Calendar.MONTH)
+    if (areConsecutiveUtcMillis(sortedMillis)) {
+        val lastFull = formatSingleLetterDate(sortedMillis.last(), formatLeaveDate(sortedMillis.last()))
+        return when {
+            sameMonth -> "${cFirst.get(Calendar.DAY_OF_MONTH)}–$lastFull"
+            sameYear -> {
+                val shortStart = SHORT_DAY_MONTH_FORMAT.get()?.format(Date(sortedMillis.first())).orEmpty()
+                "$shortStart – $lastFull"
+            }
+            else -> {
+                val firstFull = formatSingleLetterDate(sortedMillis.first(), formatLeaveDate(sortedMillis.first()))
+                "$firstFull – $lastFull"
+            }
+        }
+    }
+    if (sameMonth && sortedMillis.size <= 3) {
+        val days = sortedMillis.map { ms ->
+            Calendar.getInstance(utc).apply { timeInMillis = ms }.get(Calendar.DAY_OF_MONTH)
+        }
+        val monthYear = prettyLeaveDate(formatLeaveDate(sortedMillis.first())).substringAfter(' ')
+        return "${days.joinToString(", ")} $monthYear"
+    }
+    if (sortedMillis.size == 2) {
+        val d1 = SHORT_DAY_MONTH_FORMAT.get()?.format(Date(sortedMillis[0])) ?: prettyLeaveDate(formatLeaveDate(sortedMillis[0]))
+        val d2 = formatSingleLetterDate(sortedMillis[1], formatLeaveDate(sortedMillis[1]))
+        return "$d1, $d2"
+    }
+    return "${sortedMillis.size} dates selected"
+}
+
+private fun sniffLeaveAttachmentMime(bytes: ByteArray): String? {
+    if (bytes.size >= 5 &&
+        bytes[0] == '%'.code.toByte() &&
+        bytes[1] == 'P'.code.toByte() &&
+        bytes[2] == 'D'.code.toByte() &&
+        bytes[3] == 'F'.code.toByte() &&
+        bytes[4] == '-'.code.toByte()
+    ) return "application/pdf"
+    if (bytes.size >= 3 &&
+        bytes[0] == 0xFF.toByte() &&
+        bytes[1] == 0xD8.toByte() &&
+        bytes[2] == 0xFF.toByte()
+    ) return "image/jpeg"
+    if (bytes.size >= 8 &&
+        bytes[0] == 0x89.toByte() &&
+        bytes[1] == 0x50.toByte() &&
+        bytes[2] == 0x4E.toByte() &&
+        bytes[3] == 0x47.toByte() &&
+        bytes[4] == 0x0D.toByte() &&
+        bytes[5] == 0x0A.toByte() &&
+        bytes[6] == 0x1A.toByte() &&
+        bytes[7] == 0x0A.toByte()
+    ) return "image/png"
+    if (bytes.size >= 12 &&
+        bytes[0] == 'R'.code.toByte() && bytes[1] == 'I'.code.toByte() &&
+        bytes[2] == 'F'.code.toByte() && bytes[3] == 'F'.code.toByte() &&
+        bytes[8] == 'W'.code.toByte() && bytes[9] == 'E'.code.toByte() &&
+        bytes[10] == 'B'.code.toByte() && bytes[11] == 'P'.code.toByte()
+    ) return "image/webp"
+    return null
+}
+
+private fun formatAttachmentSize(bytes: Int): String = when {
+    bytes < 1024 -> "$bytes B"
+    else -> "${((bytes + 512) / 1024).coerceAtLeast(1)} KB"
+}
+
+private fun resolveUriDisplayName(context: Context, uri: Uri, mime: String): String {
+    val queried = try {
+        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+            if (cursor.moveToFirst()) cursor.getString(0) else null
+        }
+    } catch (_: Exception) {
+        null
+    }
+    if (!queried.isNullOrBlank()) return queried
+    val ext = when (mime) {
+        "application/pdf" -> "pdf"
+        "image/png" -> "png"
+        "image/webp" -> "webp"
+        else -> "jpg"
+    }
+    return "attachment.$ext"
+}
+
+private fun readLeaveAttachmentDraft(context: Context, uri: Uri): Result<LeaveAttachmentDraft> {
+    return try {
+        val declaredLen = context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { it.length } ?: -1L
+        if (declaredLen >= MAX_LEAVE_ATTACHMENT_BYTES) {
+            return Result.failure(IllegalArgumentException("Attachment must be under 1 MB"))
+        }
+        val bytes = context.contentResolver.openInputStream(uri)?.use { stream ->
+            val out = ByteArrayOutputStream()
+            val buf = ByteArray(16 * 1024)
+            var total = 0L
+            while (true) {
+                val read = stream.read(buf)
+                if (read < 0) break
+                total += read
+                if (total >= MAX_LEAVE_ATTACHMENT_BYTES) {
+                    return Result.failure(IllegalArgumentException("Attachment must be under 1 MB"))
+                }
+                out.write(buf, 0, read)
+            }
+            out.toByteArray()
+        } ?: return Result.failure(IllegalStateException("Could not read selected file"))
+
+        if (bytes.isEmpty()) {
+            return Result.failure(IllegalArgumentException("Selected file is empty"))
+        }
+        val detectedMime = sniffLeaveAttachmentMime(bytes)
+            ?: return Result.failure(IllegalArgumentException("Only PNG, JPEG, WebP images and PDF files are supported"))
+        val name = resolveUriDisplayName(context, uri, detectedMime)
+        val b64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
+        Result.success(
+            LeaveAttachmentDraft(
+                fileName = name,
+                mimeType = detectedMime,
+                sizeBytes = bytes.size,
+                base64Data = b64
+            )
+        )
+    } catch (e: Exception) {
+        Result.failure(IllegalStateException(e.message ?: "Could not read attachment"))
+    }
+}
 
 // ---------------------------------------------------------------------------
-// Leave application form: From/To date selection with chronological validation,
-// overlap prevention, and the applicant reason with a live character counter.
-// All errors render inline next to the field they belong to.
+// Leave application form: multi-date selection ("Select Date" plain trigger),
+// overlap prevention, reason input (collapses header on focus), optional <1MB
+// image/PDF attachment next to Submit ("Attach"), and inline error feedback.
 // ---------------------------------------------------------------------------
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -225,35 +417,58 @@ fun LeaveApplicationForm(
     applications: List<LeaveApplicationResponse>,
     isSubmitting: Boolean,
     message: String?,
-    onSubmit: (fromDate: String, toDate: String, reason: String) -> Unit,
+    onReasonFocused: () -> Unit = {},
+    onSubmit: (selectedDatesIso: List<String>, reason: String, attachment: LeaveAttachmentDraft?) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    var fromMillis by rememberSaveable { mutableStateOf<Long?>(null) }
-    var toMillis by rememberSaveable { mutableStateOf<Long?>(null) }
-    var showFromPicker by remember { mutableStateOf(false) }
-    var showToPicker by remember { mutableStateOf(false) }
-    var reason by rememberSaveable { mutableStateOf("") }
+    val context = LocalContext.current
+    val view = LocalView.current
+    val scope = rememberCoroutineScope()
 
-    val fromText = formatLeaveDate(fromMillis)
-    val toText = formatLeaveDate(toMillis)
+    var selectedDateMillisList by rememberSaveable { mutableStateOf<List<Long>>(emptyList()) }
+    var showDatePicker by remember { mutableStateOf(false) }
+    var reason by rememberSaveable { mutableStateOf("") }
+    var attachment by remember { mutableStateOf<LeaveAttachmentDraft?>(null) }
+    var attachmentError by remember { mutableStateOf<String?>(null) }
+
+    val selectedMillisSorted = remember(selectedDateMillisList) {
+        selectedDateMillisList.distinct().sorted()
+    }
+    val selectedDatesIso = remember(selectedMillisSorted) {
+        selectedMillisSorted.mapNotNull { ms -> formatLeaveDate(ms).takeIf { it.isNotBlank() } }
+    }
+    val selectedDatesSet = remember(selectedMillisSorted) { selectedMillisSorted.toSet() }
+    val dateTriggerLabel = remember(selectedMillisSorted) {
+        formatSelectedLeaveDatesLabel(selectedMillisSorted)
+    }
+
+    val pickAttachmentLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        attachmentError = null
+        scope.launch(Dispatchers.IO) {
+            val result = readLeaveAttachmentDraft(context, uri)
+            withContext(Dispatchers.Main) {
+                result.onSuccess { draft ->
+                    attachment = draft
+                    attachmentError = null
+                }.onFailure { err ->
+                    attachmentError = err.message ?: "Could not attach file"
+                }
+            }
+        }
+    }
 
     // Overlap prevention against the student's own live (PENDING/APPROVED)
-    // requests — mirrors the server-side guard so the error shows before any
-    // network round trip.
-    val overlapWith: LeaveApplicationResponse? = remember(applications, fromMillis, toMillis) {
-        val newFrom = fromMillis
-        val newTo = toMillis
-        if (newFrom == null || newTo == null) {
+    // requests — compares exact selected date sets so non-contiguous gaps remain valid.
+    val overlapWith: LeaveApplicationResponse? = remember(applications, selectedDatesSet) {
+        if (selectedDatesSet.isEmpty()) {
             null
         } else {
             applications.firstOrNull { app ->
                 (app.status.equals("PENDING", true) || app.status.equals("APPROVED", true)) &&
-                        leaveRangesOverlap(
-                            aFrom = parseLeaveDate(app.fromDate) ?: return@firstOrNull false,
-                            aTo = parseLeaveDate(app.toDate) ?: return@firstOrNull false,
-                            bFrom = newFrom,
-                            bTo = newTo
-                        )
+                    effectiveLeaveMillisSet(app).any { it in selectedDatesSet }
             }
         }
     }
@@ -278,11 +493,11 @@ fun LeaveApplicationForm(
         return
     }
 
-    val canSubmit = fromMillis != null && toMillis != null &&
-            overlapWith == null &&
-            reasonTrimmed.length >= MIN_REASON_LENGTH &&
-            reason.length <= MAX_REASON_LENGTH &&
-            !isSubmitting
+    val canSubmit = selectedDatesIso.isNotEmpty() &&
+        overlapWith == null &&
+        reasonTrimmed.length >= MIN_REASON_LENGTH &&
+        reason.length <= MAX_REASON_LENGTH &&
+        !isSubmitting
 
     Column(
         modifier = modifier,
@@ -296,68 +511,64 @@ fun LeaveApplicationForm(
                 modifier = Modifier.padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                // --- Date range (From / To) -------------------------------------
+                // --- Plain date trigger ("Select Date", no pill) ----------------
                 var dateRowWidthPx by remember { mutableIntStateOf(0) }
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .onGloballyPositioned { dateRowWidthPx = it.size.width }
                 ) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        LeaveDateChip(
-                            label = "From",
-                            text = if (fromMillis == null) "" else prettyLeaveDate(fromText),
-                            onClick = {
-                                showToPicker = false
-                                showFromPicker = true
-                            },
-                            modifier = Modifier.weight(1f)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        val dateInteraction = remember { MutableInteractionSource() }
+                        Text(
+                            text = dateTriggerLabel,
+                            fontSize = 15.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (selectedDatesIso.isEmpty()) profileAccentColor() else AppTheme.colors.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .weight(1f, fill = false)
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable(
+                                    interactionSource = dateInteraction,
+                                    indication = null
+                                ) {
+                                    view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                    showDatePicker = true
+                                }
+                                .padding(vertical = 4.dp)
                         )
-                        // The To chip stays locked until a From date exists — its
-                        // picker's earliest selectable date IS the From date.
-                        LeaveDateChip(
-                            label = "To",
-                            text = if (toMillis == null) "" else prettyLeaveDate(toText),
-                            enabled = fromMillis != null,
-                            onClick = {
-                                showFromPicker = false
-                                showToPicker = true
-                            },
-                            modifier = Modifier.weight(1f)
-                        )
+
+                        if (selectedDatesIso.isNotEmpty()) {
+                            Text(
+                                text = "${selectedDatesIso.size} ${if (selectedDatesIso.size == 1) "day" else "days"}",
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = AppTheme.colors.textSecondary
+                            )
+                        }
                     }
 
-                    // Minimal glassy calendar pickers anchored directly underneath From/To
-                    // so they cover Reason and Submit without hiding the selected From/To chips.
-                    if (showFromPicker) {
+                    if (showDatePicker) {
                         val today = todayUtcMidnightMillis()
                         MinimalGlassDatePickerPopup(
                             anchorWidthPx = dateRowWidthPx,
                             minDateUtcMillis = today,
                             todayUtcMillis = today,
-                            selectedDateUtcMillis = fromMillis,
-                            onSelectDate = { picked ->
-                                fromMillis = picked
-                                if (toMillis != null && toMillis!! < picked) toMillis = picked
-                                showFromPicker = false
+                            selectedDatesUtcMillis = selectedDatesSet,
+                            tapMultiSelect = true,
+                            onConfirmDates = { pickedSet ->
+                                selectedDateMillisList = pickedSet.sorted()
+                                showDatePicker = false
                             },
-                            onDismiss = { showFromPicker = false }
-                        )
-                    }
-
-                    if (showToPicker) {
-                        val today = todayUtcMidnightMillis()
-                        val minDate = maxOf(today, fromMillis ?: today)
-                        MinimalGlassDatePickerPopup(
-                            anchorWidthPx = dateRowWidthPx,
-                            minDateUtcMillis = minDate,
-                            todayUtcMillis = today,
-                            selectedDateUtcMillis = toMillis,
-                            onSelectDate = { picked ->
-                                toMillis = picked
-                                showToPicker = false
-                            },
-                            onDismiss = { showToPicker = false }
+                            onDismiss = { showDatePicker = false }
                         )
                     }
                 }
@@ -385,7 +596,12 @@ fun LeaveApplicationForm(
                         onValueChange = { if (it.length <= MAX_REASON_LENGTH) reason = it },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .defaultMinSize(minHeight = 160.dp),
+                            .defaultMinSize(minHeight = 160.dp)
+                            .onFocusChanged { focusState ->
+                                if (focusState.isFocused) {
+                                    onReasonFocused()
+                                }
+                            },
                         placeholder = {
                             Text(
                                 text = "Reason",
@@ -422,6 +638,63 @@ fun LeaveApplicationForm(
                     )
                 }
 
+                // --- Optional attachment preview / error -------------------------
+                val currentAttachment = attachment
+                if (currentAttachment != null) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (currentAttachment.mimeType == "application/pdf") {
+                                Icons.Filled.PictureAsPdf
+                            } else {
+                                Icons.Filled.Image
+                            },
+                            contentDescription = null,
+                            tint = profileAccentColor(),
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = currentAttachment.fileName,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = AppTheme.colors.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text(
+                            text = formatAttachmentSize(currentAttachment.sizeBytes),
+                            fontSize = 11.5.sp,
+                            color = AppTheme.colors.textSecondary
+                        )
+                        Icon(
+                            imageVector = Icons.Filled.Close,
+                            contentDescription = "Remove attachment",
+                            tint = AppTheme.colors.textSecondary,
+                            modifier = Modifier
+                                .size(18.dp)
+                                .clip(CircleShape)
+                                .clickable(enabled = !isSubmitting) {
+                                    attachment = null
+                                    attachmentError = null
+                                }
+                        )
+                    }
+                }
+                if (!attachmentError.isNullOrBlank()) {
+                    Text(
+                        text = attachmentError.orEmpty(),
+                        color = AppTheme.colors.dangerRed,
+                        fontSize = 12.sp,
+                        modifier = Modifier.padding(horizontal = 4.dp)
+                    )
+                }
+
                 // --- Submission error banner -------------------------------------
                 if (!message.isNullOrBlank()) {
                     Surface(
@@ -443,41 +716,77 @@ fun LeaveApplicationForm(
                     }
                 }
 
-                // Clear form fields ONLY after a successful submission (keep text/dates intact on error)
+                // Clear form fields ONLY after a successful submission (keep fields intact on error)
                 var wasSubmitting by remember { mutableStateOf(false) }
                 LaunchedEffect(isSubmitting, message) {
                     if (wasSubmitting && !isSubmitting && message.isNullOrBlank()) {
                         reason = ""
-                        fromMillis = null
-                        toMillis = null
+                        selectedDateMillisList = emptyList()
+                        attachment = null
+                        attachmentError = null
                     }
                     wasSubmitting = isSubmitting
                 }
 
-                // --- Submit -------------------------------------------------------
-                GlassGlowButton(
-                    onClick = {
-                        if (canSubmit) {
-                            onSubmit(fromText, toText, reasonTrimmed)
-                        }
-                    },
-                    enabled = canSubmit,
-                    fillMaxWidth = true,
-                    minHeight = 46.dp,
-                    shape = RoundedCornerShape(22.dp),
-                    glowColor = if (isSubmitting) AppTheme.colors.accentOrange else profileAccentColor(),
-                    glowActive = canSubmit || isSubmitting
+                // --- Action Row: plain "Attach" trigger + "Submit application" pill ---
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    AnimatedContent(
-                        targetState = isSubmitting,
-                        transitionSpec = glassButtonTransition(),
-                        label = "leave_submit_text"
-                    ) { submitting ->
-                        Text(
-                            text = if (submitting) "Submitting…" else "Submit application",
-                            fontWeight = FontWeight.SemiBold,
-                            color = if (canSubmit || submitting) AppTheme.colors.textPrimary else AppTheme.colors.textMuted
-                        )
+                    val attachInteraction = remember { MutableInteractionSource() }
+                    Text(
+                        text = if (attachment == null) "Attach" else "Change",
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (!isSubmitting) AppTheme.colors.textPrimary else AppTheme.colors.textMuted.copy(alpha = 0.55f),
+                        maxLines = 1,
+                        softWrap = false,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier
+                            .then(
+                                if (!isSubmitting) {
+                                    Modifier.clickable(
+                                        interactionSource = attachInteraction,
+                                        indication = null
+                                    ) {
+                                        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                        pickAttachmentLauncher.launch(arrayOf("image/*", "application/pdf"))
+                                    }
+                                } else {
+                                    Modifier
+                                }
+                            )
+                            .padding(horizontal = 14.dp, vertical = 14.dp)
+                    )
+
+                    GlassGlowButton(
+                        onClick = {
+                            if (canSubmit) {
+                                onSubmit(selectedDatesIso, reasonTrimmed, attachment)
+                            }
+                        },
+                        enabled = canSubmit,
+                        fillMaxWidth = true,
+                        minHeight = 46.dp,
+                        shape = RoundedCornerShape(22.dp),
+                        glowColor = if (isSubmitting) AppTheme.colors.accentOrange else profileAccentColor(),
+                        glowActive = canSubmit || isSubmitting,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        AnimatedContent(
+                            targetState = isSubmitting,
+                            transitionSpec = glassButtonTransition(),
+                            label = "leave_submit_text"
+                        ) { submitting ->
+                            Text(
+                                text = if (submitting) "Submitting…" else "Submit application",
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                color = if (canSubmit || submitting) AppTheme.colors.textPrimary else AppTheme.colors.textMuted
+                            )
+                        }
                     }
                 }
             }
@@ -485,39 +794,148 @@ fun LeaveApplicationForm(
     }
 }
 
-// A tappable date chip in the form ("From" / "To")
 @Composable
-private fun LeaveDateChip(
-    label: String,
-    text: String,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    enabled: Boolean = true
+internal fun LeaveAttachmentActionRow(
+    app: LeaveApplicationResponse,
+    tintColor: Color = AppTheme.colors.textPrimary
 ) {
-    GlassSurface(
-        onClick = onClick,
-        enabled = enabled,
-        shape = RoundedCornerShape(22.dp),
-        modifier = modifier
+    val attachmentUrl = app.attachmentUrl ?: return
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var isOpening by remember(app.id) { mutableStateOf(false) }
+    var previewImage by remember(app.id) { mutableStateOf<ImageBitmap?>(null) }
+
+    val label = app.attachmentName?.takeIf { it.isNotBlank() } ?: "View attachment"
+    val sizeText = app.attachmentSize?.takeIf { it > 0 }?.let(::formatAttachmentSize)
+    val isPdf = app.attachmentMime.equals("application/pdf", ignoreCase = true)
+
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(enabled = !isOpening) {
+                isOpening = true
+                scope.launch(Dispatchers.IO) {
+                    val result = runCatching {
+                        val safeName = label.replace(Regex("[^A-Za-z0-9._-]"), "_")
+                        val cacheDir = File(context.cacheDir, "leave_attachments").apply { mkdirs() }
+                        val localFile = File(cacheDir, "${app.id}_$safeName")
+                        val bytes = if (localFile.exists() && localFile.length() > 0L) {
+                            localFile.readBytes()
+                        } else {
+                            val resolved = ServerConfigManager.default.activeHttpUrl
+                                .resolve(attachmentUrl.trimStart('/'))
+                                ?: throw IllegalStateException("Invalid server URL")
+                            val req = Request.Builder().url(resolved).get().build()
+                            NetworkClient.okHttpClient.newCall(req).execute().use { resp ->
+                                if (!resp.isSuccessful) {
+                                    throw IllegalStateException("HTTP ${resp.code}")
+                                }
+                                val bodyBytes = resp.body?.bytes()
+                                    ?: throw IllegalStateException("Empty attachment")
+                                localFile.writeBytes(bodyBytes)
+                                bodyBytes
+                            }
+                        }
+                        localFile to bytes
+                    }
+                    withContext(Dispatchers.Main) {
+                        isOpening = false
+                        result.onSuccess { (file, bytes) ->
+                            val mime = app.attachmentMime?.takeIf { it.isNotBlank() }
+                                ?: sniffLeaveAttachmentMime(bytes)
+                                ?: "application/octet-stream"
+                            if (mime.startsWith("image/")) {
+                                val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                                if (bmp != null) {
+                                    previewImage = bmp.asImageBitmap()
+                                    return@onSuccess
+                                }
+                            }
+                            try {
+                                val uri = FileProvider.getUriForFile(
+                                    context,
+                                    "${context.packageName}.fileprovider",
+                                    file
+                                )
+                                val viewIntent = Intent(Intent.ACTION_VIEW).apply {
+                                    setDataAndType(uri, mime)
+                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                }
+                                context.startActivity(viewIntent)
+                            } catch (_: ActivityNotFoundException) {
+                                Toast.makeText(context, "No viewer app found for this file", Toast.LENGTH_SHORT).show()
+                            } catch (_: Exception) {
+                                Toast.makeText(context, "Could not open attachment", Toast.LENGTH_SHORT).show()
+                            }
+                        }.onFailure {
+                            Toast.makeText(context, "Could not load attachment", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }
+            }
+            .padding(vertical = 4.dp, horizontal = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 14.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            val hasDate = text.isNotBlank()
-            Text(
-                text = if (hasDate) text else label,
-                fontSize = 15.sp,
-                fontWeight = if (hasDate) FontWeight.SemiBold else FontWeight.Medium,
-                color = when {
-                    hasDate && enabled -> AppTheme.colors.textPrimary
-                    hasDate -> AppTheme.colors.textMuted
-                    else -> AppTheme.colors.textSecondary
-                },
-                textAlign = TextAlign.Center
+        if (isOpening) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(14.dp),
+                strokeWidth = 1.8.dp,
+                color = tintColor
             )
+        } else {
+            Icon(
+                imageVector = if (isPdf) Icons.Filled.PictureAsPdf else Icons.Filled.AttachFile,
+                contentDescription = null,
+                tint = tintColor,
+                modifier = Modifier.size(15.dp)
+            )
+        }
+        Text(
+            text = if (sizeText != null) "$label · $sizeText" else label,
+            fontSize = 12.5.sp,
+            fontWeight = FontWeight.Medium,
+            color = tintColor,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false)
+        )
+    }
+
+    val activeBitmap = previewImage
+    if (activeBitmap != null) {
+        Dialog(
+            onDismissRequest = { previewImage = null },
+            properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
+        ) {
+            DialogDimEffect(0.65f)
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null
+                    ) { previewImage = null }
+                    .padding(20.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                GlassSurface(
+                    shape = RoundedCornerShape(20.dp),
+                    frosted = true,
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.2f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Image(
+                        bitmap = activeBitmap,
+                        contentDescription = label,
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(8.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                    )
+                }
+            }
         }
     }
 }
@@ -865,7 +1283,16 @@ internal fun LeaveHistoryCardContent(
     var detailsExpanded by remember(app.id) { mutableStateOf(false) }
     var feedbackExpanded by remember(app.id) { mutableStateOf(false) }
     val hasFeedback = !app.reviewComment.isNullOrBlank()
-    val hasExpandableDetails = app.reason.isNotBlank() || hasFeedback
+    val hasAttachment = !app.attachmentUrl.isNullOrBlank()
+    val hasExpandableDetails = app.reason.isNotBlank() || hasFeedback || hasAttachment
+    val headerDateText = remember(app.fromDate, app.toDate, app.selectedDates) {
+        val discrete = app.selectedDates?.mapNotNull(::parseLeaveDate)?.distinct()?.sorted().orEmpty()
+        when {
+            discrete.size >= 2 && !areConsecutiveUtcMillis(discrete) -> formatSelectedLeaveDatesLabel(discrete)
+            app.fromDate == app.toDate -> prettyLeaveDate(app.fromDate)
+            else -> "${prettyLeaveDate(app.fromDate)} → ${prettyLeaveDate(app.toDate)}"
+        }
+    }
     val isRejected = app.status.equals("REJECTED", true)
     val statusAccent = when (app.status.uppercase(Locale.US)) {
         "APPROVED" -> AppTheme.colors.successGreen
@@ -912,8 +1339,7 @@ internal fun LeaveHistoryCardContent(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = if (app.fromDate == app.toDate) prettyLeaveDate(app.fromDate)
-                    else "${prettyLeaveDate(app.fromDate)} → ${prettyLeaveDate(app.toDate)}",
+                    text = headerDateText,
                     fontSize = 14.5.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = AppTheme.colors.textPrimary,
@@ -951,6 +1377,13 @@ internal fun LeaveHistoryCardContent(
                             text = app.reason,
                             fontSize = 13.5.sp,
                             color = AppTheme.colors.textSecondary
+                        )
+                    }
+
+                    if (hasAttachment) {
+                        LeaveAttachmentActionRow(
+                            app = app,
+                            tintColor = profileAccentColor()
                         )
                     }
 
@@ -1132,10 +1565,18 @@ private val SHORT_DAY_MONTH_YEAR_FORMAT = object : ThreadLocal<SimpleDateFormat>
 private fun formatSingleLetterDate(millis: Long, fallbackIso: String): String =
     SHORT_DAY_MONTH_YEAR_FORMAT.get()?.format(Date(millis)) ?: prettyLeaveDate(fallbackIso)
 
-// Formats a smart natural-language leave duration from student's From/To ISO dates.
-internal fun formatSmartLeaveSpan(fromIso: String, toIso: String): String {
-    val fromMs = parseLeaveDate(fromIso)
-    val toMs = parseLeaveDate(toIso)
+// Formats a smart natural-language leave duration from student's selected dates or From/To ISO dates.
+internal fun formatSmartLeaveSpan(
+    fromIso: String,
+    toIso: String,
+    selectedDates: List<String>? = null
+): String {
+    val discrete = selectedDates?.mapNotNull(::parseLeaveDate)?.distinct()?.sorted().orEmpty()
+    if (discrete.size >= 2 && !areConsecutiveUtcMillis(discrete)) {
+        return "for ${discrete.size} days (${formatSelectedLeaveDatesLabel(discrete)})"
+    }
+    val fromMs = discrete.firstOrNull() ?: parseLeaveDate(fromIso)
+    val toMs = discrete.lastOrNull() ?: parseLeaveDate(toIso)
     if (fromMs == null || toMs == null || toMs < fromMs) {
         return if (fromIso == toIso) "on ${prettyLeaveDate(fromIso)}"
         else "from ${prettyLeaveDate(fromIso)} to ${prettyLeaveDate(toIso)}"
@@ -1162,8 +1603,13 @@ internal fun formatSmartLeaveSpan(fromIso: String, toIso: String): String {
 
 // Composes a formal natural-language leave body with the student's reason on its own line,
 // followed cleanly on a new line by the leave request sentence without manual mid-sentence breaks.
-internal fun formatSmartLeaveLetterBody(reason: String, fromIso: String, toIso: String): String {
-    val span = formatSmartLeaveSpan(fromIso, toIso)
+internal fun formatSmartLeaveLetterBody(
+    reason: String,
+    fromIso: String,
+    toIso: String,
+    selectedDates: List<String>? = null
+): String {
+    val span = formatSmartLeaveSpan(fromIso, toIso, selectedDates)
     val cleanedReason = reason.trim().let { raw ->
         if (raw.isEmpty()) ""
         else {
@@ -1177,8 +1623,13 @@ internal fun formatSmartLeaveLetterBody(reason: String, fromIso: String, toIso: 
 
 // Binds the date range portion ("<first> to <second>") with non-breaking spaces for display
 // so soft wrapping never tears between the first date and "to <second>".
-private fun formatDisplayLetterBody(reason: String, fromIso: String, toIso: String): String {
-    val raw = formatSmartLeaveLetterBody(reason, fromIso, toIso)
+private fun formatDisplayLetterBody(
+    reason: String,
+    fromIso: String,
+    toIso: String,
+    selectedDates: List<String>? = null
+): String {
+    val raw = formatSmartLeaveLetterBody(reason, fromIso, toIso, selectedDates)
     val idx = raw.lastIndexOf(" from ")
     if (idx < 0) return raw
     val prefix = raw.substring(0, idx + 6)
@@ -1231,8 +1682,8 @@ fun LeaveReviewDialog(
     val colors = AppTheme.colors
     val accent = profileAccentColor()
 
-    val letterBody = remember(app.reason, app.fromDate, app.toDate) {
-        formatDisplayLetterBody(app.reason, app.fromDate, app.toDate)
+    val letterBody = remember(app.reason, app.fromDate, app.toDate, app.selectedDates) {
+        formatDisplayLetterBody(app.reason, app.fromDate, app.toDate, app.selectedDates)
     }
     val yearLabel = remember(app.studentSemester, app.studentRoll) {
         formatStudentYearLabel(app.studentSemester, app.studentRoll)
@@ -1316,13 +1767,20 @@ fun LeaveReviewDialog(
                     )
                 }
 
-                // Letter body (reason followed smartly by From/To dates)
+                // Letter body (reason followed smartly by selected dates)
                 Text(
                     text = letterBody,
                     fontSize = 14.5.sp,
                     lineHeight = 21.sp,
                     color = Color.White
                 )
+
+                if (!app.attachmentUrl.isNullOrBlank()) {
+                    LeaveAttachmentActionRow(
+                        app = app,
+                        tintColor = Color.White
+                    )
+                }
 
                 // Student sign-off
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {

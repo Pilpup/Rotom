@@ -262,7 +262,9 @@ fun AppNavigation(
                         isCancelling = leaveViewModel.isCancelling,
                         message = leaveViewModel.message,
                         onLoad = { leaveViewModel.loadMyLeaveApplications() },
-                        onSubmit = { f, t, r -> leaveViewModel.submitLeaveApplication(f, t, r) },
+                        onSubmit = { dates, reason, attachment ->
+                            leaveViewModel.submitLeaveApplication(dates, reason, attachment)
+                        },
                         onCancel = { leaveViewModel.cancelLeaveApplication(it) },
                         onBack = { destination = Destination.HOME }
                     )

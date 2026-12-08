@@ -3037,6 +3037,123 @@ async def test_leave_submission_and_hod_review_flow():
         assert rejected.json()["review_comment"] == "Exam week"
 
 
+@pytest.mark.anyio
+async def test_leave_selected_dates_and_attachment_flow():
+    import base64
+    from httpx import AsyncClient, ASGITransport
+    from sqlalchemy import select
+    from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker, AsyncSession
+
+    from app.database import get_db
+    from app.models.attendance import Base, User
+
+    test_engine = create_async_engine("sqlite+aiosqlite:///:memory:", echo=False)
+    async with test_engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+
+    test_session_factory = async_sessionmaker(test_engine, class_=AsyncSession, expire_on_commit=False)
+
+    async def override_get_db():
+        async with test_session_factory() as s:
+            yield s
+
+    app.dependency_overrides[get_db] = override_get_db
+    try:
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            tok_hod = await _register_test_teacher(client, test_session_factory, "Prof. Att HOD", "att.hod@univ.edu")
+            tok_other = await _register_test_teacher(client, test_session_factory, "Prof. Att ECE", "att.ece@univ.edu")
+            tok_student = await _register_roll_student(client, test_session_factory, "Att Student", "att.stud@univ.edu", "22B5511")
+            tok_peer = await _register_roll_student(client, test_session_factory, "Peer Student", "att.peer@univ.edu", "22B5512")
+
+            async with test_session_factory() as s:
+                hod_row = (await s.execute(select(User).where(User.email == "att.hod@univ.edu"))).scalars().first()
+                hod_row.role = "HOD"
+                ece_row = (await s.execute(select(User).where(User.email == "att.ece@univ.edu"))).scalars().first()
+                ece_row.role = "HOD"
+                ece_row.department = "ECE"
+                await s.commit()
+
+            submit_url = "/api/v1/leave/applications"
+            sample_pdf = b"%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF"
+            encoded_pdf = base64.b64encode(sample_pdf).decode("ascii")
+
+            # Non-contiguous dates (Dec 10 and Dec 12) + valid <1MB PDF attachment
+            r_ok = await client.post(
+                submit_url,
+                headers={"Authorization": f"Bearer {tok_student}"},
+                json={
+                    "selected_dates": ["2026-12-12", "2026-12-10"],
+                    "reason": "Medical appointment and follow-up",
+                    "attachment_name": "../doctor note?.pdf",
+                    "attachment_mime": "application/pdf",
+                    "attachment_base64": encoded_pdf,
+                },
+            )
+            assert r_ok.status_code == 201, r_ok.text
+            body = r_ok.json()
+            app_id = body["id"]
+            assert body["from_date"] == "2026-12-10"
+            assert body["to_date"] == "2026-12-12"
+            assert body["selected_dates"] == ["2026-12-10", "2026-12-12"]
+            assert body["attachment_url"] == f"api/v1/leave/applications/{app_id}/attachment"
+            assert body["attachment_mime"] == "application/pdf"
+            assert body["attachment_size"] == len(sample_pdf)
+
+            # Gap date (Dec 11) must NOT overlap non-contiguous selection; Dec 12 MUST 409
+            r_gap = await client.post(
+                submit_url,
+                headers={"Authorization": f"Bearer {tok_student}"},
+                json={"selected_dates": ["2026-12-11"], "reason": "Family errand"},
+            )
+            assert r_gap.status_code == 201, r_gap.text
+
+            r_clash = await client.post(
+                submit_url,
+                headers={"Authorization": f"Bearer {tok_student}"},
+                json={"selected_dates": ["2026-12-12"], "reason": "Duplicate date"},
+            )
+            assert r_clash.status_code == 409
+
+            # Attachment download authorized for student owner & same-dept HOD, blocked for peer & ECE HOD
+            att_path = f"/{body['attachment_url']}"
+            assert (await client.get(att_path, headers={"Authorization": f"Bearer {tok_student}"})).content == sample_pdf
+            hod_dl = await client.get(att_path, headers={"Authorization": f"Bearer {tok_hod}"})
+            assert hod_dl.status_code == 200
+            assert hod_dl.headers.get("x-content-type-options") == "nosniff"
+            assert (await client.get(att_path, headers={"Authorization": f"Bearer {tok_peer}"})).status_code == 403
+            assert (await client.get(att_path, headers={"Authorization": f"Bearer {tok_other}"})).status_code == 403
+
+            # Reject >= 1MB payload and invalid file signatures
+            oversized = base64.b64encode(b"%PDF-" + b"a" * 1_000_000).decode("ascii")
+            r_big = await client.post(
+                submit_url,
+                headers={"Authorization": f"Bearer {tok_student}"},
+                json={
+                    "selected_dates": ["2026-12-18"],
+                    "reason": "Too big file test",
+                    "attachment_name": "big.pdf",
+                    "attachment_base64": oversized,
+                },
+            )
+            assert r_big.status_code == 422
+
+            html_payload = base64.b64encode(b"<html>bad</html>").decode("ascii")
+            r_bad_sig = await client.post(
+                submit_url,
+                headers={"Authorization": f"Bearer {tok_student}"},
+                json={
+                    "selected_dates": ["2026-12-19"],
+                    "reason": "Bad magic bytes test",
+                    "attachment_name": "evil.pdf",
+                    "attachment_base64": html_payload,
+                },
+            )
+            assert r_bad_sig.status_code == 422
+    finally:
+        app.dependency_overrides.clear()
+
+
 # Regression: student signup uses long names ("Computer Science"), while HODs
 # may hold short codes ("CSE") or "Faculty", and DEVELOPER can test via Dev lens.
 @pytest.mark.anyio

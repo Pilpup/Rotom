@@ -102,6 +102,7 @@ fun MinimalGlassDatePickerPopup(
     selectedDateUtcMillis: Long? = null,
     selectedDatesUtcMillis: Set<Long> = emptySet(),
     allowMultiSelect: Boolean = false,
+    tapMultiSelect: Boolean = false,
     graySundays: Boolean = false,
     onSelectDate: (Long) -> Unit = {},
     onConfirmDates: (Set<Long>) -> Unit = {},
@@ -128,8 +129,8 @@ fun MinimalGlassDatePickerPopup(
     var displayYear by remember(minDateUtcMillis, maxDateUtcMillis) { mutableIntStateOf(initialCal.get(Calendar.YEAR)) }
     var displayMonth by remember(minDateUtcMillis, maxDateUtcMillis) { mutableIntStateOf(initialCal.get(Calendar.MONTH)) }
 
-    var isMultiMode by remember(allowMultiSelect, selectedDatesUtcMillis) {
-        mutableStateOf(allowMultiSelect && selectedDatesUtcMillis.size > 1)
+    var isMultiMode by remember(allowMultiSelect, tapMultiSelect, selectedDatesUtcMillis) {
+        mutableStateOf(tapMultiSelect || (allowMultiSelect && selectedDatesUtcMillis.size > 1))
     }
     var draftDates by remember(selectedDateUtcMillis, selectedDatesUtcMillis) {
         mutableStateOf(
@@ -374,8 +375,9 @@ fun MinimalGlassDatePickerPopup(
                     }
                 }
 
-                if (allowMultiSelect && isMultiMode) {
+                if (tapMultiSelect || (allowMultiSelect && isMultiMode)) {
                     GlassDivider()
+                    val canConfirm = tapMultiSelect || draftDates.isNotEmpty()
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -388,14 +390,14 @@ fun MinimalGlassDatePickerPopup(
                             color = colors.textSecondary
                         )
                         Text(
-                            text = "Done",
+                            text = if (tapMultiSelect && draftDates.isEmpty()) "Clear" else "Done",
                             fontSize = 14.sp,
                             fontWeight = FontWeight.Bold,
-                            color = if (draftDates.isNotEmpty()) accent else colors.textMuted.copy(alpha = 0.4f),
+                            color = if (canConfirm) accent else colors.textMuted.copy(alpha = 0.4f),
                             modifier = Modifier
                                 .clip(RoundedCornerShape(10.dp))
                                 .then(
-                                    if (draftDates.isNotEmpty()) {
+                                    if (canConfirm) {
                                         Modifier.clickable { onConfirmDates(draftDates) }
                                     } else {
                                         Modifier

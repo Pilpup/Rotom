@@ -835,15 +835,17 @@ fun AppSearchPill(
         GlassSurface(
             modifier = pillModifier,
             shape = RoundedCornerShape(24.dp),
-            nested = true
+            nested = true,
+            frosted = true,
+            backdropBlur = true
         ) {
             Box(
                 modifier = Modifier
                     .matchParentSize()
                     .drawBehind {
                         drawRect(
-                            color = if (isDark) Color(0xFF0A0E1B).copy(alpha = 0.84f)
-                            else Color(0xFFF7F9FC).copy(alpha = 0.88f)
+                            color = if (isDark) Color(0xFF0A0E1B).copy(alpha = 0.42f)
+                            else Color(0xFFF7F9FC).copy(alpha = 0.48f)
                         )
                         drawRect(
                             brush = GlassStaticAssets.bgNoiseBrush,
@@ -851,7 +853,7 @@ fun AppSearchPill(
                         )
                         drawRect(
                             brush = Brush.verticalGradient(
-                                0f to Color.White.copy(alpha = if (isDark) 0.08f else 0.24f),
+                                0f to Color.White.copy(alpha = if (isDark) 0.10f else 0.28f),
                                 0.55f to Color.Transparent
                             )
                         )

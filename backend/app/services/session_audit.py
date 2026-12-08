@@ -319,7 +319,10 @@ async def _apply_leave_overlay(
         select(LeaveApplication).where(*leave_filters).order_by(LeaveApplication.created_at)
     )
     leave_by_student: dict[uuid.UUID, LeaveApplication] = {}
+    session_dates_iso = {session_date.isoformat(), session_date_ist.isoformat()}
     for lr in leave_res.scalars().all():
+        if lr.selected_dates and not any(d in lr.selected_dates for d in session_dates_iso):
+            continue
         leave_by_student[lr.student_id] = lr
     if not leave_by_student:
         return 0
@@ -336,7 +339,16 @@ async def _apply_leave_overlay(
         leave_row = leave_by_student.get(student.id)
         if not leave_row:
             continue
-        range_text = f"{leave_row.from_date.isoformat()}..{leave_row.to_date.isoformat()}"
+        if leave_row.selected_dates and len(leave_row.selected_dates) == 1:
+            range_text = leave_row.selected_dates[0]
+        elif leave_row.selected_dates:
+            range_text = ", ".join(leave_row.selected_dates[:3]) if len(leave_row.selected_dates) <= 3 else f"{len(leave_row.selected_dates)} days"
+        else:
+            range_text = (
+                leave_row.from_date.isoformat()
+                if leave_row.from_date == leave_row.to_date
+                else f"{leave_row.from_date.isoformat()}..{leave_row.to_date.isoformat()}"
+            )
         dev_key = derive_short_device_key_local(student.roll_number)
         rec = by_student.get(student.id) or by_device.get(dev_key)
         if rec is None:

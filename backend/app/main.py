@@ -322,6 +322,18 @@ BEGIN
     );
     ALTER TABLE leave_applications ADD COLUMN IF NOT EXISTS college_id UUID REFERENCES colleges(id);
     ALTER TABLE leave_applications ADD COLUMN IF NOT EXISTS term_id UUID REFERENCES academic_terms(id);
+    ALTER TABLE leave_applications ADD COLUMN IF NOT EXISTS selected_dates JSONB;
+    ALTER TABLE leave_applications ADD COLUMN IF NOT EXISTS attachment_name VARCHAR(255);
+    ALTER TABLE leave_applications ADD COLUMN IF NOT EXISTS attachment_mime VARCHAR(64);
+    ALTER TABLE leave_applications ADD COLUMN IF NOT EXISTS attachment_size INTEGER;
+    CREATE TABLE IF NOT EXISTS leave_application_attachments (
+        application_id UUID PRIMARY KEY REFERENCES leave_applications(id) ON DELETE CASCADE,
+        filename VARCHAR(255) NOT NULL,
+        mime VARCHAR(64) NOT NULL,
+        size_bytes INTEGER NOT NULL,
+        data BYTEA NOT NULL,
+        created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+    );
     CREATE INDEX IF NOT EXISTS ix_leave_apps_dept_status ON leave_applications(department, status);
     CREATE INDEX IF NOT EXISTS ix_leave_apps_student_created ON leave_applications(student_id, created_at);
     CREATE INDEX IF NOT EXISTS ix_leave_college_term_status ON leave_applications(college_id, term_id, status);
