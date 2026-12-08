@@ -124,8 +124,8 @@ async def test_adaptive_threshold_tight_vs_wide(db_session, make_student):
 
     # Tight refs: pairwise cos ~1 -> gate clamps at the adaptive ceiling.
     _set_refs(tight, [{"vec": (_base() + 0.001 * np.random.default_rng(i).standard_normal(512)).tolist()} for i in range(5)])
-    # Wide refs: pairwise cos ~0.54 -> gate between floor and ceiling.
-    _set_refs(wide, _spread_refs(seed=7, base_weight=0.55))
+    # Wide refs: pairwise cos ~0.62 -> gate between floor (0.50) and ceiling (0.58).
+    _set_refs(wide, _spread_refs(seed=7, base_weight=0.62))
 
     t_tight = fe.adaptive_threshold(tight)
     t_wide = fe.adaptive_threshold(wide)

@@ -26,18 +26,14 @@ from app.core.security import is_test_environment
 
 logger = logging.getLogger("uvicorn.error")
 
-# Standard OpenCV SFace cosine distance threshold (0.363 achieves 99.9% verification accuracy, FAR < 0.1%)
-DEFAULT_SIMILARITY_THRESHOLD = 0.363
-# Deployed distant-student gate for register_and_check (was hard-coded inside
-# the matcher; exposed as a parameter without changing behavior).
-DISTANT_SIMILARITY_THRESHOLD = 0.70
-# Duplicate threshold for DESK-CLUSTER peers. 0.363 is calibrated on aligned
-# LFW-style portraits; classroom desk selfies (front camera, arm's length,
-# phone-on-desk angle, small blurred faces) inflate cross-person cosine well
-# past 0.363 and flagged two different honest students as one proxy in the
-# field. Same-face proxy captures (two phones, one student) still land far
-# above 0.50, so the desk-cluster gate stays meaningful at this level.
-CLUSTER_DUPLICATE_THRESHOLD = 0.50
+# Calibrated ArcFace w600k_r50 verification threshold (max impostor observed on
+# 13-person corpus = 0.367 centroid / 0.359 pairwise; lowest genuine = 0.661).
+DEFAULT_SIMILARITY_THRESHOLD = 0.48
+# Distant-student gate for register_and_check when peers do not share a BLE cluster.
+DISTANT_SIMILARITY_THRESHOLD = 0.68
+# Duplicate threshold for DESK-CLUSTER peers (calibrated above observed impostor
+# ceiling 0.367 while keeping comfortable margin below 0.661 genuine poses/glasses).
+CLUSTER_DUPLICATE_THRESHOLD = 0.52
 YUNET_MODEL_PATH = os.path.join(os.path.dirname(__file__), "..", "models", "weights", "face_detection_yunet.onnx")
 SFACE_MODEL_PATH = os.path.join(os.path.dirname(__file__), "..", "models", "weights", "face_recognition_sface.onnx")
 # F1 (docs/future_plans.md): ArcFace-class 512-d recognition head. When the

@@ -118,8 +118,18 @@ def _pick_base_threshold(rows: list[dict], target_far: float) -> tuple[float, di
     if not feasible:
         best = min(rows, key=lambda r: r["far"])
         return best["t"], {"warning": f"no threshold reaches FAR<={target_far}; lowest FAR={best['far']:.4f}"}
-    chosen = min(feasible, key=lambda r: (r["frr"], r["far"]))
-    return chosen["t"], {"far": chosen["far"], "frr": chosen["frr"]}
+    best_frr = min(r["frr"] for r in feasible)
+    best_far = min(r["far"] for r in feasible if r["frr"] == best_frr)
+    band = [r for r in feasible if r["frr"] == best_frr and r["far"] == best_far]
+    # Center inside the optimal plateau rather than hugging the impostor edge.
+    mid_idx = len(band) // 2
+    chosen = band[mid_idx]
+    return chosen["t"], {
+        "far": chosen["far"],
+        "frr": chosen["frr"],
+        "plateau_min": band[0]["t"],
+        "plateau_max": band[-1]["t"],
+    }
 
 
 def _percentile(values: list[float], p: float) -> float:

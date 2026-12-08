@@ -23,14 +23,17 @@ _UNSET = object()
 # submissions are NEVER ingested here — that channel also clears suspect
 # (proxy) captures, so folding one in would poison the student's template.
 #
-# All similarity thresholds below are ArcFace-space placeholders and are
-# UNCALIBRATED until the KAZE #2 corpus measurement lands (F1 §7: no corpus,
-# no claim). They are deliberately conservative on the false-flag side.
+# Calibrated on 13-person (41-image: front, left, right, glasses vs no-glasses)
+# ArcFace w600k_r50 corpus:
+#   - Observed genuine min:  0.661 (single pose), 0.689 (glasses vs no-glasses),
+#                            0.735 (2-pose template vs probe)
+#   - Observed impostor max: 0.359 (image-vs-image), 0.367 (image-vs-centroid)
+# Floors keep 0.14+ margin below the genuine floor for classroom blur/lighting.
 # ---------------------------------------------------------------------------
 
 # Poisoning backstop: a capture matching nothing the student already has is
 # rejected before it can enter the template. Independent of the adaptive gate.
-OUTLIER_MIN_SIMILARITY = 0.25
+OUTLIER_MIN_SIMILARITY = 0.36
 
 # Per-student flip: enough quality references spanning enough distinct days
 # before 1:1 replaces the open-set fallback path. No cap on pictures — every
@@ -45,17 +48,14 @@ MAX_EXEMPLARS = 5
 EWMA_ALPHA = 0.10
 
 # Global verify floor, also the lower clamp for the per-student adaptive gate.
-VERIFY_SIMILARITY = 0.45
+VERIFY_SIMILARITY = 0.50
 T_MIN = VERIFY_SIMILARITY
 T_MAX = 0.80
 # A student's refs are curated (high quality); live frames are noisier, so raw
 # mu-based gates can over-tighten a student whose refs are all near-identical.
-# Until the corpus calibrates the absolute gate, adaptive adjustment may only
-# lift the global floor by this much. Raise the calibrated VERIFY_SIMILARITY
-# later — the cap follows it automatically.
-ADAPTIVE_MAX_UPLIFT = 0.05
+ADAPTIVE_MAX_UPLIFT = 0.08
 # T_student = clamp(mu - k*sigma, T_MIN, min(T_MAX, T_MIN + ADAPTIVE_MAX_UPLIFT))
-# over the 10 pairwise cosines among the student's own references. sigma has a
+# over the pairwise cosines among the student's own references. sigma has a
 # floor so a set of near-identical refs cannot drive the threshold up to mu.
 ADAPTIVE_K = 2.0
 ADAPTIVE_SIGMA_FLOOR = 0.03
@@ -67,7 +67,7 @@ def adaptive_ceiling() -> float:
 # Only captures matching this strongly fold back into the template. The route
 # uses max(T_student, ADAPT_STRONG_SIMILARITY) so a capture that fails that
 # student's verification can never be ingested.
-ADAPT_STRONG_SIMILARITY = 0.60
+ADAPT_STRONG_SIMILARITY = 0.64
 
 
 def adaptation_gate(threshold: float) -> float:
