@@ -24,7 +24,7 @@
 -dontwarn retrofit2.KotlinExtensions
 -dontwarn retrofit2.KotlinExtensions$*
 
-# Keep JNI native methods (CameraX / Audio / OpenCV)
+# Keep JNI native methods (CameraX / OpenCV)
 -keepclasseswithmembernames class * {
     native <methods>;
 }
@@ -58,6 +58,7 @@
     @retrofit2.http.* <methods>;
 }
 -keep interface com.college.core.network.service.AuthApiService { *; }
+-keep interface com.college.core.network.service.CollegeApiService { *; }
 -keep interface com.college.feature.attendance.network.AttendanceApiService { *; }
 -keep interface com.college.feature.leave.network.LeaveApiService { *; }
 -keep interface com.college.feature.library.network.LibraryApiService { *; }

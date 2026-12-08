@@ -105,10 +105,16 @@ def audit_classroom_mesh(
 ) -> list[dict]:
     lists = _sanitize(reports)
     sets = {u: set(l) for u, l in lists.items()}
+
+    # Active-submitter projection: offline / non-submitting peers can never form
+    # mutual edges, so they must not inflate t_of[u] or crowd core_k. Raw lists[u]
+    # is preserved for offline PEER_WITNESS reporting and teacher audit visibility.
+    active_peers = {u: [v for v in lists[u] if v in lists] for u in lists}
+    active_rank_of = {u: {v: idx for idx, v in enumerate(active_peers[u])} for u in lists}
     rank_of = {u: {v: idx for idx, v in enumerate(l)} for u, l in lists.items()}
 
     # Raw mutual graph preserving strongest-first order from lists[u].
-    mut = {u: [v for v in lists[u] if v in lists and u in sets[v]] for u in lists}
+    mut = {u: [v for v in active_peers[u] if u in sets[v]] for u in lists}
     mutset = {u: set(peers) for u, peers in mut.items()}
 
     # Triangle corroboration: evaluate each undirected mutual pair once using
@@ -124,7 +130,7 @@ def audit_classroom_mesh(
         for u in lists
     }
     m = {u: len(strong[u]) for u in lists}
-    t_of = {u: _threshold(len(lists[u])) for u in lists}
+    t_of = {u: _threshold(len(active_peers[u])) for u in lists}
 
     held = {u for u in lists if len(lists[u]) < SUBMIT_LIST_MIN}
     direct: set[str] = set()
@@ -133,26 +139,30 @@ def audit_classroom_mesh(
             continue
         if m[u] >= t_of[u]:
             direct.add(u)
-        elif len(lists[u]) >= 6 and m[u] >= 3:
-            # Lists are ordered strongest RSSI first: if u's closest prefix already
-            # clears its proportional threshold, distant 1-way whispers in the tail
-            # must not disqualify u from direct verification.
-            core_k = max(4, len(lists[u]) // 2)
-            strong_in_core = sum(1 for v in strong[u] if rank_of[u][v] < core_k)
+        elif len(active_peers[u]) >= 6 and m[u] >= 3:
+            # Lists are ordered strongest RSSI first: cap core_k at 12 so the
+            # local-core fallback keeps working even in 40-64 student classes
+            # (where an uncapped N//2 hits DIRECT_THRESHOLD_CAP=10 and turns dead).
+            core_k = min(12, max(4, len(active_peers[u]) // 2))
+            strong_in_core = sum(1 for v in strong[u] if active_rank_of[u][v] < core_k)
             if strong_in_core >= _threshold(core_k):
                 direct.add(u)
 
     # Bridge verification over strong edges, preferring strongest-signal contributors.
+    # Require at least a 1-way radio link (c in sets[u] or u in sets[c]) unless u
+    # already meets at least half of t_of[u] directly via triangles, preventing a
+    # distant corridor bleeder with 2 mutuals from collapsing T=10 via blind 2-hop witnesses.
     bridge_verified: set[str] = set()
     bridge_info: dict[str, tuple[str, list[str]]] = {}
     for u in lists:
-        if u in direct:
+        if u in direct or u in held:
             continue
         mu = strong[u]
         if not mu:
             continue
         mu_set = set(mu)
         need = max(1, t_of[u] - len(mu))
+        allow_blind_2hop = len(mu) * 2 >= t_of[u]
         witness_rank: dict[str, int] = {}
         best_bridge: str | None = None
         best_score: tuple[int, int] | None = None
@@ -162,6 +172,9 @@ def audit_classroom_mesh(
             contrib = 0
             for c in strong[b]:
                 if c != u and c not in mu_set:
+                    has_direct_link = (c in sets[u]) or (u in sets[c])
+                    if not has_direct_link and not allow_blind_2hop:
+                        continue
                     contrib += 1
                     r = rank_of[b][c]
                     prev = witness_rank.get(c)
@@ -189,9 +202,8 @@ def audit_classroom_mesh(
     # room)). Evaluated at ROOM level with LIVE sizes and claims aggregated
     # across every original component in each room, repeated to fixpoint:
     # a merge changes room sizes, which can raise (or satisfy) later
-    # floors. Using the stale pre-union component sizes let a small stale
-    # component collapse the floor to 4 and chain-merge large rooms below
-    # the intended 30%-of-smaller-side rule.
+    # floors. Pick the highest claim-ratio pair on each pass so results are
+    # independent of ephemeral ble_device_id ordering.
     n = len(comps)
     parent = list(range(n))
 
@@ -201,8 +213,9 @@ def audit_classroom_mesh(
             x = parent[x]
         return x
 
-    # Live room size, indexed by DSU root.
+    # Live room size and min original component index per DSU root.
     size = [len(comp) for comp in comps]
+    root_min = list(range(n))
 
     # Sparse directed cross-room claims: cross_out[ra][rb] = (senders_in_ra, targets_in_rb).
     # Maintained incrementally across DSU merges in O(E log n) instead of an n x n matrix.
@@ -226,16 +239,13 @@ def audit_classroom_mesh(
     merged = True
     while merged:
         merged = False
-        did_merge = False
-        # At most ONE merge per pass in sorted root order: a union changes room
-        # sizes and aggregates cross claims before evaluating remaining floors.
-        for ra in sorted(active_roots):
-            if did_merge:
-                break
+        best_pair: tuple[int, int] | None = None
+        best_key: tuple[int, int, int, int] | None = None
+        for ra in active_roots:
             out_a = cross_out.get(ra)
             if not out_a:
                 continue
-            for rb in sorted(out_a):
+            for rb in out_a:
                 if rb <= ra or rb not in active_roots:
                     continue
                 out_b = cross_out.get(rb)
@@ -247,53 +257,59 @@ def audit_classroom_mesh(
                 )
                 s_ab, t_ab = out_a[rb]
                 s_ba, t_ba = out_b[ra]
-                if (
-                    len(s_ab) >= req
-                    and len(t_ab) >= req
-                    and len(s_ba) >= req
-                    and len(t_ba) >= req
-                ):
-                    # Attach the smaller room's root under the larger and fold sparse claims.
-                    small, big = (ra, rb) if size[ra] <= size[rb] else (rb, ra)
-                    parent[small] = big
-                    size[big] += size[small]
-                    active_roots.discard(small)
+                min_claims = min(len(s_ab), len(t_ab), len(s_ba), len(t_ba))
+                if min_claims >= req:
+                    total_claims = len(s_ab) + len(t_ab) + len(s_ba) + len(t_ba)
+                    # Scaled integer ratio + total claims makes federation ID-invariant.
+                    cand_key = (
+                        (min_claims * 1_000_000) // req,
+                        total_claims,
+                        -min(root_min[ra], root_min[rb]),
+                        -max(root_min[ra], root_min[rb]),
+                    )
+                    if best_key is None or cand_key > best_key:
+                        best_key = cand_key
+                        best_pair = (ra, rb)
 
-                    cross_out.get(small, {}).pop(big, None)
-                    cross_out.get(big, {}).pop(small, None)
-                    in_nbrs.get(small, set()).discard(big)
-                    in_nbrs.get(big, set()).discard(small)
+        if best_pair is not None:
+            ra, rb = best_pair
+            # Attach the smaller room's root under the larger and fold sparse claims.
+            small, big = (ra, rb) if size[ra] <= size[rb] else (rb, ra)
+            parent[small] = big
+            size[big] += size[small]
+            root_min[big] = min(root_min[big], root_min[small])
+            active_roots.discard(small)
 
-                    for k, (sk, tk) in cross_out.pop(small, {}).items():
-                        in_nbrs.get(k, set()).discard(small)
-                        in_nbrs.setdefault(k, set()).add(big)
-                        dest = cross_out.setdefault(big, {}).get(k)
-                        if dest is None:
-                            cross_out[big][k] = (sk, tk)
-                        else:
-                            dest[0].update(sk)
-                            dest[1].update(tk)
+            cross_out.get(small, {}).pop(big, None)
+            cross_out.get(big, {}).pop(small, None)
+            in_nbrs.get(small, set()).discard(big)
+            in_nbrs.get(big, set()).discard(small)
 
-                    for k in in_nbrs.pop(small, ()):
-                        sk, tk = cross_out[k].pop(small)
-                        in_nbrs.setdefault(big, set()).add(k)
-                        dest = cross_out[k].get(big)
-                        if dest is None:
-                            cross_out[k][big] = (sk, tk)
-                        else:
-                            dest[0].update(sk)
-                            dest[1].update(tk)
+            for k, (sk, tk) in cross_out.pop(small, {}).items():
+                in_nbrs.get(k, set()).discard(small)
+                in_nbrs.setdefault(k, set()).add(big)
+                dest = cross_out.setdefault(big, {}).get(k)
+                if dest is None:
+                    cross_out[big][k] = (sk, tk)
+                else:
+                    dest[0].update(sk)
+                    dest[1].update(tk)
 
-                    merged = True
-                    did_merge = True
-                    break
+            for k in in_nbrs.pop(small, ()):
+                sk, tk = cross_out[k].pop(small)
+                in_nbrs.setdefault(big, set()).add(k)
+                dest = cross_out[k].get(big)
+                if dest is None:
+                    cross_out[k][big] = (sk, tk)
+                else:
+                    dest[0].update(sk)
+                    dest[1].update(tk)
+
+            merged = True
 
     rooms: dict[int, set[str]] = {}
-    room_min_comp: dict[int, int] = {}
     for i in range(n):
         r = find(i)
-        if r not in room_min_comp:
-            room_min_comp[r] = i
         rooms.setdefault(r, set()).update(comps[i])
 
     # Rule 8: two-submitter session. The mutual edge must be raw (both
@@ -314,12 +330,19 @@ def audit_classroom_mesh(
         and len(reports) > total_enrolled
     )
     anchored: set[str] = set()
+    ambiguous_anchor_nodes: set[str] = set()
+    max_room_size = 0
     if n:
-        # Layer 8 (user decision): the room with the largest post-federation
-        # verified population IS the main class. No ratio floor, no face gate.
-        # Tie-break: earliest-built component (smallest member id) in the room.
-        core_room = max(rooms, key=lambda r: (len(rooms[r]), -room_min_comp[r]))
-        anchored = rooms[core_room]
+        # Layer 8 (user decision): the strictly largest post-federation verified
+        # room IS the main class. On an exact largest-size tie, hand both tied
+        # rooms to teacher check (AMBIGUOUS_ANCHOR) instead of flipping by ID.
+        max_room_size = max(len(members) for members in rooms.values())
+        top_roots = [r for r, members in rooms.items() if len(members) == max_room_size]
+        if len(top_roots) == 1:
+            anchored = rooms[top_roots[0]]
+        else:
+            for r in top_roots:
+                ambiguous_anchor_nodes.update(rooms[r])
 
     surplus_held: set[str] = set()
     if oversubscribed:
@@ -332,10 +355,12 @@ def audit_classroom_mesh(
             )
             surplus_held.update(ranked_anchored[total_enrolled:])
 
-    # Precompute O(E) inverted index of verified peers claiming each submitter.
+    # Only anchored (or two-phone verified) peers carry witness authority; rejected
+    # MESH_UNANCHORED or AMBIGUOUS_ANCHOR clusters cannot stamp PEER_WITNESS.
+    witness_authority = set(pair_ids) if pair_direct else anchored
     verified_in_claims: dict[str, list[str]] = {}
     for v in sorted(lists):
-        if v not in verified:
+        if v not in witness_authority:
             continue
         for peer in lists[v]:
             if peer in lists:
@@ -381,6 +406,12 @@ def audit_classroom_mesh(
                     f"Verified via bridge path through [{b_node}] to "
                     f"[{', '.join(cs)}]",
                 ))
+        elif u in ambiguous_anchor_nodes:
+            results.append(_row(
+                u, UNVERIFIED, "AMBIGUOUS_ANCHOR", 0.00, None, lists[u], mu,
+                f"Equal-size verified clusters tied for main classroom (size "
+                f"{max_room_size}) - Teacher check{over_note}",
+            ))
         elif u in verified:
             results.append(_row(
                 u, UNVERIFIED, "MESH_UNANCHORED", 0.00, None, lists[u], mu,
@@ -410,14 +441,14 @@ def audit_classroom_mesh(
                 f"Teacher check{over_note}",
             ))
 
-    # Offline witnessing; reporters must be verified.
+    # Offline witnessing; reporters must be anchored in the classroom.
     witness_map: dict[str, list[str]] = {}
     for u in lists:
         for peer in lists[u]:
             if peer not in lists:
                 witness_map.setdefault(peer, []).append(u)
     for offline_id, witnesses in sorted(witness_map.items()):
-        strong_witnesses = [w for w in witnesses if w in verified]
+        strong_witnesses = [w for w in witnesses if w in witness_authority]
         if len(strong_witnesses) >= 3:
             results.append(_row(
                 offline_id, UNVERIFIED, "PEER_WITNESS", 0.00,

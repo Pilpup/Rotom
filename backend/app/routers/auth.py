@@ -1,4 +1,5 @@
 import asyncio
+import re
 import secrets
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -10,6 +11,11 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
+from app.core.college import (
+    get_college_by_code_or_default,
+    get_college_for_user,
+    normalize_college_code,
+)
 from app.core.security import (
     DUMMY_BCRYPT_HASH,
     create_access_token,
@@ -20,6 +26,7 @@ from app.core.security import (
 )
 from app.database import get_db
 from app.models.attendance import EmailOTP, User, UserProfilePhoto
+from app.models.college import AcademicTerm, College
 from app.schemas.auth import (
     LoginRequest,
     LoginResponse,
@@ -65,6 +72,12 @@ async def _to_user_response(user: User, db: AsyncSession) -> UserResponse:
             select(UserProfilePhoto).where(UserProfilePhoto.user_id == user.id)
         )
     ).scalars().first()
+    college = await get_college_for_user(db, user)
+    active_term = None
+    if college and college.active_term_id is not None:
+        active_term = (
+            await db.execute(select(AcademicTerm).where(AcademicTerm.id == college.active_term_id))
+        ).scalars().first()
     return UserResponse(
         id=user.id,
         name=user.full_name,
@@ -75,6 +88,13 @@ async def _to_user_response(user: User, db: AsyncSession) -> UserResponse:
         program=user.program,
         semester=user.semester,
         section=user.section,
+        college_id=college.id if college else user.college_id,
+        college_code=college.code if college else None,
+        college_name=college.name if college else None,
+        semester_status=college.semester_status if college else None,
+        active_term_id=active_term.id if active_term else None,
+        active_term_name=active_term.name if active_term else None,
+        college_config=college.academic_config if college else None,
         profile_photo_url=(
             f"api/v1/auth/me/profile-photo?v={photo.etag}" if photo else None
         ),
@@ -90,7 +110,11 @@ async def _to_user_response(user: User, db: AsyncSession) -> UserResponse:
     )
 
 
-def _validate_role_and_passcode(raw_role: Optional[str], faculty_code: Optional[str]) -> str:
+async def _validate_role_and_passcode(
+    raw_role: Optional[str],
+    faculty_code: Optional[str],
+    college: Optional[College] = None,
+) -> str:
     normalized_role = (raw_role or "STUDENT").strip().upper()
     if normalized_role not in ["STUDENT", "TEACHER", "STAFF"]:
         raise HTTPException(
@@ -98,7 +122,14 @@ def _validate_role_and_passcode(raw_role: Optional[str], faculty_code: Optional[
             detail="Role must be STUDENT, TEACHER, or STAFF",
         )
     if normalized_role in ["TEACHER", "STAFF"]:
-        if not secrets.compare_digest(faculty_code or "", settings.FACULTY_SIGNUP_SECRET):
+        passcode_ok = False
+        if college and college.faculty_passcode_hash:
+            passcode_ok = await asyncio.to_thread(
+                verify_password, faculty_code or "", college.faculty_passcode_hash
+            )
+        else:
+            passcode_ok = secrets.compare_digest(faculty_code or "", settings.FACULTY_SIGNUP_SECRET)
+        if not passcode_ok:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Invalid faculty or staff registration passcode",
@@ -107,11 +138,13 @@ def _validate_role_and_passcode(raw_role: Optional[str], faculty_code: Optional[
 
 
 async def _issue_token_for_user(user: User, db: AsyncSession) -> TokenResponse:
+    college = await get_college_for_user(db, user)
     token_data = {
         "sub": str(user.id),
         "name": user.full_name,
         "role": user.role,
         "roll_number": user.roll_number,
+        "cid": str(college.id if college else user.college_id or ""),
         "tv": user.token_version or 0,
     }
     token = create_access_token(data=token_data)
@@ -125,6 +158,7 @@ async def _issue_token_for_user(user: User, db: AsyncSession) -> TokenResponse:
 async def _finalize_user_creation(
     *,
     db: AsyncSession,
+    college: College,
     email: str,
     hashed_password: str,
     name: str,
@@ -138,6 +172,7 @@ async def _finalize_user_creation(
 ) -> TokenResponse:
     new_user = User(
         id=uuid.uuid4(),
+        college_id=college.id,
         email=email,
         hashed_password=hashed_password,
         full_name=name,
@@ -182,8 +217,11 @@ async def register_send_otp(
     # checking the abundant per-day IP budget first keeps a denied request
     # from consuming a scarce per-mailbox slot.
     email = payload.email.strip().lower()
+    college = await get_college_by_code_or_default(db, payload.college_code)
     client_ip = limiter_ip(request)
-    if not await register_ip_limiter.check(client_ip) or not await register_email_limiter.check(email):
+    if not await register_ip_limiter.check(client_ip) or not await register_email_limiter.check(
+        f"{college.code}:{email}"
+    ):
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
             detail="Too many registration attempts. Please try again later.",
@@ -200,7 +238,7 @@ async def register_send_otp(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
                 detail="Roll number and department are required when completing registration upfront",
             )
-        normalized_role = _validate_role_and_passcode(payload.role, payload.faculty_code)
+        normalized_role = await _validate_role_and_passcode(payload.role, payload.faculty_code, college)
 
     # Reject common email typo domains
     if "@mgail.com" in email or "@gamil.com" in email:
@@ -209,10 +247,26 @@ async def register_send_otp(
             detail="Did you mean @gmail.com? Please check your email address spelling.",
         )
 
-    # Check if email (or roll number for single-shot payloads) is already registered
-    dup_stmt = select(User).where(User.email == email)
+    allowed_domains = [
+        str(d).strip().lower()
+        for d in ((college.academic_config or {}).get("email_domains") or [])
+        if str(d).strip()
+    ]
+    if allowed_domains:
+        domain_part = email.split("@", 1)[-1] if "@" in email else ""
+        if domain_part not in allowed_domains:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Please use an email ending with: {', '.join('@' + d for d in allowed_domains)}",
+            )
+
+    # Check if email (or roll number for single-shot payloads) is already registered in this college
+    dup_stmt = select(User).where(User.college_id == college.id, User.email == email)
     if is_complete_payload and payload.roll_number:
-        dup_stmt = select(User).where(or_(User.email == email, User.roll_number == payload.roll_number))
+        dup_stmt = select(User).where(
+            User.college_id == college.id,
+            or_(User.email == email, User.roll_number == payload.roll_number),
+        )
     existing = await db.execute(dup_stmt)
     if existing.scalars().first():
         raise HTTPException(
@@ -222,11 +276,14 @@ async def register_send_otp(
             else "An account with this email is already registered",
         )
 
-    # Cooldown between registration codes for one mailbox (mirrors resend):
-    # bounds Brevo dispatch rate beyond the count budget.
+    # Cooldown between registration codes for one mailbox + college
     recent = await db.execute(
         select(EmailOTP)
-        .where(EmailOTP.email == email, EmailOTP.purpose == "REGISTER")
+        .where(
+            EmailOTP.college_id == college.id,
+            EmailOTP.email == email,
+            EmailOTP.purpose == "REGISTER",
+        )
         .order_by(EmailOTP.created_at.desc())
     )
     last_otp = recent.scalars().first()
@@ -247,6 +304,8 @@ async def register_send_otp(
     temp_data = {
         "name": payload.name.strip(),
         "email": email,
+        "college_id": str(college.id),
+        "college_code": college.code,
         "hashed_password": await asyncio.to_thread(hash_password, payload.password),
     }
     if is_complete_payload:
@@ -261,9 +320,10 @@ async def register_send_otp(
             }
         )
 
-    # Delete prior registration OTPs for this email in bulk
+    # Delete prior registration OTPs for this email & college
     await db.execute(
         delete(EmailOTP).where(
+            EmailOTP.college_id == college.id,
             EmailOTP.email == email,
             EmailOTP.purpose == "REGISTER",
         )
@@ -272,6 +332,7 @@ async def register_send_otp(
     # Save new OTP with registration payload
     new_otp = EmailOTP(
         id=uuid.uuid4(),
+        college_id=college.id,
         email=email,
         otp_code=otp_code,
         purpose="REGISTER",
@@ -307,11 +368,16 @@ async def register_verify_otp(
 ):
     email = payload.email.strip().lower()
     now = datetime.now(timezone.utc)
+    college = await get_college_by_code_or_default(db, payload.college_code)
 
-    # Find latest registration OTP record
+    # Find latest registration OTP record for this college (or legacy NULL college_id rows)
     result = await db.execute(
         select(EmailOTP)
-        .where(EmailOTP.email == email, EmailOTP.purpose == "REGISTER")
+        .where(
+            or_(EmailOTP.college_id == college.id, EmailOTP.college_id.is_(None)),
+            EmailOTP.email == email,
+            EmailOTP.purpose == "REGISTER",
+        )
         .order_by(EmailOTP.created_at.desc())
     )
     otp_record = result.scalars().first()
@@ -351,9 +417,12 @@ async def register_verify_otp(
     reg_roll = data.get("roll_number")
 
     # R4 (review §3.1): guard against concurrent registrations before finishing.
-    dup_query = select(User).where(User.email == reg_email)
+    dup_query = select(User).where(User.college_id == college.id, User.email == reg_email)
     if reg_roll:
-        dup_query = select(User).where(or_(User.email == reg_email, User.roll_number == reg_roll))
+        dup_query = select(User).where(
+            User.college_id == college.id,
+            or_(User.email == reg_email, User.roll_number == reg_roll),
+        )
     if (await db.execute(dup_query)).scalars().first():
         await db.delete(otp_record)
         await db.commit()
@@ -365,6 +434,7 @@ async def register_verify_otp(
     if reg_roll and data.get("role"):
         token_resp = await _finalize_user_creation(
             db=db,
+            college=college,
             email=reg_email,
             hashed_password=data["hashed_password"],
             name=data["name"],
@@ -390,6 +460,7 @@ async def register_verify_otp(
     await db.delete(otp_record)
     await db.execute(
         delete(EmailOTP).where(
+            EmailOTP.college_id == college.id,
             EmailOTP.email == reg_email,
             EmailOTP.purpose == "REGISTER_COMPLETE",
         )
@@ -397,6 +468,7 @@ async def register_verify_otp(
     completion_id = uuid.uuid4()
     completion_record = EmailOTP(
         id=completion_id,
+        college_id=college.id,
         email=reg_email,
         otp_code="VERIFIED",
         purpose="REGISTER_COMPLETE",
@@ -411,6 +483,7 @@ async def register_verify_otp(
         data={
             "purpose": "REGISTER_COMPLETE",
             "email": reg_email,
+            "cid": str(college.id),
             "jti": str(completion_id),
         },
         expires_delta=timedelta(minutes=30),
@@ -470,10 +543,6 @@ async def register_complete(
             detail="Invalid registration token.",
         )
 
-    # Validate role & passcode before consuming the completion record so a mistyped
-    # passcode can be corrected without restarting email OTP verification.
-    normalized_role = _validate_role_and_passcode(payload.role, payload.faculty_code)
-
     completion_record = (
         await db.execute(
             select(EmailOTP).where(
@@ -493,16 +562,40 @@ async def register_complete(
             detail="Registration session expired. Please verify your email again.",
         )
 
-    # Check duplicates: if email is now taken consume record; if only roll_number collides,
-    # keep the completion record so the user can edit their roll/employee ID.
-    if (await db.execute(select(User).where(User.email == reg_email))).scalars().first():
+    college = None
+    if payload.college_code:
+        college = await get_college_by_code_or_default(db, payload.college_code)
+    elif completion_record.college_id:
+        college = (
+            await db.execute(select(College).where(College.id == completion_record.college_id))
+        ).scalars().first()
+    if college is None:
+        college = await get_college_by_code_or_default(db, None)
+
+    normalized_role = await _validate_role_and_passcode(payload.role, payload.faculty_code, college)
+
+    if normalized_role == "STUDENT":
+        roll_rule = (college.academic_config or {}).get("roll_number_rule") or {}
+        if roll_rule.get("strict") and roll_rule.get("regex"):
+            if not re.match(str(roll_rule["regex"]), payload.roll_number.strip(), re.IGNORECASE):
+                hint = roll_rule.get("hint") or "Invalid roll number format for this college"
+                raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=hint)
+
+    # Check duplicates within the selected college cleanly
+    if (
+        await db.execute(select(User).where(User.college_id == college.id, User.email == reg_email))
+    ).scalars().first():
         await db.delete(completion_record)
         await db.commit()
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="An account with this email is already registered",
         )
-    if (await db.execute(select(User).where(User.roll_number == payload.roll_number))).scalars().first():
+    if (
+        await db.execute(
+            select(User).where(User.college_id == college.id, User.roll_number == payload.roll_number)
+        )
+    ).scalars().first():
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="This roll or ID number is already registered",
@@ -511,6 +604,7 @@ async def register_complete(
     data = completion_record.temp_payload or {}
     return await _finalize_user_creation(
         db=db,
+        college=college,
         email=reg_email,
         hashed_password=data["hashed_password"],
         name=data["name"],
@@ -542,19 +636,31 @@ async def login(
     # IP keyed on CF-Connecting-IP (edge-controlled; XFF is spoofable — see
     # limiter_ip). Attempts count regardless of success — that is the point.
     client_ip = limiter_ip(request)
-    if not await login_email_limiter.check(email) or not await login_ip_limiter.check(client_ip):
+    rate_key = f"{normalize_college_code(payload.college_code) or 'DEFAULT'}:{email}"
+    if not await login_email_limiter.check(rate_key) or not await login_ip_limiter.check(client_ip):
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
             detail="Too many login attempts. Please try again shortly.",
         )
 
-    # Look up user by email and verify password
-    result = await db.execute(select(User).where(User.email == email))
-    user = result.scalars().first()
-    # Unknown emails burn a full bcrypt check against a dummy hash so response
-    # latency cannot reveal whether the mailbox exists (timing enumeration).
-    # bcrypt itself is offloaded to a worker thread — it must never block the
-    # event loop that every concurrent submit in the classroom waits on.
+    college: Optional[College] = None
+    if payload.college_code:
+        college = await get_college_by_code_or_default(db, payload.college_code)
+        result = await db.execute(
+            select(User).where(User.college_id == college.id, User.email == email)
+        )
+        user = result.scalars().first()
+    else:
+        matches = (await db.execute(select(User).where(User.email == email))).scalars().all()
+        if len(matches) > 1:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="This email belongs to multiple colleges. Please select your college.",
+            )
+        user = matches[0] if matches else None
+        if user:
+            college = await get_college_for_user(db, user)
+
     pw_hash = user.hashed_password if user else DUMMY_BCRYPT_HASH
     password_ok = await asyncio.to_thread(verify_password, payload.password, pw_hash)
     if not user or not password_ok:
@@ -566,10 +672,12 @@ async def login(
     # Generate 2FA OTP code and expiration
     otp_code = generate_otp()
     expires_at = datetime.now(timezone.utc) + timedelta(minutes=settings.OTP_EXPIRE_MINUTES)
+    otp_college_id = college.id if college else user.college_id
 
     # Delete prior login OTPs in bulk
     await db.execute(
         delete(EmailOTP).where(
+            EmailOTP.college_id == otp_college_id,
             EmailOTP.email == email,
             EmailOTP.purpose == "LOGIN",
         )
@@ -578,6 +686,7 @@ async def login(
     # Save new login OTP record
     new_otp = EmailOTP(
         id=uuid.uuid4(),
+        college_id=otp_college_id,
         email=email,
         otp_code=otp_code,
         purpose="LOGIN",
@@ -605,13 +714,15 @@ async def login_verify_otp(
 ):
     email = payload.email.strip().lower()
     now = datetime.now(timezone.utc)
+    college: Optional[College] = None
+    if payload.college_code:
+        college = await get_college_by_code_or_default(db, payload.college_code)
 
     # Find latest login OTP record
-    result = await db.execute(
-        select(EmailOTP)
-        .where(EmailOTP.email == email, EmailOTP.purpose == "LOGIN")
-        .order_by(EmailOTP.created_at.desc())
-    )
+    otp_stmt = select(EmailOTP).where(EmailOTP.email == email, EmailOTP.purpose == "LOGIN")
+    if college is not None:
+        otp_stmt = otp_stmt.where(EmailOTP.college_id == college.id)
+    result = await db.execute(otp_stmt.order_by(EmailOTP.created_at.desc()))
     otp_record = result.scalars().first()
 
     # Validate OTP record and expiration
@@ -644,31 +755,21 @@ async def login_verify_otp(
             detail=f"Incorrect verification code ({remaining} attempts remaining).",
         )
 
+    otp_college_id = otp_record.college_id or (college.id if college else None)
     # Remove verified OTP record
     await db.delete(otp_record)
     await db.commit()
 
-    # Look up authenticated user
-    u_res = await db.execute(select(User).where(User.email == email))
+    # Look up authenticated user scoped cleanly by college
+    u_stmt = select(User).where(User.email == email)
+    if otp_college_id is not None:
+        u_stmt = u_stmt.where(User.college_id == otp_college_id)
+    u_res = await db.execute(u_stmt)
     user = u_res.scalars().first()
     if not user:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
 
-    # Generate access token
-    token_data = {
-        "sub": str(user.id),
-        "name": user.full_name,
-        "role": user.role,
-        "roll_number": user.roll_number,
-        "tv": user.token_version or 0,
-    }
-    token = create_access_token(data=token_data)
-
-    return TokenResponse(
-        access_token=token,
-        token_type="bearer",
-        user=await _to_user_response(user, db),
-    )
+    return await _issue_token_for_user(user, db)
 
 
 # Resend OTP with cooldown check
@@ -697,19 +798,20 @@ async def resend_otp(
     # generous per-IP floor calibrated like login's: a shared campus NAT must
     # survive a burst of legitimate resends, so the IP layer only stops
     # distributed spraying. Rejected 429 attempts do not consume budget.
+    college = await get_college_by_code_or_default(db, payload.college_code) if payload.college_code else None
     client_ip = limiter_ip(request)
-    if not await otp_resend_email_limiter.check(email) or not await otp_resend_ip_limiter.check(client_ip):
+    rate_key = f"{college.code if college else 'DEFAULT'}:{email}"
+    if not await otp_resend_email_limiter.check(rate_key) or not await otp_resend_ip_limiter.check(client_ip):
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
             detail="Too many code requests. Please try again later.",
         )
 
     # Check recent OTP to enforce 45s cooldown
-    recent = await db.execute(
-        select(EmailOTP)
-        .where(EmailOTP.email == email, EmailOTP.purpose == purpose)
-        .order_by(EmailOTP.created_at.desc())
-    )
+    recent_stmt = select(EmailOTP).where(EmailOTP.email == email, EmailOTP.purpose == purpose)
+    if college is not None:
+        recent_stmt = recent_stmt.where(EmailOTP.college_id == college.id)
+    recent = await db.execute(recent_stmt.order_by(EmailOTP.created_at.desc()))
     last_otp = recent.scalars().first()
     if last_otp:
         elapsed = (now - ensure_utc(last_otp.created_at)).total_seconds()
@@ -736,6 +838,7 @@ async def resend_otp(
     else:
         new_otp = EmailOTP(
             id=uuid.uuid4(),
+            college_id=college.id if college else None,
             email=email,
             otp_code=otp_code,
             purpose=purpose,

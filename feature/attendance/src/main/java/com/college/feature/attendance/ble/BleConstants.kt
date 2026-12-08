@@ -31,8 +31,6 @@ object BleConstants {
     }
 
     val cameraPermissions: Array<String> = arrayOf(Manifest.permission.CAMERA)
-    // [ULTRASONIC-DISABLED 2026-11] mic permission no longer needed while Layer 4 is off.
-    // val audioPermissions: Array<String> = arrayOf(Manifest.permission.RECORD_AUDIO)
 
     // Permissions by flow (teacher does not need camera)
     val teacherPermissions: Array<String> = bluetoothPermissions

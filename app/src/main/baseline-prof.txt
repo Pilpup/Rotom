@@ -2,7 +2,7 @@
 # androidx profileinstaller library profile shipped by Compose into
 # assets/dexopt/baseline.prof, so the listed classes AOT-compile at install
 # time instead of JIT-typing on the first attendance round (old-phone win:
-# first game round, BLE packet path, and DSP boundary run pre-compiled).
+# first game round and BLE packet path run pre-compiled).
 #
 # Bare class rules = every method of the class (androidx-style baseline-prof
 # convention). Method-level lines are used only where signatures are exact.
@@ -20,10 +20,6 @@ Lcom/college/feature/attendance/ble/BleAdvertiser;
 Lcom/college/feature/attendance/ble/BleScanner;
 Lcom/college/feature/attendance/ble/BleConstants;
 
-# Game draw pipeline (K1): frame buffer, video-game loop, telemetry
-Lcom/college/feature/attendance/game/FrameBuffer;
-Lcom/college/feature/attendance/game/GameCore;
-
 # Session + server config (_prefs init and heartbeat token reads)
 Lcom/college/core/network/SessionManager;
 Lcom/college/core/network/ServerConfigManager;
@@ -36,9 +32,3 @@ Lcom/college/feature/attendance/camera/BestFrameAnalyzer;
 Lcom/college/feature/attendance/camera/FrameQualityScorer;
 Lcom/college/feature/attendance/camera/PassiveFaceCaptureManager;
 Lcom/college/feature/attendance/camera/FaceImageProcessor;
-
-# Audio DSP boundary (ultrasonic proximity handshake)
-Lcom/college/feature/attendance/audio/NativeAcousticEngine;
-Lcom/college/feature/attendance/audio/GoertzelDetector;
-Lcom/college/feature/attendance/audio/UltrasonicProximityManager;
-Lcom/college/feature/attendance/audio/UltrasonicToneSynthesizer;

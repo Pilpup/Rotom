@@ -4,34 +4,90 @@ from datetime import datetime, timezone
 import logging
 import os
 import traceback
-from fastapi import FastAPI, HTTPException, Request, status
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, ORJSONResponse, PlainTextResponse
 
 from sqlalchemy import delete, text
 from app.config import settings, validate_production_secrets
-from app.core.security import is_test_environment, limiter_ip
+from app.core.college import ensure_default_college_and_backfill
+from app.core.security import limiter_ip
 from app.database import AsyncSessionLocal, engine, is_postgres
 from app.models.attendance import Base, EmailOTP
-from app.routers import attendance, auth, leave, library
+import app.models.college  # noqa: F401 - register College & AcademicTerm tables in Base.metadata
+from app.routers import attendance, auth, colleges, leave, library
 from app.seed import seed_library_demo_books
 
 logger = logging.getLogger("uvicorn.error")
 
 POSTGRES_SCHEMA_SYNC_BLOCK = """
 DO $$
+DECLARE
+    fk_name text;
 BEGIN
+    -- colleges & academic_terms (multi-college isolation + semester lifecycle)
+    CREATE TABLE IF NOT EXISTS colleges (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        code VARCHAR(32) NOT NULL UNIQUE,
+        name VARCHAR(200) NOT NULL,
+        short_name VARCHAR(64),
+        timezone VARCHAR(64) NOT NULL DEFAULT 'Asia/Kolkata',
+        faculty_passcode_hash VARCHAR(255),
+        academic_config JSONB NOT NULL DEFAULT '{}'::jsonb,
+        semester_status VARCHAR(20) NOT NULL DEFAULT 'ACTIVE',
+        active_term_id UUID,
+        is_active BOOLEAN NOT NULL DEFAULT TRUE,
+        created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+        updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+        CONSTRAINT ck_colleges_semester_status CHECK (semester_status IN ('ACTIVE', 'PAUSED'))
+    );
+    CREATE INDEX IF NOT EXISTS ix_colleges_code ON colleges(code);
+
+    CREATE TABLE IF NOT EXISTS academic_terms (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        college_id UUID NOT NULL REFERENCES colleges(id) ON DELETE CASCADE,
+        term_number INTEGER NOT NULL,
+        code VARCHAR(40) NOT NULL,
+        name VARCHAR(120) NOT NULL,
+        status VARCHAR(20) NOT NULL DEFAULT 'ACTIVE',
+        started_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+        ended_at TIMESTAMP WITH TIME ZONE,
+        archive_summary JSONB,
+        created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+        CONSTRAINT uq_terms_college_number UNIQUE (college_id, term_number),
+        CONSTRAINT uq_terms_college_code UNIQUE (college_id, code),
+        CONSTRAINT ck_academic_terms_status CHECK (status IN ('ACTIVE', 'ARCHIVED'))
+    );
+    CREATE INDEX IF NOT EXISTS ix_terms_college_status ON academic_terms(college_id, status);
+    CREATE UNIQUE INDEX IF NOT EXISTS uq_active_college_term ON academic_terms(college_id) WHERE status = 'ACTIVE';
+
     -- users
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS college_id UUID REFERENCES colleges(id);
     ALTER TABLE users ADD COLUMN IF NOT EXISTS roll_number VARCHAR(50);
     ALTER TABLE users ADD COLUMN IF NOT EXISTS role VARCHAR(50) DEFAULT 'STUDENT';
-    ALTER TABLE users ADD COLUMN IF NOT EXISTS department VARCHAR(50);
-    ALTER TABLE users ADD COLUMN IF NOT EXISTS program VARCHAR(20);
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS department VARCHAR(100);
+    ALTER TABLE users ALTER COLUMN department TYPE VARCHAR(100);
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS program VARCHAR(50);
+    ALTER TABLE users ALTER COLUMN program TYPE VARCHAR(50);
     ALTER TABLE users ADD COLUMN IF NOT EXISTS semester INTEGER;
     ALTER TABLE users ADD COLUMN IF NOT EXISTS section VARCHAR(10);
     ALTER TABLE users ADD COLUMN IF NOT EXISTS is_active BOOLEAN DEFAULT TRUE;
     ALTER TABLE users ADD COLUMN IF NOT EXISTS token_version INTEGER NOT NULL DEFAULT 0;
     ALTER TABLE users ADD COLUMN IF NOT EXISTS created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW();
     ALTER TABLE users ALTER COLUMN role TYPE VARCHAR(50) USING role::text;
+    CREATE INDEX IF NOT EXISTS ix_users_college_id ON users(college_id);
+    DROP INDEX IF EXISTS ix_users_email;
+    DROP INDEX IF EXISTS ix_users_roll_number;
+    ALTER TABLE users DROP CONSTRAINT IF EXISTS users_email_key;
+    ALTER TABLE users DROP CONSTRAINT IF EXISTS users_roll_number_key;
+    CREATE INDEX IF NOT EXISTS ix_users_email ON users(email);
+    CREATE INDEX IF NOT EXISTS ix_users_roll_number ON users(roll_number);
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'uq_users_college_email') THEN
+        ALTER TABLE users ADD CONSTRAINT uq_users_college_email UNIQUE (college_id, email);
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'uq_users_college_roll') THEN
+        ALTER TABLE users ADD CONSTRAINT uq_users_college_roll UNIQUE (college_id, roll_number);
+    END IF;
 
     -- owner-only profile photos: separate table keeps image bytes off the
     -- users row that is loaded on every authenticated request.
@@ -47,11 +103,14 @@ BEGIN
     );
 
     -- courses
+    ALTER TABLE courses ADD COLUMN IF NOT EXISTS college_id UUID REFERENCES colleges(id);
+    ALTER TABLE courses ADD COLUMN IF NOT EXISTS term_id UUID REFERENCES academic_terms(id);
     ALTER TABLE courses ADD COLUMN IF NOT EXISTS course_code VARCHAR(30);
     ALTER TABLE courses ADD COLUMN IF NOT EXISTS course_name VARCHAR(200);
     ALTER TABLE courses ADD COLUMN IF NOT EXISTS teacher_id UUID;
     ALTER TABLE courses ALTER COLUMN teacher_id DROP NOT NULL;
-    ALTER TABLE courses ADD COLUMN IF NOT EXISTS program VARCHAR(30) DEFAULT 'B.Tech';
+    ALTER TABLE courses ADD COLUMN IF NOT EXISTS program VARCHAR(50) DEFAULT 'B.Tech';
+    ALTER TABLE courses ALTER COLUMN program TYPE VARCHAR(50);
     ALTER TABLE courses ADD COLUMN IF NOT EXISTS department VARCHAR(100) DEFAULT 'Computer Science & Engineering';
     ALTER TABLE courses ADD COLUMN IF NOT EXISTS semester INTEGER DEFAULT 1;
     ALTER TABLE courses ADD COLUMN IF NOT EXISTS category VARCHAR(20) DEFAULT 'DC';
@@ -64,7 +123,14 @@ BEGIN
     ALTER TABLE courses ADD COLUMN IF NOT EXISTS rssi_calibrated_session_id UUID;
     -- Full-row ORM loads (create route etc.) select created_at on every Course load
     ALTER TABLE courses ADD COLUMN IF NOT EXISTS created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW();
+    ALTER TABLE courses DROP CONSTRAINT IF EXISTS courses_course_code_key;
     CREATE INDEX IF NOT EXISTS ix_courses_dept_sem ON courses(department, semester);
+    CREATE INDEX IF NOT EXISTS ix_courses_college_id ON courses(college_id);
+    CREATE INDEX IF NOT EXISTS ix_courses_term_id ON courses(term_id);
+    CREATE INDEX IF NOT EXISTS ix_courses_college_term ON courses(college_id, term_id);
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'uq_courses_college_term_code') THEN
+        ALTER TABLE courses ADD CONSTRAINT uq_courses_college_term_code UNIQUE (college_id, term_id, course_code);
+    END IF;
 
     -- course_units (academic syllabus hierarchy)
     CREATE TABLE IF NOT EXISTS course_units (
@@ -90,10 +156,11 @@ BEGIN
     CREATE INDEX IF NOT EXISTS ix_unit_topics_unit_id ON unit_topics(unit_id);
 
     -- attendance_sessions
+    ALTER TABLE attendance_sessions ADD COLUMN IF NOT EXISTS college_id UUID REFERENCES colleges(id);
+    ALTER TABLE attendance_sessions ADD COLUMN IF NOT EXISTS term_id UUID REFERENCES academic_terms(id);
     ALTER TABLE attendance_sessions ADD COLUMN IF NOT EXISTS course_id UUID;
-    ALTER TABLE courses ADD COLUMN IF NOT EXISTS teacher_id UUID;
-    ALTER TABLE courses ALTER COLUMN teacher_id DROP NOT NULL;
-    ALTER TABLE attendance_sessions ADD COLUMN IF NOT EXISTS eligibility_program VARCHAR(30);
+    ALTER TABLE attendance_sessions ADD COLUMN IF NOT EXISTS eligibility_program VARCHAR(50);
+    ALTER TABLE attendance_sessions ALTER COLUMN eligibility_program TYPE VARCHAR(50);
     ALTER TABLE attendance_sessions ADD COLUMN IF NOT EXISTS eligibility_department VARCHAR(100);
     ALTER TABLE attendance_sessions ADD COLUMN IF NOT EXISTS eligibility_semester INTEGER;
     ALTER TABLE attendance_sessions ADD COLUMN IF NOT EXISTS class_type VARCHAR(30);
@@ -118,7 +185,9 @@ BEGIN
     CREATE INDEX IF NOT EXISTS ix_attendance_sessions_session_token ON attendance_sessions(session_token);
     CREATE INDEX IF NOT EXISTS ix_attendance_sessions_teacher_started ON attendance_sessions(teacher_id, started_at);
     CREATE INDEX IF NOT EXISTS ix_attendance_sessions_course_started ON attendance_sessions(course_id, started_at);
-    CREATE UNIQUE INDEX IF NOT EXISTS uq_active_session_token ON attendance_sessions (session_token) WHERE status = 'ACTIVE';
+    CREATE INDEX IF NOT EXISTS ix_sessions_college_term_started ON attendance_sessions(college_id, term_id, started_at);
+    DROP INDEX IF EXISTS uq_active_session_token;
+    CREATE UNIQUE INDEX IF NOT EXISTS uq_active_session_token ON attendance_sessions (college_id, session_token) WHERE status = 'ACTIVE';
 
     -- attendance_records
     ALTER TABLE attendance_records ADD COLUMN IF NOT EXISTS session_id UUID;
@@ -152,32 +221,60 @@ BEGIN
     ) THEN
         ALTER TABLE attendance_records ADD CONSTRAINT unique_session_student UNIQUE (session_id, student_id);
     END IF;
+    SELECT conname INTO fk_name
+    FROM pg_constraint
+    WHERE conrelid = 'attendance_records'::regclass
+      AND confrelid = 'attendance_sessions'::regclass
+      AND contype = 'f'
+      AND confdeltype <> 'c'
+    LIMIT 1;
+    IF fk_name IS NOT NULL THEN
+        EXECUTE format('ALTER TABLE attendance_records DROP CONSTRAINT %I', fk_name);
+        ALTER TABLE attendance_records
+            ADD CONSTRAINT fk_attendance_records_session_id
+            FOREIGN KEY (session_id) REFERENCES attendance_sessions(id) ON DELETE CASCADE;
+    END IF;
 
-    -- session_submissions (for multi-worker staging)
-    CREATE TABLE IF NOT EXISTS session_submissions (
+    -- face_enrollments (1:1 passive verification descriptors)
+    CREATE TABLE IF NOT EXISTS face_enrollments (
         id UUID PRIMARY KEY,
-        session_id UUID NOT NULL REFERENCES attendance_sessions(id) ON DELETE CASCADE,
-        student_id UUID REFERENCES users(id) ON DELETE SET NULL,
-        device_key VARCHAR(50) NOT NULL,
-        reported_neighbors JSONB DEFAULT '[]'::jsonb,
-        created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
-        CONSTRAINT uq_session_submission_device UNIQUE (session_id, device_key)
+        student_id UUID NOT NULL UNIQUE REFERENCES users(id),
+        embeddings JSONB,
+        centroid JSONB,
+        centroid_day VARCHAR(10),
+        pending_vec JSONB,
+        pending_quality DOUBLE PRECISION,
+        ref_count INTEGER NOT NULL DEFAULT 0,
+        ref_days INTEGER NOT NULL DEFAULT 0,
+        distinct_days JSONB,
+        consent_at TIMESTAMP WITH TIME ZONE,
+        expires_at TIMESTAMP WITH TIME ZONE,
+        updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+        created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
     );
-    CREATE INDEX IF NOT EXISTS ix_session_submissions_session_id ON session_submissions(session_id);
+    CREATE INDEX IF NOT EXISTS ix_face_enrollments_expires_at ON face_enrollments(expires_at);
 
-    -- books (library catalogue — isolated from attendance; Phase 4)
+    -- books (library catalogue — isolated per college; persists across semesters)
     CREATE TABLE IF NOT EXISTS books (
         id UUID PRIMARY KEY,
+        college_id UUID REFERENCES colleges(id),
         title VARCHAR(255) NOT NULL,
         author VARCHAR(255) NOT NULL,
-        isbn VARCHAR(32) NOT NULL UNIQUE,
+        isbn VARCHAR(32) NOT NULL,
         category VARCHAR(50) NOT NULL,
         total_copies INTEGER NOT NULL DEFAULT 1,
         available_copies INTEGER NOT NULL DEFAULT 1,
         shelf_location VARCHAR(100) NOT NULL DEFAULT 'Main Hall',
         created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+        CONSTRAINT uq_books_college_isbn UNIQUE (college_id, isbn),
         CONSTRAINT ck_books_copies CHECK (available_copies >= 0 AND available_copies <= total_copies)
     );
+    ALTER TABLE books ADD COLUMN IF NOT EXISTS college_id UUID REFERENCES colleges(id);
+    ALTER TABLE books DROP CONSTRAINT IF EXISTS books_isbn_key;
+    CREATE INDEX IF NOT EXISTS ix_books_college_id ON books(college_id);
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'uq_books_college_isbn') THEN
+        ALTER TABLE books ADD CONSTRAINT uq_books_college_isbn UNIQUE (college_id, isbn);
+    END IF;
     CREATE INDEX IF NOT EXISTS ix_books_title ON books(title);
     CREATE INDEX IF NOT EXISTS ix_books_author ON books(author);
     CREATE INDEX IF NOT EXISTS ix_books_category ON books(category);
@@ -188,21 +285,28 @@ BEGIN
     -- book_reservations (one user holding one copy; Phase 4)
     CREATE TABLE IF NOT EXISTS book_reservations (
         id UUID PRIMARY KEY,
+        college_id UUID REFERENCES colleges(id),
         book_id UUID NOT NULL REFERENCES books(id) ON DELETE CASCADE,
         user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
         status VARCHAR(30) NOT NULL DEFAULT 'ACTIVE',
         reserved_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
         CONSTRAINT ck_book_reservations_status CHECK (status IN ('ACTIVE', 'FULFILLED', 'CANCELLED'))
     );
+    ALTER TABLE book_reservations ADD COLUMN IF NOT EXISTS college_id UUID REFERENCES colleges(id);
+    CREATE INDEX IF NOT EXISTS ix_book_reservations_college_id ON book_reservations(college_id);
     CREATE INDEX IF NOT EXISTS ix_book_reservations_book_id ON book_reservations(book_id);
     CREATE INDEX IF NOT EXISTS ix_book_reservations_user_id ON book_reservations(user_id);
 
-    -- email_otps index on expires_at for fast periodic purging
+    -- email_otps college scoping + expiry index
+    ALTER TABLE email_otps ADD COLUMN IF NOT EXISTS college_id UUID REFERENCES colleges(id);
+    CREATE INDEX IF NOT EXISTS ix_email_otps_college_id ON email_otps(college_id);
     CREATE INDEX IF NOT EXISTS ix_email_otps_expires_at ON email_otps(expires_at);
 
-    -- leave_applications (student -> HOD approval workflow; leave feature)
+    -- leave_applications (student -> HOD approval workflow; scoped per college & term)
     CREATE TABLE IF NOT EXISTS leave_applications (
         id UUID PRIMARY KEY,
+        college_id UUID REFERENCES colleges(id),
+        term_id UUID REFERENCES academic_terms(id),
         student_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
         department VARCHAR(100) NOT NULL,
         from_date DATE NOT NULL,
@@ -216,8 +320,11 @@ BEGIN
         CONSTRAINT ck_leave_apps_dates CHECK (to_date >= from_date),
         CONSTRAINT ck_leave_apps_status CHECK (status IN ('PENDING', 'APPROVED', 'REJECTED'))
     );
+    ALTER TABLE leave_applications ADD COLUMN IF NOT EXISTS college_id UUID REFERENCES colleges(id);
+    ALTER TABLE leave_applications ADD COLUMN IF NOT EXISTS term_id UUID REFERENCES academic_terms(id);
     CREATE INDEX IF NOT EXISTS ix_leave_apps_dept_status ON leave_applications(department, status);
     CREATE INDEX IF NOT EXISTS ix_leave_apps_student_created ON leave_applications(student_id, created_at);
+    CREATE INDEX IF NOT EXISTS ix_leave_college_term_status ON leave_applications(college_id, term_id, status);
 
     -- Cancelled applications & attendance sessions are removed from DB (purge legacy rows).
     DELETE FROM leave_applications WHERE status = 'CANCELLED';
@@ -291,13 +398,14 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         logger.warning(f"Warning during DB table auto-creation / schema sync: {e}")
 
-    # Seed the demo library catalogue once (no-op whenever books already exist)
+    # Seed the demo library catalogue once, then ensure default ITG college & backfill NULLs.
     try:
         if is_postgres:
             async with AsyncSessionLocal() as seed_session:
                 await seed_library_demo_books(seed_session)
+                await ensure_default_college_and_backfill(seed_session)
     except Exception as e:
-        logger.warning(f"Library seed skipped: {e}")
+        logger.warning(f"College backfill / library seed skipped: {e}")
 
     # Launch periodic background cleaner for expired email OTPs
     cleanup_task = asyncio.create_task(purge_expired_otps_worker())
@@ -347,7 +455,7 @@ app = FastAPI(
 # Catches unhandled server exceptions and returns structured JSON responses
 @app.exception_handler(Exception)
 async def global_exception_handler(request: Request, exc: Exception):
-    logger.error("Unhandled server exception: %s", exc, exc_info=True)
+    logger.exception("Unhandled server exception: %s", exc)
     if settings.APP_ENV == "development":
         content = {
             "detail": str(exc),
@@ -417,6 +525,7 @@ async def log_requests(request: Request, call_next):
 # Registers attendance, authentication, and library API routers
 app.include_router(attendance.router, prefix=settings.API_V1_STR)
 app.include_router(auth.router, prefix=settings.API_V1_STR)
+app.include_router(colleges.router, prefix=settings.API_V1_STR)
 app.include_router(library.router, prefix=settings.API_V1_STR)
 app.include_router(leave.router, prefix=settings.API_V1_STR)
 

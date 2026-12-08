@@ -77,9 +77,11 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         WindowCompat.setDecorFitsSystemWindows(window, false)
 
-        // Initialize persistent session and temporary server config managers
+        // Initialize persistent session, server config, and disk caches
         com.college.core.network.SessionManager.default.init(applicationContext)
         com.college.core.network.ServerConfigManager.default.init(applicationContext)
+        com.college.core.network.NetworkClient.init(applicationContext)
+        com.college.core.network.DeviceCacheStore.default.init(applicationContext)
 
 
 
@@ -210,9 +212,10 @@ class MainActivity : ComponentActivity() {
                         }
                     },
                     onShareAttendance = {
-                        shareCsvFile(
-                            csvContent = viewModel.generateCsvReport(),
+                        shareFile(
+                            content = viewModel.generateCsvReport(),
                             fileName = "attendance_${viewModel.sessionId.lowercase().ifBlank { "session" }}.csv",
+                            mimeType = "text/csv",
                             subject = "Attendance - Session ${viewModel.sessionId}",
                             chooserTitle = "Export Attendance CSV"
                         )
@@ -224,9 +227,10 @@ class MainActivity : ComponentActivity() {
                                 .replace(Regex("[^a-z0-9]+"), "_")
                                 .trim('_')
                                 .ifBlank { "student_list" }
-                            shareCsvFile(
-                                csvContent = viewModel.generateSavedListCsvReport(),
+                            shareFile(
+                                content = viewModel.generateSavedListCsvReport(),
                                 fileName = "$safeName.csv",
+                                mimeType = "text/csv",
                                 subject = list.name,
                                 chooserTitle = "Export List CSV"
                             )
@@ -275,7 +279,19 @@ class MainActivity : ComponentActivity() {
                                 .imePadding(),
                             color = Color.Transparent
                         ) {
-                            AppNavigation(viewModel = viewModel, callbacks = shellCallbacks)
+                            AppNavigation(
+                                viewModel = viewModel,
+                                callbacks = shellCallbacks,
+                                onShareFile = { content, fileName, mimeType, subject, chooserTitle ->
+                                    shareFile(
+                                        content = content,
+                                        fileName = fileName,
+                                        mimeType = mimeType,
+                                        subject = subject,
+                                        chooserTitle = chooserTitle
+                                    )
+                                }
+                            )
                         }
 
                         // Soft ambient-occlusion edge fades behind system status & navigation bars
@@ -325,17 +341,18 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    // Exports generated CSV reports as a .csv file via FileProvider
-    private fun shareCsvFile(
-        csvContent: String,
+    // Exports generated CSV or JSON archive reports via FileProvider
+    private fun shareFile(
+        content: String,
         fileName: String,
+        mimeType: String = "text/csv",
         subject: String,
         chooserTitle: String
     ) {
         try {
             val exportDir = java.io.File(cacheDir, "exports").apply { mkdirs() }
             val file = java.io.File(exportDir, fileName)
-            file.writeText(csvContent)
+            file.writeText(content)
 
             val uri = androidx.core.content.FileProvider.getUriForFile(
                 this,
@@ -347,7 +364,7 @@ class MainActivity : ComponentActivity() {
                 action = Intent.ACTION_SEND
                 putExtra(Intent.EXTRA_STREAM, uri)
                 putExtra(Intent.EXTRA_SUBJECT, subject)
-                type = "text/csv"
+                type = mimeType
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
             val shareIntent = Intent.createChooser(sendIntent, chooserTitle)
@@ -356,7 +373,7 @@ class MainActivity : ComponentActivity() {
             // Fallback: share content directly when file/URI export is unavailable.
             val fallbackIntent = Intent().apply {
                 action = Intent.ACTION_SEND
-                putExtra(Intent.EXTRA_TEXT, csvContent)
+                putExtra(Intent.EXTRA_TEXT, content)
                 putExtra(Intent.EXTRA_SUBJECT, subject)
                 type = "text/plain"
             }

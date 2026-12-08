@@ -201,7 +201,17 @@ internal fun OlderSessionsFilterDialog(
                         .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
-                    // Program filter section
+                    // Course program filter section (driven dynamically by college profile)
+                    val cfg = com.college.core.network.SessionManager.default.currentUser?.collegeConfig
+                    val filterPrograms = remember(cfg) {
+                        cfg?.programOptions()?.takeIf { it.isNotEmpty() } ?: listOf("B-Tech", "BCA")
+                    }
+                    val filterClassTypes = remember(cfg) {
+                        cfg?.classTypes?.takeIf { it.isNotEmpty() } ?: listOf("Regular", "Extra", "Adjustment")
+                    }
+                    val filterMaxSem = remember(cfg) {
+                        cfg?.maxSemesterCount()?.coerceIn(1, 12) ?: 8
+                    }
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
                             text = "Course Program",
@@ -210,10 +220,12 @@ internal fun OlderSessionsFilterDialog(
                             color = AppTheme.colors.textSecondary
                         )
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            listOf("B-Tech", "BCA").forEach { prog ->
+                            filterPrograms.forEach { prog ->
                                 val isSel = course == prog
                                 GlassSurface(
                                     shape = RoundedCornerShape(16.dp),
@@ -256,7 +268,7 @@ internal fun OlderSessionsFilterDialog(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            listOf("Regular", "Extra", "Adjustment").forEach { cls ->
+                            filterClassTypes.forEach { cls ->
                                 val isSel = classType == cls
                                 GlassSurface(
                                     shape = RoundedCornerShape(16.dp),
@@ -301,7 +313,7 @@ internal fun OlderSessionsFilterDialog(
                                 .horizontalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            (1..8).map { "Semester $it" }.forEach { sem ->
+                            (1..filterMaxSem).map { "Semester $it" }.forEach { sem ->
                                 val isSel = semester == sem
                                 GlassSurface(
                                     shape = RoundedCornerShape(16.dp),
@@ -427,7 +439,7 @@ internal fun OlderSessionsView(
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
-        if (isLoading) {
+        if (isLoading && sortedSessions.isEmpty()) {
             val skeletonPulse = rememberSkeletonPulse()
             val skeletonCount = 6
             LazyColumn(

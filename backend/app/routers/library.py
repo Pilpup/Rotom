@@ -3,11 +3,13 @@ from __future__ import annotations
 import uuid
 from typing import List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from app.core.http_cache import conditional_json_response
 from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.college import get_college_for_user
 from app.core.security import get_current_user, require_staff_or_dev
 from app.database import get_db
 from app.models.library import Book, BookReservation
@@ -40,6 +42,7 @@ def _normalize_category(raw: str) -> str:
 # List books in catalogue with optional search, category filter, and pagination
 @router.get("/books", response_model=List[BookResponse])
 async def list_books(
+    request: Request,
     search: Optional[str] = Query(None, description="Matches title, author or ISBN"),
     category: Optional[str] = Query(None, description="Exact category, case-insensitive (CS, MATH…)"),
     limit: Optional[int] = Query(None, ge=1, le=200, description="Max books to return"),
@@ -47,7 +50,8 @@ async def list_books(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    query = select(Book)
+    college = await get_college_for_user(db, current_user)
+    query = select(Book).where(Book.college_id == college.id)
 
     # Filter by search keyword matching title, author, or ISBN
     if search and search.strip():
@@ -73,7 +77,11 @@ async def list_books(
         query = query.limit(limit)
 
     result = await db.execute(query)
-    return result.scalars().all()
+    return conditional_json_response(
+        request,
+        list(result.scalars().all()),
+        List[BookResponse],
+    )
 
 
 # Look up book details by ISBN from local catalogue or external APIs
@@ -83,10 +91,13 @@ async def lookup_book(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    college = await get_college_for_user(db, current_user)
     clean_isbn = _normalize_isbn(isbn)
 
-    # Check local catalogue first
-    existing = await db.execute(select(Book).where(Book.isbn == clean_isbn))
+    # Check local catalogue for this college first
+    existing = await db.execute(
+        select(Book).where(Book.college_id == college.id, Book.isbn == clean_isbn)
+    )
     local_book = existing.scalars().first()
     if local_book:
         return BookLookupResponse(
@@ -119,11 +130,13 @@ async def add_book(
     db: AsyncSession = Depends(get_db),
     staff_user: User = Depends(require_staff_or_dev),
 ):
+    college = await get_college_for_user(db, staff_user)
     normalized_isbn = _normalize_isbn(payload.isbn)
     normalized_category = _normalize_category(payload.category)
 
     # Initialize book with all copies available on shelf
     new_book = Book(
+        college_id=college.id,
         title=payload.title.strip(),
         author=payload.author.strip(),
         isbn=normalized_isbn,
@@ -136,8 +149,10 @@ async def add_book(
         table_of_contents=payload.table_of_contents.strip() if payload.table_of_contents and payload.table_of_contents.strip() else None,
     )
 
-    # Verify ISBN uniqueness before insert
-    existing = await db.execute(select(Book).where(Book.isbn == normalized_isbn))
+    # Verify ISBN uniqueness within this college before insert
+    existing = await db.execute(
+        select(Book).where(Book.college_id == college.id, Book.isbn == normalized_isbn)
+    )
     if existing.scalars().first():
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -165,17 +180,24 @@ async def update_book(
     db: AsyncSession = Depends(get_db),
     staff_user: User = Depends(require_staff_or_dev),
 ):
-    result = await db.execute(select(Book).where(Book.id == book_id))
+    college = await get_college_for_user(db, staff_user)
+    result = await db.execute(
+        select(Book).where(Book.id == book_id, Book.college_id == college.id)
+    )
     book = result.scalars().first()
     if not book:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Book not found")
 
-    # Validate updated ISBN uniqueness
+    # Validate updated ISBN uniqueness within this college
     updates = payload.model_dump(exclude_unset=True)
     if "isbn" in updates and updates["isbn"] is not None:
         normalized = _normalize_isbn(updates["isbn"])
         duplicate = await db.execute(
-            select(Book).where(Book.isbn == normalized, Book.id != book.id)
+            select(Book).where(
+                Book.college_id == college.id,
+                Book.isbn == normalized,
+                Book.id != book.id,
+            )
         )
         if duplicate.scalars().first():
             raise HTTPException(
@@ -216,7 +238,10 @@ async def delete_book(
     db: AsyncSession = Depends(get_db),
     staff_user: User = Depends(require_staff_or_dev),
 ):
-    result = await db.execute(select(Book).where(Book.id == book_id))
+    college = await get_college_for_user(db, staff_user)
+    result = await db.execute(
+        select(Book).where(Book.id == book_id, Book.college_id == college.id)
+    )
     book = result.scalars().first()
     if not book:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Book not found")
@@ -240,8 +265,11 @@ async def reserve_book(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    college = await get_college_for_user(db, current_user)
     # Lock row to prevent concurrent over-reservation
-    result = await db.execute(select(Book).where(Book.id == book_id).with_for_update())
+    result = await db.execute(
+        select(Book).where(Book.id == book_id, Book.college_id == college.id).with_for_update()
+    )
     book = result.scalars().first()
     if not book:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Book not found")
@@ -290,6 +318,7 @@ async def reserve_book(
     book.available_copies -= 1
     db.add(
         BookReservation(
+            college_id=college.id,
             book_id=book.id,
             user_id=current_user.id,
             status="ACTIVE",
@@ -307,8 +336,14 @@ async def cancel_reservation(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    college = await get_college_for_user(db, current_user)
     res = await db.execute(
-        select(BookReservation).where(BookReservation.id == reservation_id).with_for_update()
+        select(BookReservation)
+        .where(
+            BookReservation.id == reservation_id,
+            BookReservation.college_id == college.id,
+        )
+        .with_for_update()
     )
     reservation = res.scalars().first()
     if not reservation:

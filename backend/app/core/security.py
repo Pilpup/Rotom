@@ -69,7 +69,7 @@ async def get_current_user(
 ) -> User:
     token = credentials.credentials
     # Allow mock tokens only during automated tests
-    if is_test_environment() and (token.startswith("mock-") or "mock" in token):
+    if is_test_environment() and token.startswith("mock-"):
         stmt = select(User).where(User.role == "TEACHER").limit(1)
         res = await db.execute(stmt)
         user = res.scalars().first()

@@ -11,6 +11,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.college.core.network.DeviceCacheStore
 import com.college.core.network.NetworkResult
 import com.college.core.network.SessionManager
 import com.college.core.network.repository.AuthRepository
@@ -409,7 +410,6 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
     private var deferredStartScanning: Boolean = false
 
     val hasLocalDefenseFailed: Boolean
-        // [ULTRASONIC-DISABLED] ultrasonic term removed.
         get() = faceProxyDetected || chimpChallengeFailed
 
     var capturedFaceBase64 by mutableStateOf<String?>(null)
@@ -487,20 +487,11 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
         scheduleOneShotUpload()
     }
 
-    // Layer 3 and Layer 4 anti-proxy state flags
+    // Layer 3 anti-proxy state flags
     var faceProxyDetected by mutableStateOf(false)
         private set
-    // [ULTRASONIC-DISABLED] Layer 4 state flags removed.
-    // var ultrasonicProximityDetected by mutableStateOf(false)
-    //     private set
-    // var coLocatedPeerId by mutableStateOf<String?>(null)
-    //     private set
-    // var ultrasonicSnrDb by mutableStateOf(0.0)
-    //     private set
     var auditedRecord by mutableStateOf<AttendanceRecordItem?>(null)
         private set
-    // var ultrasonicWasTriggered by mutableStateOf(false)
-    //     private set
     var isRefreshingAudit by mutableStateOf(false)
         private set
     private var auditPollingJob: Job? = null
@@ -551,18 +542,11 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
         onStopBroadcasting?.invoke()
     }
 
-    // [ULTRASONIC-DISABLED] audio engine and tested-peer registry removed.
-    // val proximityManager by lazy {
-    //     com.college.feature.attendance.audio.UltrasonicProximityManager(application.applicationContext)
-    // }
-    // private val testedUltrasonicPeers = mutableSetOf<String>()
-
-    // R11 (review §2.8): PARTIAL wake lock for the student probing phase — a
-    // 25 s BLE discovery window plus device-to-device ultrasonic handshakes
-    // can run while a pocketed phone has dozed the CPU, where scan callbacks
-    // and AudioRecord reads drop and the peer graph silently starves.
-    // PARTIAL (CPU on, no screen), bounded by a hard timeout as the crash
-    // safety belt, and explicitly released on both student teardown paths.
+    // PARTIAL wake lock for the student probing phase — the 25 s BLE discovery
+    // window can run while a pocketed phone has dozed the CPU, where scan
+    // callbacks drop and the peer graph silently starves. PARTIAL (CPU on, no
+    // screen), bounded by a hard timeout as the crash safety belt, and
+    // explicitly released on both student teardown paths.
     private val powerManager =
         application.getSystemService(Context.POWER_SERVICE) as? PowerManager
     private var probingWakeLock: PowerManager.WakeLock? = null
@@ -629,13 +613,17 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
             ?: defaultLocalId
         // Server endpoint is hardcoded in core/network; dynamic URL switching removed.
         hydrateSessionFromLegacyPrefs()
+        hydrateAcademicCachesFromDisk()
         if (isTeacherMode) {
             loadCourses()
         }
         viewModelScope.launch {
             SessionManager.default.state.collect { state ->
-                if (state is com.college.core.model.SessionState.Authenticated && isTeacherMode) {
-                    loadCourses()
+                if (state is com.college.core.model.SessionState.Authenticated) {
+                    hydrateAcademicCachesFromDisk()
+                    if (isTeacherMode) {
+                        loadCourses()
+                    }
                 }
             }
         }
@@ -657,6 +645,7 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
         pastSessions = pastSessions.filter {
             (sessId == null || it.id != sessId) && (tokenId == "----" || it.sessionToken != tokenId)
         }
+        DeviceCacheStore.default.writeAsync(DeviceCacheStore.termScopedKey("past_sessions"), pastSessions)
 
         if (wasSessionActive && SessionManager.default.isLoggedIn && sessId != null) {
             isCancelling = true
@@ -772,16 +761,18 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
     private suspend fun submitNeighborsOnceAwaitingVerdict(): Boolean {
         val sessId = detectedSessionId.takeIf { it != "----" } ?: backendSessionId ?: return false
         val cutoff = activeRssiCutoff
-        val neighborIds = rawDiscoveredPeers.values
-            .filter { it.medianRssi >= cutoff }
-            .sortedByDescending { it.medianRssi }
-            .take(64)
-            .map { it.peerId }
-        val closeNeighborIds = rawDiscoveredPeers.values
-            .filter { it.medianRssi >= -65 }
-            .sortedByDescending { it.medianRssi }
-            .take(64)
-            .map { it.peerId }
+        val peersSnapshot = rawDiscoveredPeers.values.toList()
+        val requireMultiPacket = peersSnapshot.size > 2
+        val neighborIds = AttendanceBleProtocol.filterAndRankPeers(
+            peers = peersSnapshot,
+            rssiCutoff = cutoff,
+            requireMultiPacket = requireMultiPacket
+        )
+        val closeNeighborIds = AttendanceBleProtocol.filterAndRankPeers(
+            peers = peersSnapshot,
+            rssiCutoff = -65,
+            requireMultiPacket = requireMultiPacket
+        )
         val saltHeader = detectedSessionSalt.takeIf { it != "------" }
         val faceBytes = capturedFaceBytes
         val facePayload = capturedFaceBase64
@@ -833,6 +824,11 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
 
     // Start teacher session and initialize backend record (60s timeline)
     fun startTeacherSession(courseId: String? = null) {
+        if (SessionManager.default.currentUser?.isSemesterPaused() == true) {
+            cloudStatusMessage = "Semester ended — attendance is paused until the next semester starts."
+            isSessionActive = false
+            return
+        }
         val targetCourseId = courseId ?: selectedCourse?.id
         backendSessionId = null
         sessionId = UUID.randomUUID().toString().replace("-", "").take(4).uppercase()
@@ -898,7 +894,12 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
                         }
                         is NetworkResult.Error -> {
                             if (result.code == 409) {
-                                cloudStatusMessage = "Session ID $sessionId is already in use by an active session — pick a new ID before broadcasting"
+                                val pausedMsg = result.message.takeIf {
+                                    it.contains("paused", ignoreCase = true) ||
+                                        it.contains("ended", ignoreCase = true)
+                                }
+                                cloudStatusMessage = pausedMsg
+                                    ?: "Session ID $sessionId is already in use by an active session — pick a new ID before broadcasting"
                                 isSessionActive = false
                                 remainingSeconds = 0
                                 pendingFinalizeAfterSync = false
@@ -1086,6 +1087,7 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
             subjectName = synced?.subjectName ?: com.college.feature.attendance.extractSubjectName(selectedCourse?.courseName, selectedCourse?.courseCode)
         )
         pastSessions = listOf(completedSession) + pastSessions.filter { it.id != completedSession.id }
+        DeviceCacheStore.default.writeAsync(DeviceCacheStore.termScopedKey("past_sessions"), pastSessions)
     }
 
     fun markStudentVerified(recordOrDeviceId: String) {
@@ -1102,9 +1104,13 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
             }
         }
         if (target?.id != null) {
+            val activeSessId = backendSessionId
             viewModelScope.launch(Dispatchers.IO) {
                 try {
-                    api.overrideRecord(target.id, RecordOverrideRequest())
+                    val overrideRes = api.overrideRecord(target.id, RecordOverrideRequest())
+                    if (overrideRes.isSuccessful && !activeSessId.isNullOrBlank()) {
+                        DeviceCacheStore.default.write("session_detail_$activeSessId", null)
+                    }
                 } catch (_: Exception) { }
             }
         }
@@ -1208,6 +1214,10 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
 
     fun saveManualAttendance() {
         if (isSavingManual) return
+        if (SessionManager.default.currentUser?.isSemesterPaused() == true) {
+            manualErrorMessage = "Semester ended — attendance is paused until the next semester starts."
+            return
+        }
         val course = selectedCourse ?: return
         isSavingManual = true
         manualErrorMessage = null
@@ -1447,6 +1457,11 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
 
     // Student scanning start
     fun startStudentScanning() {
+        if (SessionManager.default.currentUser?.isSemesterPaused() == true) {
+            studentStatusMessage = "Semester ended — attendance is paused until the next semester starts."
+            studentPhase = StudentPhase.STANDBY
+            return
+        }
         rawDiscoveredPeers.clear()
         activeRssiCutoff = DEFAULT_RSSI_CUTOFF
         studentStatusMessage = null
@@ -1461,13 +1476,7 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
         deferredStopBroadcasting = false
         deferredStartScanning = false
         faceProxyDetected = false
-        // [ULTRASONIC-DISABLED] Layer 4 state resets removed.
-        // ultrasonicProximityDetected = false
-        // coLocatedPeerId = null
-        // ultrasonicSnrDb = 0.0
-        // testedUltrasonicPeers.clear()
         auditedRecord = null
-        // ultrasonicWasTriggered = false
         isRefreshingAudit = false
         auditPollingJob?.cancel()
         auditPollingJob = null
@@ -1889,8 +1898,6 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
                 PeerData(peerId).withSample(rssi)
             }
             rawDiscoveredPeers[peerId] = updatedPeer
-
-            // [ULTRASONIC-DISABLED 2026-11] Layer 4 kept intact in audio/* sources (unreferenced).
             return
         }
 
@@ -1900,75 +1907,6 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
             lastNeglectedPacketLogMs = nowMs
         }
     }
-/* [ULTRASONIC-DISABLED 2026-11] whole function off (see trigger call site).
-
-    // Layer 4 ultrasonic proximity handshake using multi-burst statistical consensus
-    private fun triggerUltrasonicProximityHandshake(peerId: String) {
-        ultrasonicWasTriggered = true
-        viewModelScope.launch(Dispatchers.Default) {
-            val isEmitter = studentShortId < peerId
-            var started = false
-            if (isEmitter) {
-                // Emitter transmits sustained 30-burst pulse train (3.6s) to ensure listener captures it
-                started = proximityManager.emitBurstSequence(count = 30, intervalMs = 120L)
-            } else {
-                // Listener listens for 3500ms to guarantee capture of incoming chirp ensemble
-                started = proximityManager.collectBurstEnsemble(listenDurationMs = 3500L) { summary ->
-                    handleEnsembleSummary(summary, peerId)
-                }
-            }
-
-            // R11 (review §2.4): a BUSY handshake never actually tested the
-            // peer — previously the device stayed in testedUltrasonicPeers
-            // forever, permanently freezing that student pair's verification.
-            // Un-blacklist only on busy (false); the real paths (true) either
-            // own completion or deliberately keep the peer (permission-missing
-            //  = not retriable). testedUltrasonicPeers must be touched only
-            // from the main thread (every other access point lives there), so
-            // the hop back to Main is mandatory, not cosmetic.
-            if (!started) {
-                withContext(Dispatchers.Main) {
-                    testedUltrasonicPeers.remove(peerId)
-                }
-                android.util.Log.i(
-                    "AttendanceViewModel",
-                    "Ultrasonic handshake deferred for $peerId (role=${if (isEmitter) "emitter" else "listener"} mic/speaker busy) — peer unblacklisted, will retry on next sighting"
-                )
-            }
-        }
-    }
- */
-/* [ULTRASONIC-DISABLED 2026-11] whole function off (see trigger call site).
-
-    // Handles statistical ensemble results: only flags when BOTH radio touching (RSSI >= -55 dBm)
-    // AND ultrasonic acoustic distance (< 25 cm) independently agree, preventing false positives from either sensor alone.
-    private fun handleEnsembleSummary(summary: AcousticStatisticalSummary, peerId: String) {
-        viewModelScope.launch(Dispatchers.Main) {
-            val peer = rawDiscoveredPeers[peerId]
-            val peerMedianRssi = peer?.medianRssi ?: -100
-            val isRadioTouching = peerMedianRssi >= -55 || (peer?.rssiSamples?.any { it >= -55 } == true)
-            val isAcousticClose = summary.verdict == EnsembleVerdict.CONFIRMED_SAME_DESK ||
-                    (summary.sampleCount >= 3 && summary.greenPercentage >= 60) ||
-                    (summary.estimatedDistanceCm in 1.0..25.0)
-
-            // Strict Sensor Fusion: "touching (rssi >= -55) && ultrasonic < 25cm"
-            if (isRadioTouching && isAcousticClose) {
-                // Both independent physical domains confirmed extreme co-location (< 25 cm)
-                ultrasonicProximityDetected = true
-                coLocatedPeerId = peerId
-                ultrasonicSnrDb = summary.trimmedMeanPowerDb
-                studentStatusMessage = "Attendance not confirmed. Please see instructor."
-                submitMyNeighborsToCloud(keepRadioActive = true)
-            } else {
-                // Discarded false alarms: one or both sensors confirmed natural physical separation
-                android.util.Log.i(
-                    "AttendanceViewModel",
-                    "Proximity separation verified for $peerId: Radio=$peerMedianRssi dBm (touching=$isRadioTouching), Ultrasonic=${summary.estimatedDistanceCm.roundToInt()} cm (acoustic_close=$isAcousticClose)"
-                )
-            }
-        }
-    }
- */
 
     fun startPollingForAudit(sessionId: String) {
         if (sessionId.isBlank() || sessionId == "----") return
@@ -2071,10 +2009,6 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
         capturedFaceBytes = null
         chimpScore = null
         chimpChallengeFailed = false
-        // [ULTRASONIC-DISABLED] Layer 4 state resets removed.
-        // testedUltrasonicPeers.clear()
-        // ultrasonicProximityDetected = false
-        // coLocatedPeerId = null
         auditedRecord = null
         invalidateBeaconLatch()
         detectedSessionId = "----"
@@ -2099,10 +2033,6 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
         capturedFaceBytes = null
         chimpScore = null
         chimpChallengeFailed = false
-        // [ULTRASONIC-DISABLED] Layer 4 state resets removed.
-        // testedUltrasonicPeers.clear()
-        // ultrasonicProximityDetected = false
-        // coLocatedPeerId = null
         auditedRecord = null
         invalidateBeaconLatch()
         detectedSessionId = "----"
@@ -2192,8 +2122,6 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
         onStopBroadcasting = null
         onStartScanning = null
         onStopScanning = null
-        // [ULTRASONIC-DISABLED] audio engine removed.
-        // proximityManager.release()
     }
 }
 

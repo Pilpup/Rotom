@@ -7,6 +7,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.college.core.network.DeviceCacheStore
+import com.college.core.network.ServerConfigManager
 import com.college.core.network.SessionManager
 import com.college.feature.library.model.Book
 import com.college.feature.library.network.BookCreateRequest
@@ -64,12 +66,6 @@ object LibraryCatalogStore {
  */
 class LibraryViewModel : ViewModel() {
 
-    init {
-        // Live Neon hydration on module entry (Phase 4): real sign-ins pull the
-        // server catalogue; mock/guest sessions keep the local fallback sample.
-        refreshFromCloud()
-    }
-
     // ---- Search & filter state ------------------------------------------
     var searchQuery by mutableStateOf("")
     var selectedCategory by mutableStateOf<String?>(null) // null = "All"
@@ -78,6 +74,11 @@ class LibraryViewModel : ViewModel() {
     /** Set when a cloud sync fails; null while the view reflects reality. */
     var cloudStatusMessage by mutableStateOf<String?>(null)
         private set
+
+    var isLoading by mutableStateOf(false)
+        private set
+
+    private var lastLoadedScope: String? = null
 
     // ---- Role gates (from the shared session, not injected props) --------
     private val currentUser
@@ -335,6 +336,7 @@ class LibraryViewModel : ViewModel() {
             }
 
             if (failureCode == null || failureCode == 409) {
+                DeviceCacheStore.default.write(CACHE_KEY_BOOKS, LibraryCatalogStore.books.toList())
                 refreshFromCloud()
             }
         }
@@ -347,13 +349,36 @@ class LibraryViewModel : ViewModel() {
      */
     fun refreshFromCloud() {
         if (!SessionManager.default.isLoggedIn) return
+        val scope = "${ServerConfigManager.default.activeHttpUrl}|${SessionManager.default.currentUser?.id.orEmpty()}"
+        if (lastLoadedScope != null && lastLoadedScope != scope) {
+            LibraryCatalogStore.clearCache()
+        }
+        lastLoadedScope = scope
+        if (LibraryCatalogStore.books.isEmpty()) {
+            isLoading = true
+        }
         viewModelScope.launch(Dispatchers.IO) {
+            if (LibraryCatalogStore.books.isEmpty()) {
+                val cached = DeviceCacheStore.default.readList<Book>(CACHE_KEY_BOOKS)
+                if (!cached.isNullOrEmpty()) {
+                    withContext(Dispatchers.Main) {
+                        if (LibraryCatalogStore.books.isEmpty()) {
+                            LibraryCatalogStore.replaceAll(cached)
+                            isLoading = false
+                        }
+                    }
+                }
+            }
             try {
                 val response = LibraryApiClient.service.listBooks()
                 if (response.isSuccessful) {
                     val remoteBooks = (response.body() ?: emptyList()).map { dto -> dto.toDomain() }
+                    DeviceCacheStore.default.write(CACHE_KEY_BOOKS, remoteBooks)
                     withContext(Dispatchers.Main) {
-                        LibraryCatalogStore.replaceAll(remoteBooks)
+                        isLoading = false
+                        if (LibraryCatalogStore.books.toList() != remoteBooks) {
+                            LibraryCatalogStore.replaceAll(remoteBooks)
+                        }
                         // Do not clear the 409 notice if we just alerted the user about a concurrency race
                         if (cloudStatusMessage?.contains("just taken") != true) {
                             cloudStatusMessage = null
@@ -361,21 +386,35 @@ class LibraryViewModel : ViewModel() {
                     }
                 } else if (response.code() == 401) {
                     withContext(Dispatchers.Main) {
+                        isLoading = false
                         cloudStatusMessage =
                             "Live catalogue needs a real backend sign-in — showing the local sample"
                     }
                 } else {
                     withContext(Dispatchers.Main) {
+                        isLoading = false
                         cloudStatusMessage =
                             "Backend unreachable (HTTP ${response.code()}) — showing the in-memory catalogue"
                     }
                 }
             } catch (_: Exception) {
                 withContext(Dispatchers.Main) {
-                    cloudStatusMessage = "Could not reach the backend — showing the in-memory catalogue"
+                    isLoading = false
+                    if (LibraryCatalogStore.books.isEmpty()) {
+                        cloudStatusMessage = "Could not reach the backend — showing the in-memory catalogue"
+                    }
                 }
             }
         }
+    }
+
+    init {
+        // Hydrate cached and remote catalogue only after all state delegates are initialized.
+        refreshFromCloud()
+    }
+
+    companion object {
+        private const val CACHE_KEY_BOOKS = "library_books"
     }
 
     /** Wire format → domain (server rows carry the authoritative copy counts). */

@@ -22,6 +22,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -35,6 +36,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.college.core.model.SessionState
+import com.college.core.network.SessionManager
 import com.college.core.ui.components.AppDivider
 import com.college.core.ui.components.GlassSurface
 import com.college.core.ui.components.connectedCardSliceShape
@@ -70,6 +73,9 @@ fun HodLeaveRequestsView(
             applications
         }
     }
+    val sessionState by SessionManager.default.state.collectAsState()
+    val currentUser = (sessionState as? SessionState.Authenticated)?.user
+    val isSemesterPaused = currentUser?.isSemesterPaused() == true
     val accent = AppTheme.colors.featureLeaveApprovals
 
     LazyColumn(
@@ -93,7 +99,27 @@ fun HodLeaveRequestsView(
             }
         }
 
-        if (applications.isNotEmpty() && !isLoading) {
+        if (isSemesterPaused) {
+            item(key = "hod_leave_paused") {
+                GlassSurface(
+                    shape = RoundedCornerShape(22.dp),
+                    border = BorderStroke(1.dp, AppTheme.colors.warningAmber.copy(alpha = 0.5f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 12.dp)
+                ) {
+                    Text(
+                        text = "${currentUser?.activeTermName ?: "Semester"} has ended. Leave reviews are paused until the next semester starts.",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = AppTheme.colors.warningAmber,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
+                    )
+                }
+            }
+        }
+
+        if (applications.isNotEmpty()) {
             item(key = "hod_leave_filters") {
                 Row(
                     modifier = Modifier
@@ -155,7 +181,7 @@ fun HodLeaveRequestsView(
             }
         }
 
-        if (isLoading) {
+        if (isLoading && applications.isEmpty()) {
             items(count = 3, key = { "hod_skeleton_$it" }) { index ->
                 HodLeaveSkeletonRow(index = index, totalCount = 3)
             }

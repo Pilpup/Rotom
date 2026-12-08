@@ -24,6 +24,13 @@ data class User(
     val department: String? = null,
     val program: String? = null,
     val semester: Int? = null,
+    val collegeId: String? = null,
+    val collegeCode: String? = null,
+    val collegeName: String? = null,
+    val semesterStatus: String? = null,
+    val activeTermId: String? = null,
+    val activeTermName: String? = null,
+    val collegeConfig: CollegeAcademicConfig? = null,
     // Owner-only, content-versioned avatar path and its precomputed palette.
     val profilePhotoUrl: String? = null,
     val profilePalette: ProfilePalette? = null
@@ -34,4 +41,5 @@ data class User(
     fun isDeveloper(): Boolean = roles.any { it.isDeveloper() }
     fun canAccessStaffTools(): Boolean = roles.any { it.canAccessStaffTools() }
     fun canTakeAttendance(): Boolean = roles.any { it.canTakeAttendance() }
+    fun isSemesterPaused(): Boolean = semesterStatus?.equals("PAUSED", ignoreCase = true) == true
 }

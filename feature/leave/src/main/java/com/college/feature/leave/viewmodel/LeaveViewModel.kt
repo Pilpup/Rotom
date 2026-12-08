@@ -5,6 +5,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.college.core.network.DeviceCacheStore
 import com.college.core.network.SessionManager
 import com.college.feature.leave.network.LeaveApiClient
 import com.college.feature.leave.network.LeaveApplicationResponse
@@ -43,7 +44,11 @@ class LeaveViewModel : ViewModel() {
 
     private fun detailOrFallback(errorBody: String?, fallback: String): String {
         val detail = try {
-            JSONObject(errorBody.orEmpty()).optString("detail")
+            val raw = JSONObject(errorBody.orEmpty()).opt("detail")
+            when (raw) {
+                is JSONObject -> raw.optString("message").ifBlank { raw.optString("code") }
+                else -> raw?.toString().orEmpty()
+            }
         } catch (_: Exception) {
             ""
         }
@@ -62,37 +67,65 @@ class LeaveViewModel : ViewModel() {
         fetchMyLeaveApplications(showSkeleton = true)
     }
 
+    private fun myLeaveCacheKey(): String = DeviceCacheStore.termScopedKey(CACHE_KEY_MY_LEAVE)
+    private fun deptLeaveCacheKey(): String = DeviceCacheStore.termScopedKey(CACHE_KEY_DEPT_LEAVE)
+
     private fun fetchMyLeaveApplications(showSkeleton: Boolean) {
         if (!SessionManager.default.isLoggedIn) return
-        if (showSkeleton) {
+        val cacheKey = myLeaveCacheKey()
+        val shouldShowSkeleton = showSkeleton && myLeaveApplications.isEmpty()
+        if (shouldShowSkeleton) {
             isLoading = true
         }
         viewModelScope.launch(Dispatchers.IO) {
+            if (myLeaveApplications.isEmpty()) {
+                val cached = DeviceCacheStore.default.readList<LeaveApplicationResponse>(cacheKey)
+                if (!cached.isNullOrEmpty()) {
+                    withContext(Dispatchers.Main) {
+                        if (myLeaveApplications.isEmpty()) {
+                            myLeaveApplications = cached
+                            isLoading = false
+                        }
+                    }
+                }
+            }
             try {
                 val res = api.getMyLeaveApplications()
                 if (res.code() == 401) {
                     handleUnauthorized()
                     withContext(Dispatchers.Main) {
-                        if (showSkeleton) isLoading = false
+                        if (shouldShowSkeleton) isLoading = false
                     }
                     return@launch
                 }
-                withContext(Dispatchers.Main) {
-                    if (showSkeleton) isLoading = false
-                    if (res.isSuccessful) {
-                        myLeaveApplications = res.body().orEmpty()
+                if (res.isSuccessful) {
+                    val remote = res.body().orEmpty()
+                    DeviceCacheStore.default.write(cacheKey, remote)
+                    withContext(Dispatchers.Main) {
+                        isLoading = false
+                        if (myLeaveApplications != remote) {
+                            myLeaveApplications = remote
+                        }
+                    }
+                } else {
+                    withContext(Dispatchers.Main) {
+                        if (shouldShowSkeleton) isLoading = false
                     }
                 }
             } catch (_: Exception) {
                 withContext(Dispatchers.Main) {
-                    if (showSkeleton) isLoading = false
+                    if (shouldShowSkeleton) isLoading = false
                 }
             }
         }
     }
 
     fun submitLeaveApplication(fromDate: String, toDate: String, reason: String) {
-        if (!SessionManager.default.isLoggedIn) return
+        val user = SessionManager.default.currentUser ?: return
+        if (user.isSemesterPaused()) {
+            message = "Semester ended — leave submissions are paused until the next semester starts."
+            return
+        }
         isSubmitting = true
         message = null
         viewModelScope.launch(Dispatchers.IO) {
@@ -117,6 +150,7 @@ class LeaveViewModel : ViewModel() {
                         if (created != null) {
                             // Insert immediately so the card animates in without flashing loading skeletons.
                             myLeaveApplications = listOf(created) + myLeaveApplications.filterNot { it.id == created.id }
+                            DeviceCacheStore.default.writeAsync(myLeaveCacheKey(), myLeaveApplications)
                             fetchMyLeaveApplications(showSkeleton = false)
                         } else {
                             fetchMyLeaveApplications(showSkeleton = myLeaveApplications.isEmpty())
@@ -155,9 +189,11 @@ class LeaveViewModel : ViewModel() {
                 withContext(Dispatchers.Main) {
                     isCancelling = false
                     if (res.isSuccessful || res.code() == 404) {
+                        DeviceCacheStore.default.writeAsync(myLeaveCacheKey(), myLeaveApplications)
                         fetchMyLeaveApplications(showSkeleton = false)
                     } else {
                         myLeaveApplications = previous
+                        message = detailOrFallback(res.errorBody()?.string(), "Could not cancel application")
                     }
                 }
             } catch (_: Exception) {
@@ -181,11 +217,26 @@ class LeaveViewModel : ViewModel() {
         isReviewing = false
     }
 
-    fun loadDepartmentLeaveApplications() {
+    fun loadDepartmentLeaveApplications(preserveMessage: Boolean = false) {
         if (!SessionManager.default.isLoggedIn) return
-        isLoadingDept = true
-        deptMessage = null
+        val cacheKey = deptLeaveCacheKey()
+        val shouldShowSkeleton = departmentLeaveApplications.isEmpty()
+        isLoadingDept = shouldShowSkeleton
+        if (!preserveMessage) {
+            deptMessage = null
+        }
         viewModelScope.launch(Dispatchers.IO) {
+            if (departmentLeaveApplications.isEmpty()) {
+                val cached = DeviceCacheStore.default.readList<LeaveApplicationResponse>(cacheKey)
+                if (!cached.isNullOrEmpty()) {
+                    withContext(Dispatchers.Main) {
+                        if (departmentLeaveApplications.isEmpty()) {
+                            departmentLeaveApplications = cached
+                            isLoadingDept = false
+                        }
+                    }
+                }
+            }
             try {
                 val res = api.getDepartmentLeaveApplications()
                 if (res.code() == 401) {
@@ -193,25 +244,38 @@ class LeaveViewModel : ViewModel() {
                     withContext(Dispatchers.Main) { isLoadingDept = false }
                     return@launch
                 }
-                withContext(Dispatchers.Main) {
-                    isLoadingDept = false
-                    if (res.isSuccessful) {
-                        departmentLeaveApplications = res.body().orEmpty()
-                    } else {
+                if (res.isSuccessful) {
+                    val remote = res.body().orEmpty()
+                    DeviceCacheStore.default.write(cacheKey, remote)
+                    withContext(Dispatchers.Main) {
+                        isLoadingDept = false
+                        if (departmentLeaveApplications != remote) {
+                            departmentLeaveApplications = remote
+                        }
+                    }
+                } else {
+                    withContext(Dispatchers.Main) {
+                        isLoadingDept = false
                         deptMessage = detailOrFallback(res.errorBody()?.string(), "Could not load leave requests")
                     }
                 }
             } catch (_: Exception) {
                 withContext(Dispatchers.Main) {
                     isLoadingDept = false
-                    deptMessage = "Could not load leave requests"
+                    if (departmentLeaveApplications.isEmpty()) {
+                        deptMessage = "Could not load leave requests"
+                    }
                 }
             }
         }
     }
 
     fun reviewLeaveApplication(applicationId: String, decision: String, comment: String? = null) {
-        if (!SessionManager.default.isLoggedIn) return
+        val user = SessionManager.default.currentUser ?: return
+        if (user.isSemesterPaused()) {
+            deptMessage = "Semester ended — leave approvals are paused until the next semester starts."
+            return
+        }
         isReviewing = true
         deptMessage = null
         viewModelScope.launch(Dispatchers.IO) {
@@ -232,7 +296,13 @@ class LeaveViewModel : ViewModel() {
                     isReviewing = false
                     if (res.isSuccessful) {
                         deptMessage = if (decision == "APPROVED") "Leave approved" else "Leave rejected"
-                        loadDepartmentLeaveApplications()
+                        res.body()?.let { updated ->
+                            departmentLeaveApplications = departmentLeaveApplications.map {
+                                if (it.id == updated.id) updated else it
+                            }
+                            DeviceCacheStore.default.writeAsync(deptLeaveCacheKey(), departmentLeaveApplications)
+                        }
+                        loadDepartmentLeaveApplications(preserveMessage = true)
                     } else {
                         deptMessage = detailOrFallback(res.errorBody()?.string(), "Could not review application")
                     }
@@ -244,5 +314,10 @@ class LeaveViewModel : ViewModel() {
                 }
             }
         }
+    }
+
+    companion object {
+        private const val CACHE_KEY_MY_LEAVE = "leave_my_applications"
+        private const val CACHE_KEY_DEPT_LEAVE = "leave_department_applications"
     }
 }

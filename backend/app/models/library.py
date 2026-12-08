@@ -2,7 +2,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Optional
 
-from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Integer, String, Text
+from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Index, Integer, String, Text, UniqueConstraint
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -14,9 +14,12 @@ class Book(Base):
     __tablename__ = "books"
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    college_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("colleges.id"), nullable=True, index=True
+    )
     title: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
     author: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
-    isbn: Mapped[str] = mapped_column(String(32), unique=True, nullable=False)
+    isbn: Mapped[str] = mapped_column(String(32), nullable=False)
     category: Mapped[str] = mapped_column(String(50), nullable=False, index=True)
     total_copies: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     available_copies: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
@@ -29,6 +32,7 @@ class Book(Base):
     )
 
     __table_args__ = (
+        UniqueConstraint("college_id", "isbn", name="uq_books_college_isbn"),
         CheckConstraint(
             "available_copies >= 0 AND available_copies <= total_copies",
             name="ck_books_copies",
@@ -41,6 +45,9 @@ class BookReservation(Base):
     __tablename__ = "book_reservations"
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    college_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("colleges.id"), nullable=True, index=True
+    )
     book_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), ForeignKey("books.id", ondelete="CASCADE"), nullable=False, index=True
     )

@@ -317,7 +317,8 @@ fun PokemonTrainerCard(
         Color(0xFF8B5CF6)  // 8: Earth / Violet
     )
 
-    val currentSem = user?.semester ?: if (user != null) 4 else 0
+    val totalSemesters = (user?.collegeConfig?.semesterCountFor(user.program) ?: 8).coerceIn(1, 12)
+    val currentSem = (user?.semester ?: if (user != null) minOf(4, totalSemesters) else 0)
     val primaryRole = user?.primaryRole
     val roleTitle = when {
         user == null -> null
@@ -472,9 +473,9 @@ fun PokemonTrainerCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                (1..8).forEach { sem ->
+                (1..totalSemesters).forEach { sem ->
                     val isEarned = sem <= currentSem
-                    val badgeColor = gymBadgeColors[sem - 1]
+                    val badgeColor = gymBadgeColors[(sem - 1) % gymBadgeColors.size]
 
                     Box(
                         modifier = Modifier

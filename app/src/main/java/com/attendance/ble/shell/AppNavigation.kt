@@ -24,23 +24,29 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.viewmodel.compose.viewModel as composeViewModel
 import com.college.core.model.SessionState
 import com.college.core.network.SessionManager
+import com.college.core.network.repository.CollegeRepository
 import com.college.feature.attendance.AttendanceDashboardCard
 import com.college.feature.attendance.AttendanceScreen
 import com.college.feature.attendance.AttendanceScreenCallbacks
 import com.college.feature.attendance.StudentAttendanceHeatmapScreen
 import com.college.feature.attendance.viewmodel.AttendanceViewModel
 import com.college.feature.attendance.viewmodel.TeacherViewMode
+import com.college.feature.attendance.viewmodel.clearTermScopedState
 import com.college.feature.leave.HodLeavePortalScreen
 import com.college.feature.leave.LeaveApplicationScreen
 import com.college.feature.leave.viewmodel.LeaveViewModel
 import com.college.feature.library.LibraryDashboardCard
 import com.college.feature.library.LibraryScreen
+import com.college.feature.library.viewmodel.LibraryCatalogStore
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 // Shell navigation routing between dashboard and feature screens
 @Composable
 fun AppNavigation(
     viewModel: AttendanceViewModel,
-    callbacks: AttendanceScreenCallbacks
+    callbacks: AttendanceScreenCallbacks,
+    onShareFile: (content: String, fileName: String, mimeType: String, subject: String, chooserTitle: String) -> Unit = { _, _, _, _, _ -> }
 ) {
     val leaveViewModel: LeaveViewModel = composeViewModel()
     var destination by rememberSaveable {
@@ -48,10 +54,28 @@ fun AppNavigation(
     }
     val sessionState by SessionManager.default.state.collectAsState()
     val user = (sessionState as? SessionState.Authenticated)?.user
+    var lastObservedTermId by rememberSaveable { mutableStateOf<String?>(null) }
 
     LaunchedEffect(user?.id) {
         if (user == null) {
             leaveViewModel.clearState()
+            LibraryCatalogStore.clearCache()
+            lastObservedTermId = null
+        } else {
+            withContext(Dispatchers.IO) {
+                CollegeRepository.default.refreshMyCollegeAndSyncSession()
+            }
+        }
+    }
+
+    LaunchedEffect(user?.activeTermId) {
+        val currentTermId = user?.activeTermId
+        if (user != null && currentTermId != null) {
+            if (lastObservedTermId != null && lastObservedTermId != currentTermId) {
+                viewModel.clearTermScopedState()
+                leaveViewModel.clearState()
+            }
+            lastObservedTermId = currentTermId
         }
     }
 
@@ -60,8 +84,16 @@ fun AppNavigation(
         user != null -> if (destination == Destination.AUTH) Destination.HOME else destination
         destination == Destination.ATTENDANCE || destination == Destination.MY_ATTENDANCE ||
         destination == Destination.LIBRARY || destination == Destination.LEAVE ||
-        destination == Destination.LEAVE_APPROVALS -> Destination.AUTH
+        destination == Destination.LEAVE_APPROVALS || destination == Destination.PAST_SEMESTERS -> Destination.AUTH
         else -> destination
+    }
+
+    LaunchedEffect(user?.id, effectiveDestination) {
+        if (user != null && effectiveDestination == Destination.HOME) {
+            withContext(Dispatchers.IO) {
+                CollegeRepository.default.refreshMyCollegeAndSyncSession()
+            }
+        }
     }
 
     // Non-overlapping iOS-style span transition: outgoing screen clears completely first (90ms)
@@ -144,6 +176,7 @@ fun AppNavigation(
                                 route == AttendanceDashboardCard.MY_ATTENDANCE_ROUTE -> Destination.MY_ATTENDANCE
                                 route == "leave_application" -> Destination.LEAVE
                                 route == "leave_approvals" -> Destination.LEAVE_APPROVALS
+                                route == "past_semesters" -> Destination.PAST_SEMESTERS
                                 else -> Destination.HOME
                             }
                         },
@@ -205,7 +238,8 @@ fun AppNavigation(
                         viewModel = viewModel,
                         callbacks = callbacks,
                         onBack = handleBack,
-                        leaveViewModel = leaveViewModel
+                        leaveViewModel = leaveViewModel,
+                        onOpenPastSemesters = { destination = Destination.PAST_SEMESTERS }
                     )
                 } else {
                     destination = Destination.HOME
@@ -271,9 +305,22 @@ fun AppNavigation(
                 } else {
                     destination = Destination.HOME
                 }
+
+                Destination.PAST_SEMESTERS -> if (user != null) {
+                    BackHandler(enabled = effectiveDestination == Destination.PAST_SEMESTERS) {
+                        destination = Destination.HOME
+                    }
+                    PastSemestersScreen(
+                        user = user,
+                        onBack = { destination = Destination.HOME },
+                        onShareExport = onShareFile
+                    )
+                } else {
+                    destination = Destination.HOME
+                }
             }
         }
     }
 }
 
-private enum class Destination { HOME, AUTH, ATTENDANCE, MY_ATTENDANCE, LIBRARY, LEAVE, LEAVE_APPROVALS }
+private enum class Destination { HOME, AUTH, ATTENDANCE, MY_ATTENDANCE, LIBRARY, LEAVE, LEAVE_APPROVALS, PAST_SEMESTERS }

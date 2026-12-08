@@ -10,6 +10,10 @@ from typing import Optional
 from sqlalchemy import and_, case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.academic import (
+    derive_short_device_key as derive_short_device_key_local,
+    program_key as _program_key,
+)
 from app.models.attendance import AttendanceRecord, AttendanceSession, Course, LeaveApplication, User
 from app.services.face_engine import face_registry
 from app.services.graph_engine import audit_classroom_mesh
@@ -20,7 +24,7 @@ logger = logging.getLogger(__name__)
 RSSI_CUTOFF_DEFAULT = -86
 RSSI_CUTOFF_MIN = -86
 RSSI_CUTOFF_MAX = -78
-_GRAPH_ONLY_METHODS = {"NONE", "BELOW_THRESHOLD", "MESH_UNANCHORED"}
+_GRAPH_ONLY_METHODS = {"NONE", "BELOW_THRESHOLD", "MESH_UNANCHORED", "AMBIGUOUS_ANCHOR"}
 
 
 def clamp_rssi_cutoff(value: Optional[int]) -> int:
@@ -159,20 +163,6 @@ def _aware(dt: Optional[datetime]) -> Optional[datetime]:
     return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
 
 
-def derive_short_device_key_local(canonical: str) -> str:
-    # Mirror router/app derivation to avoid circular imports.
-    import hashlib
-    src = (canonical or "").strip().upper()
-    if not src:
-        return "000000"
-    digest = hashlib.sha256(src.encode("utf-8")).hexdigest().upper()
-    return digest[:6]
-
-
-def _program_key(value: Optional[str]) -> str:
-    return "".join(ch for ch in (value or "").upper() if ch.isalnum())
-
-
 async def _get_audit_lock(session_id: str) -> asyncio.Lock:
     async with _audit_locks_guard:
         lock = _audit_locks.get(session_id)
@@ -269,13 +259,14 @@ async def _load_eligible_roster(session_obj: AttendanceSession, db: AsyncSession
     program = (session_obj.eligibility_program or "").strip()
     if semester is None or not program:
         return []
-    candidates = await db.execute(
-        select(User.id, User.roll_number, User.program).where(
-            User.semester == semester,
-            User.is_active.is_(True),
-            User.role == "STUDENT",
-        )
+    stmt = select(User.id, User.roll_number, User.program).where(
+        User.semester == semester,
+        User.is_active.is_(True),
+        User.role == "STUDENT",
     )
+    if session_obj.college_id is not None:
+        stmt = stmt.where(User.college_id == session_obj.college_id)
+    candidates = await db.execute(stmt)
     prog_key = _program_key(program)
     return [
         _EligibleStudent(id=uid, roll_number=roll)
@@ -304,12 +295,17 @@ async def _apply_leave_overlay(
     coverage = [and_(LeaveApplication.from_date <= session_date, LeaveApplication.to_date >= session_date)]
     if session_date_ist != session_date:
         coverage.append(and_(LeaveApplication.from_date <= session_date_ist, LeaveApplication.to_date >= session_date_ist))
+    leave_filters = [
+        LeaveApplication.student_id.in_(roster_ids),
+        LeaveApplication.status == "APPROVED",
+        or_(*coverage),
+    ]
+    if session_obj.college_id is not None:
+        leave_filters.append(LeaveApplication.college_id == session_obj.college_id)
+    if session_obj.term_id is not None:
+        leave_filters.append(LeaveApplication.term_id == session_obj.term_id)
     leave_res = await db.execute(
-        select(LeaveApplication).where(
-            LeaveApplication.student_id.in_(roster_ids),
-            LeaveApplication.status == "APPROVED",
-            or_(*coverage),
-        ).order_by(LeaveApplication.created_at)
+        select(LeaveApplication).where(*leave_filters).order_by(LeaveApplication.created_at)
     )
     leave_by_student: dict[uuid.UUID, LeaveApplication] = {}
     for lr in leave_res.scalars().all():

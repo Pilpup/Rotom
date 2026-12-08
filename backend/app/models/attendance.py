@@ -17,13 +17,16 @@ class User(Base):
     __tablename__ = "users"
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    email: Mapped[str] = mapped_column(String(255), unique=True, nullable=False, index=True)
+    college_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("colleges.id"), nullable=True, index=True
+    )
+    email: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
     hashed_password: Mapped[str] = mapped_column(String(255), nullable=False)
     full_name: Mapped[str] = mapped_column(String(120), nullable=False)
-    roll_number: Mapped[Optional[str]] = mapped_column(String(50), unique=True, nullable=True, index=True)
+    roll_number: Mapped[Optional[str]] = mapped_column(String(50), nullable=True, index=True)
     role: Mapped[str] = mapped_column(String(50), default="STUDENT")
     department: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
-    program: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)
+    program: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
     semester: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     section: Mapped[Optional[str]] = mapped_column(String(10), nullable=True)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
@@ -34,6 +37,11 @@ class User(Base):
     token_version: Mapped[int] = mapped_column(Integer, default=0, nullable=False, server_default="0")
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
+    )
+
+    __table_args__ = (
+        UniqueConstraint("college_id", "email", name="uq_users_college_email"),
+        UniqueConstraint("college_id", "roll_number", name="uq_users_college_roll"),
     )
 
 
@@ -69,10 +77,16 @@ class Course(Base):
     __tablename__ = "courses"
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    course_code: Mapped[str] = mapped_column(String(30), unique=True, nullable=False)
+    college_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("colleges.id"), nullable=True, index=True
+    )
+    term_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("academic_terms.id"), nullable=True, index=True
+    )
+    course_code: Mapped[str] = mapped_column(String(30), nullable=False)
     course_name: Mapped[str] = mapped_column(String(200), nullable=False)
     teacher_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id"), nullable=True)
-    program: Mapped[Optional[str]] = mapped_column(String(30), default="B.Tech", nullable=True)
+    program: Mapped[Optional[str]] = mapped_column(String(50), default="B.Tech", nullable=True)
     department: Mapped[Optional[str]] = mapped_column(String(100), default="Computer Science & Engineering", nullable=True)
     semester: Mapped[Optional[int]] = mapped_column(Integer, default=1, nullable=True)
     category: Mapped[Optional[str]] = mapped_column(String(20), default="DC", nullable=True)
@@ -89,11 +103,13 @@ class Course(Base):
     )
 
     __table_args__ = (
+        UniqueConstraint("college_id", "term_id", "course_code", name="uq_courses_college_term_code"),
         Index("ix_courses_dept_sem", "department", "semester"),
+        Index("ix_courses_college_term", "college_id", "term_id"),
     )
 
     units: Mapped[list["CourseUnit"]] = relationship(
-        back_populates="course", cascade="all, delete-orphan", lazy="selectin"
+        back_populates="course", cascade="all, delete-orphan", lazy="select"
     )
 
 
@@ -118,7 +134,7 @@ class CourseUnit(Base):
 
     course: Mapped["Course"] = relationship(back_populates="units")
     topics: Mapped[list["UnitTopic"]] = relationship(
-        back_populates="unit", cascade="all, delete-orphan", lazy="selectin"
+        back_populates="unit", cascade="all, delete-orphan", lazy="select"
     )
 
 
@@ -148,6 +164,12 @@ class AttendanceSession(Base):
     __tablename__ = "attendance_sessions"
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    college_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("colleges.id"), nullable=True, index=True
+    )
+    term_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("academic_terms.id"), nullable=True, index=True
+    )
     course_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("courses.id"))
     teacher_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id"))
     session_token: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
@@ -157,7 +179,7 @@ class AttendanceSession(Base):
     # Eligibility snapshot ("what class is this session FOR") set once at
     # creation from the teacher's selection or the course row. The student
     # gate compares in-memory at submit — no per-check-in joins.
-    eligibility_program: Mapped[Optional[str]] = mapped_column(String(30), nullable=True)
+    eligibility_program: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
     eligibility_department: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
     eligibility_semester: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     class_type: Mapped[Optional[str]] = mapped_column(String(30), nullable=True)
@@ -188,14 +210,10 @@ class AttendanceSession(Base):
     __table_args__ = (
         Index("ix_attendance_sessions_teacher_started", "teacher_id", "started_at"),
         Index("ix_attendance_sessions_course_started", "course_id", "started_at"),
-        # R-concurrency: the M2 pre-insert token-conflict check is
-        # SELECT-then-INSERT — two simultaneous creates with the same token
-        # both passed the SELECT and both committed, leaving two ACTIVE
-        # sessions that newest-wins resolution cross-routes. The partial
-        # unique index makes the DB the referee; the create route maps the
-        # resulting IntegrityError to the same 409.
+        Index("ix_sessions_college_term_started", "college_id", "term_id", "started_at"),
         Index(
             "uq_active_session_token",
+            "college_id",
             "session_token",
             unique=True,
             sqlite_where=text("status = 'ACTIVE'"),
@@ -217,7 +235,7 @@ class AttendanceRecord(Base):
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     session_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("attendance_sessions.id")
+        UUID(as_uuid=True), ForeignKey("attendance_sessions.id", ondelete="CASCADE")
     )
     student_id: Mapped[Optional[uuid.UUID]] = mapped_column(
         UUID(as_uuid=True), ForeignKey("users.id"), nullable=True
@@ -252,31 +270,6 @@ class AttendanceRecord(Base):
     session: Mapped["AttendanceSession"] = relationship(back_populates="records")
 
 
-# Staging buffer table for client peer reports during active discovery
-class SessionSubmission(Base):
-    __tablename__ = "session_submissions"
-
-    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    session_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("attendance_sessions.id", ondelete="CASCADE"), index=True, nullable=False
-    )
-    student_id: Mapped[Optional[uuid.UUID]] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
-    )
-    device_key: Mapped[str] = mapped_column(String(50), nullable=False)
-    reported_neighbors: Mapped[list] = mapped_column(
-        JSON().with_variant(JSONB, "postgresql"), default=list
-    )
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
-    )
-
-    __table_args__ = (
-        UniqueConstraint("session_id", "device_key", name="uq_session_submission_device"),
-    )
-
-
-# Short-lived one-time password record for authentication and registration
 class FaceEnrollment(Base):
     __tablename__ = "face_enrollments"
 
@@ -325,6 +318,9 @@ class EmailOTP(Base):
     __tablename__ = "email_otps"
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    college_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("colleges.id"), nullable=True, index=True
+    )
     email: Mapped[str] = mapped_column(String(255), index=True, nullable=False)
     otp_code: Mapped[str] = mapped_column(String(10), nullable=False)
     purpose: Mapped[str] = mapped_column(String(30), nullable=False)
@@ -348,6 +344,12 @@ class LeaveApplication(Base):
     __tablename__ = "leave_applications"
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    college_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("colleges.id"), nullable=True, index=True
+    )
+    term_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("academic_terms.id"), nullable=True, index=True
+    )
     student_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), ForeignKey("users.id"), nullable=False
     )
@@ -370,6 +372,7 @@ class LeaveApplication(Base):
     __table_args__ = (
         Index("ix_leave_apps_dept_status", "department", "status"),
         Index("ix_leave_apps_student_created", "student_id", "created_at"),
+        Index("ix_leave_college_term_status", "college_id", "term_id", "status"),
         # Declared in the ORM so Base.metadata.create_all (which runs BEFORE
         # POSTGRES_SCHEMA_SYNC_BLOCK) produces the same guarded table the sync
         # block's CREATE TABLE IF NOT EXISTS expects — on a fresh Postgres DB

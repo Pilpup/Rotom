@@ -4,13 +4,20 @@ import uuid
 from datetime import datetime, timezone
 from typing import List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from app.core.college import get_college_for_user, require_open_semester
+from app.core.http_cache import conditional_json_response
 from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.academic import (
+    department_aliases as _department_aliases,
+    normalize_department_upper as _normalize_department,
+)
 from app.core.security import require_student, require_teacher
 from app.database import get_db
 from app.models.attendance import LeaveApplication, User
+from app.models.college import AcademicTerm
 from app.schemas.leave import (
     LeaveApplicationResponse,
     LeaveCreateRequest,
@@ -18,107 +25,6 @@ from app.schemas.leave import (
 )
 
 router = APIRouter(prefix="/leave", tags=["Leave"])
-
-
-# Departments are stored uppercased so queue matching (student -> HOD) is exact
-def _normalize_department(raw: Optional[str]) -> str:
-    return (raw or "").strip().upper()
-
-
-_DEPARTMENT_ALIAS_GROUPS: tuple[frozenset[str], ...] = (
-    frozenset({
-        "CSE",
-        "CS",
-        "C.S.E.",
-        "C.S.E",
-        "C.S.",
-        "COMPUTER SCIENCE",
-        "COMPUTER SCIENCE & ENGINEERING",
-        "COMPUTER SCIENCE AND ENGINEERING",
-        "B-TECH CSE",
-        "B.TECH CSE",
-        "B-TECH COMPUTER SCIENCE",
-        "B.TECH COMPUTER SCIENCE",
-    }),
-    frozenset({
-        "IT",
-        "I.T.",
-        "I.T",
-        "INFORMATION TECHNOLOGY",
-        "B-TECH IT",
-        "B.TECH IT",
-        "B-TECH INFORMATION TECHNOLOGY",
-    }),
-    frozenset({
-        "ECE",
-        "E.C.E.",
-        "E.C.E",
-        "ELECTRONICS & COMMUNICATION",
-        "ELECTRONICS AND COMMUNICATION",
-        "ELECTRONICS & COMMUNICATION ENGINEERING",
-        "ELECTRONICS AND COMMUNICATION ENGINEERING",
-        "B-TECH ECE",
-        "B.TECH ECE",
-    }),
-    frozenset({
-        "ME",
-        "M.E.",
-        "M.E",
-        "MECHANICAL",
-        "MECHANICAL ENGINEERING",
-        "B-TECH ME",
-        "B.TECH ME",
-    }),
-    frozenset({
-        "CE",
-        "C.E.",
-        "C.E",
-        "CIVIL",
-        "CIVIL ENGINEERING",
-        "B-TECH CE",
-        "B.TECH CE",
-    }),
-    frozenset({
-        "EE",
-        "E.E.",
-        "E.E",
-        "ELECTRICAL",
-        "ELECTRICAL ENGINEERING",
-        "B-TECH EE",
-        "B.TECH EE",
-    }),
-    frozenset({
-        "EEE",
-        "E.E.E.",
-        "E.E.E",
-        "ELECTRICAL & ELECTRONICS",
-        "ELECTRICAL AND ELECTRONICS",
-        "ELECTRICAL & ELECTRONICS ENGINEERING",
-    }),
-    frozenset({
-        "BCA",
-        "B.C.A",
-        "B.C.A.",
-        "COMPUTER APPLICATIONS",
-    }),
-    frozenset({
-        "MCA",
-        "M.C.A",
-        "M.C.A.",
-    }),
-)
-_DEPARTMENT_ALIAS_LOOKUP: dict[str, frozenset[str]] = {
-    alias: group for group in _DEPARTMENT_ALIAS_GROUPS for alias in group
-}
-
-
-# Resolves all canonical aliases for a department so "Computer Science" students
-# appear cleanly in "CSE" / "Computer Science & Engineering" HOD queues.
-def _department_aliases(raw: Optional[str]) -> set[str]:
-    norm = _normalize_department(raw)
-    if not norm:
-        return set()
-    return set(_DEPARTMENT_ALIAS_LOOKUP.get(norm, {norm}))
 
 
 # Serializes a LeaveApplication row. The v2 contract names (user_id /
@@ -170,6 +76,9 @@ async def submit_leave_application(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_student),
 ):
+    college = await get_college_for_user(db, current_user)
+    require_open_semester(college)
+
     department = _normalize_department(current_user.department)
     if not department:
         raise HTTPException(
@@ -180,6 +89,8 @@ async def submit_leave_application(
     overlapping = await db.execute(
         select(LeaveApplication)
         .where(
+            LeaveApplication.college_id == college.id,
+            LeaveApplication.term_id == college.active_term_id,
             LeaveApplication.student_id == current_user.id,
             LeaveApplication.status.in_(["PENDING", "APPROVED"]),
             LeaveApplication.from_date <= payload.to_date,
@@ -202,6 +113,8 @@ async def submit_leave_application(
         )
 
     application = LeaveApplication(
+        college_id=college.id,
+        term_id=college.active_term_id,
         student_id=current_user.id,
         department=department,
         from_date=payload.from_date,
@@ -218,12 +131,33 @@ async def submit_leave_application(
 # The reviewer joins in so the tracker can show WHO decided.
 @router.get("/applications/mine", response_model=List[LeaveApplicationResponse])
 async def list_my_leave_applications(
+    request: Request,
+    term_id: Optional[uuid.UUID] = Query(default=None),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_student),
 ):
+    college = await get_college_for_user(db, current_user)
+    target_term_id = term_id or college.active_term_id
+    if target_term_id is None:
+        return conditional_json_response(request, [], List[LeaveApplicationResponse])
+    if term_id is not None:
+        term_ok = (
+            await db.execute(
+                select(AcademicTerm.id).where(
+                    AcademicTerm.id == term_id, AcademicTerm.college_id == college.id
+                )
+            )
+        ).scalars().first()
+        if not term_ok:
+            raise HTTPException(status_code=404, detail="Semester not found for your college")
+
     res = await db.execute(
         select(LeaveApplication)
-        .where(LeaveApplication.student_id == current_user.id)
+        .where(
+            LeaveApplication.college_id == college.id,
+            LeaveApplication.term_id == target_term_id,
+            LeaveApplication.student_id == current_user.id,
+        )
         .order_by(LeaveApplication.created_at.desc())
         .limit(200)
     )
@@ -236,7 +170,7 @@ async def list_my_leave_applications(
         res_reviewers = await db.execute(select(User).where(User.id.in_(reviewer_ids)))
         reviewers = {u.id: u for u in res_reviewers.scalars().all()}
 
-    return [
+    payload = [
         _serialize_application(
             app_obj,
             current_user,
@@ -245,12 +179,15 @@ async def list_my_leave_applications(
         )
         for app_obj in applications
     ]
+    return conditional_json_response(request, payload, List[LeaveApplicationResponse])
 
 
 # Department queue for the HOD (and DEVELOPER acting as HOD). All leave
 # applications are reviewed by the department HOD (not by regular teachers).
 @router.get("/applications", response_model=List[LeaveApplicationResponse])
 async def list_department_leave_applications(
+    request: Request,
+    term_id: Optional[uuid.UUID] = Query(default=None),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_teacher),
 ):
@@ -260,6 +197,21 @@ async def list_department_leave_applications(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Only the HOD can view leave applications",
         )
+    college = await get_college_for_user(db, current_user)
+    target_term_id = term_id or college.active_term_id
+    if target_term_id is None:
+        return conditional_json_response(request, [], List[LeaveApplicationResponse])
+    if term_id is not None:
+        term_ok = (
+            await db.execute(
+                select(AcademicTerm.id).where(
+                    AcademicTerm.id == term_id, AcademicTerm.college_id == college.id
+                )
+            )
+        ).scalars().first()
+        if not term_ok:
+            raise HTTPException(status_code=404, detail="Semester not found for your college")
+
     department = _normalize_department(current_user.department)
     if not department and user_role != "DEVELOPER":
         raise HTTPException(
@@ -269,6 +221,10 @@ async def list_department_leave_applications(
     query = (
         select(LeaveApplication, User)
         .join(User, User.id == LeaveApplication.student_id)
+        .where(
+            LeaveApplication.college_id == college.id,
+            LeaveApplication.term_id == target_term_id,
+        )
         .order_by(LeaveApplication.created_at.desc())
         .limit(200)
     )
@@ -279,10 +235,11 @@ async def list_department_leave_applications(
         query = query.where(LeaveApplication.department.in_(_department_aliases(department)))
 
     res = await db.execute(query)
-    return [
+    payload = [
         _serialize_application(app_obj, student, can_review=True)
         for app_obj, student in res.all()
     ]
+    return conditional_json_response(request, payload, List[LeaveApplicationResponse])
 
 
 # Student withdrawal / cleanup: allowed for pending, approved, or rejected requests
@@ -296,13 +253,25 @@ async def cancel_leave_application(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_student),
 ):
+    college = await get_college_for_user(db, current_user)
+    require_open_semester(college)
     app_obj = (
-        await db.execute(select(LeaveApplication).where(LeaveApplication.id == application_id))
+        await db.execute(
+            select(LeaveApplication).where(
+                LeaveApplication.id == application_id,
+                LeaveApplication.college_id == college.id,
+            )
+        )
     ).scalars().first()
     if not app_obj:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Leave application not found",
+        )
+    if app_obj.term_id != college.active_term_id:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Archived semester leave applications cannot be cancelled",
         )
     if app_obj.student_id != current_user.id:
         raise HTTPException(
@@ -352,13 +321,25 @@ async def review_leave_application(
             detail="Set your department to review leave applications",
         )
 
+    college = await get_college_for_user(db, current_user)
+    require_open_semester(college)
     app_obj = (
-        await db.execute(select(LeaveApplication).where(LeaveApplication.id == application_id))
+        await db.execute(
+            select(LeaveApplication).where(
+                LeaveApplication.id == application_id,
+                LeaveApplication.college_id == college.id,
+            )
+        )
     ).scalars().first()
     if not app_obj:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Leave application not found",
+        )
+    if app_obj.term_id != college.active_term_id:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Archived semester leave applications cannot be reviewed",
         )
     if (
         user_role != "DEVELOPER"

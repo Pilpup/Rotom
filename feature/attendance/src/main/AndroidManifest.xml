@@ -1,19 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <!-- Hardware requirements: BLE is mandatory; camera and mic are optional so app isn't hidden on Play Store -->
+    <!-- Hardware requirements: BLE is mandatory; camera is optional so app isn't hidden on Play Store -->
     <uses-feature android:name="android.hardware.bluetooth_le" android:required="true" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-feature android:name="android.hardware.camera.front" android:required="false" />
     <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />
-    <!-- [ULTRASONIC-DISABLED] Mic not required while ultrasonic proximity is disabled. -->
-    <!-- <uses-feature android:name="android.hardware.microphone" android:required="false" /> -->
 
     <!-- Camera for face capture in reflex challenge -->
     <uses-permission android:name="android.permission.CAMERA" />
-
-    <!-- [ULTRASONIC-DISABLED] Mic permission not requested while ultrasonic proximity is disabled. -->
-    <!-- <uses-permission android:name="android.permission.RECORD_AUDIO" /> -->
 
     <!-- Bluetooth permissions for Android 12+ (API 31+) -->
     <!-- neverForLocation allows BLE scanning without prompting for GPS permission -->

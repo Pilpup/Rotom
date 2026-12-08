@@ -37,6 +37,7 @@ import com.college.core.model.User
 import com.college.core.network.model.RegisterRequest
 import com.college.core.ui.components.CollapsingHeaderScaffold
 import com.college.core.ui.components.GlassDivider
+import com.college.core.ui.components.GlassGlowButton
 import com.college.core.ui.components.GlassPullToRefreshContainer
 import com.college.core.ui.components.GlassSurface
 import com.college.core.ui.components.TopDangerAmbientOverlay
@@ -67,12 +68,21 @@ fun AttendanceScreen(
     viewModel: AttendanceViewModel,
     callbacks: AttendanceScreenCallbacks,
     onBack: () -> Unit,
-    leaveViewModel: LeaveViewModel? = null
+    leaveViewModel: LeaveViewModel? = null,
+    onOpenPastSemesters: (() -> Unit)? = null
 ) {
     val isTeacherPrivileged = user.canTakeAttendance()
 
     // Student attendance portal
     if (user.hasRole(Role.STUDENT) && !user.canTakeAttendance()) {
+        if (user.isSemesterPaused()) {
+            SemesterPausedAttendanceView(
+                user = user,
+                onBack = onBack,
+                onOpenPastSemesters = onOpenPastSemesters
+            )
+            return
+        }
         if (viewModel.showAuthDialog) {
             AuthServerDialog(
                 isLoggedIn = viewModel.isLoggedIn,
@@ -329,6 +339,17 @@ fun AttendanceScreen(
                             .padding(horizontal = 16.dp)
                     ) {
             when {
+                isTeacherPrivileged && user.isSemesterPaused() && viewModel.teacherViewMode == TeacherViewMode.TAKE_ATTENDANCE -> {
+                    SemesterPausedCardContent(
+                        user = user,
+                        onOpenPastSemesters = onOpenPastSemesters,
+                        onOpenOlderSessions = {
+                            viewModel.teacherViewMode = TeacherViewMode.OLDER_SESSIONS
+                            viewModel.loadSessionHistory()
+                        }
+                    )
+                }
+
                 isTeacherPrivileged -> {
                     // Refresh courses whenever entering teacher view
                     LaunchedEffect(Unit) {
@@ -815,4 +836,118 @@ private fun AuthServerDialog(
             }
         }
     )
+}
+
+@Composable
+private fun SemesterPausedAttendanceView(
+    user: User,
+    onBack: () -> Unit,
+    onOpenPastSemesters: (() -> Unit)?
+) {
+    BackHandler { onBack() }
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxSize()
+            .systemBarsPadding()
+    ) {
+        val viewingAreaHeight = (maxHeight * 0.28f).coerceIn(180.dp, 250.dp)
+        val headerState = rememberCollapsingHeaderState(
+            expandedHeight = viewingAreaHeight,
+            collapsedHeight = 56.dp
+        )
+        CollapsingHeaderScaffold(
+            title = "Attendance",
+            state = headerState,
+            onBack = onBack,
+            collapsedHeight = 56.dp
+        ) { headerSpacerHeight ->
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 16.dp)
+            ) {
+                Spacer(modifier = Modifier.height(headerSpacerHeight))
+                SemesterPausedCardContent(
+                    user = user,
+                    onOpenPastSemesters = onOpenPastSemesters,
+                    onOpenOlderSessions = null
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SemesterPausedCardContent(
+    user: User,
+    onOpenPastSemesters: (() -> Unit)?,
+    onOpenOlderSessions: (() -> Unit)?
+) {
+    val colors = AppTheme.colors
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        GlassSurface(
+            shape = RoundedCornerShape(22.dp),
+            border = BorderStroke(1.dp, colors.warningAmber.copy(alpha = 0.5f)),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier.padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = "Semester Break",
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = colors.warningAmber
+                )
+                Text(
+                    text = "${user.activeTermName ?: "The active semester"} at ${user.collegeName ?: "your college"} has ended. Taking and submitting attendance is paused until your college starts the next semester.",
+                    fontSize = 14.sp,
+                    color = colors.textPrimary,
+                    lineHeight = 20.sp
+                )
+                Text(
+                    text = "Previous semester records remain safely archived and exportable in Past Semesters.",
+                    fontSize = 13.sp,
+                    color = colors.textSecondary,
+                    lineHeight = 18.sp
+                )
+            }
+        }
+        if (onOpenPastSemesters != null) {
+            GlassGlowButton(
+                onClick = onOpenPastSemesters,
+                fillMaxWidth = true,
+                minHeight = 46.dp,
+                shape = RoundedCornerShape(22.dp),
+                glowColor = colors.featureOlderSessions
+            ) {
+                Text(
+                    text = "Open Past Semesters",
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.textPrimary
+                )
+            }
+        }
+        if (onOpenOlderSessions != null) {
+            GlassGlowButton(
+                onClick = onOpenOlderSessions,
+                fillMaxWidth = true,
+                minHeight = 44.dp,
+                shape = RoundedCornerShape(22.dp),
+                glowColor = colors.primaryPurple
+            ) {
+                Text(
+                    text = "Browse Ended Term Sessions",
+                    fontWeight = FontWeight.Medium,
+                    color = colors.textPrimary
+                )
+            }
+        }
+    }
 }

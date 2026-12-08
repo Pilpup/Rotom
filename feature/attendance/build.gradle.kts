@@ -2,25 +2,10 @@ plugins { id("com.android.library"); id("org.jetbrains.kotlin.android") }
 android {
     namespace = "com.college.feature.attendance"
     compileSdk = 34
-    ndkVersion = "26.1.10909125"
 
     defaultConfig {
         minSdk = 24
         consumerProguardFiles("consumer-rules.pro")
-        // Classroom phones are ARM: keep 64-bit ARM (all phones since ~2017)
-        // plus the 32-bit fallback. Drops emulator-only x86/x86_64 ABIs.
-        ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
-        externalNativeBuild {
-            cmake {
-                cppFlags += "-std=c++17"
-            }
-        }
-    }
-    externalNativeBuild {
-        cmake {
-            path = file("src/main/cpp/CMakeLists.txt")
-            version = "3.22.1"
-        }
     }
     buildFeatures {
         compose = true

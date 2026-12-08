@@ -1,11 +1,18 @@
 package com.college.core.network
 
+import android.content.Context
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import okhttp3.Cache
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import okhttp3.Response
 import okhttp3.logging.HttpLoggingInterceptor
 import retrofit2.Retrofit
 import retrofit2.converter.gson.GsonConverterFactory
+import java.io.File
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 
@@ -68,8 +75,32 @@ internal class DynamicBaseUrlInterceptor(
 // Central HTTP client provider delivering a unified OkHttpClient and Retrofit engine.
 object NetworkClient {
 
+    private const val HTTP_CACHE_MAX_BYTES = 16L * 1024L * 1024L
+
+    @Volatile
+    private var httpCache: Cache? = null
+    private val cacheScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    fun init(context: Context) {
+        if (httpCache != null) return
+        synchronized(this) {
+            if (httpCache == null) {
+                val dir = File(context.applicationContext.cacheDir, "rotom_http_cache")
+                httpCache = Cache(dir, HTTP_CACHE_MAX_BYTES)
+            }
+        }
+    }
+
+    fun evictCacheAsync() {
+        val cache = httpCache ?: return
+        cacheScope.launch {
+            runCatching { cache.evictAll() }
+        }
+    }
+
     val okHttpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
+            .apply { httpCache?.let { cache(it) } }
             .addInterceptor(DynamicBaseUrlInterceptor(ServerConfigManager.default))
             .addInterceptor(AuthInterceptor(SessionManager.default))
             .addInterceptor(

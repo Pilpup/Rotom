@@ -96,6 +96,27 @@ class AttendanceProtocolAndCsvTest {
     }
 
     @Test
+    fun filterAndRankPeers_dropsSinglePacketHallwayFlukesAndRanksPersistence() {
+        val singlePacketPasserby = PeerData("PASSER").withSample(-60)
+        val solidMid = PeerData("SOLID1").withSample(-74).withSample(-72) // median -72 (2 samples)
+        val morePersistentTie = PeerData("SOLID2").withSample(-73).withSample(-72).withSample(-71) // median -72 (3 samples)
+        val tooWeak = PeerData("WEAK01").withSample(-90).withSample(-89)
+
+        val ranked = AttendanceBleProtocol.filterAndRankPeers(
+            peers = listOf(singlePacketPasserby, solidMid, morePersistentTie, tooWeak),
+            rssiCutoff = -86
+        )
+        assertEquals(listOf("SOLID2", "SOLID1"), ranked)
+
+        // Two-phone desk test (<= 2 peers): single packet stays allowed
+        val twoPhoneRanked = AttendanceBleProtocol.filterAndRankPeers(
+            peers = listOf(singlePacketPasserby),
+            rssiCutoff = -86
+        )
+        assertEquals(listOf("PASSER"), twoPhoneRanked)
+    }
+
+    @Test
     fun parseIsoToEpochMs_handlesIsoVariantsAndRejectsGarbage() {
         val utcZ = AttendanceBleProtocol.parseIsoToEpochMs("2026-12-03T06:00:00Z")
         val utcMicros = AttendanceBleProtocol.parseIsoToEpochMs("2026-12-03T06:00:00.123456+00:00")

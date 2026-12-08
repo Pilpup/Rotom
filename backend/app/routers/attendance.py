@@ -16,6 +16,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 logger = logging.getLogger("uvicorn.error")
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, status
+from app.core.http_cache import conditional_json_response
 from sqlalchemy import delete, func, and_, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -31,6 +32,18 @@ def _is_session_stale(started_at: Optional[datetime], minutes: int) -> bool:
         started_at = started_at.replace(tzinfo=timezone.utc)
     return (now - started_at) > timedelta(minutes=minutes)
 
+from app.core.academic import (
+    derive_short_device_key,
+    dept_key as _dept_key,
+    program_key as _program_key,
+)
+from app.core.college import (
+    college_timezone as _college_timezone,
+    ensure_default_college_and_backfill,
+    get_college_by_code_or_default,
+    get_college_for_user,
+    require_open_semester,
+)
 from app.core.security import (
     get_current_user,
     get_optional_user,
@@ -47,10 +60,10 @@ from app.models.attendance import (
     Course,
     CourseUnit,
     LeaveApplication,
-    SessionSubmission,
     UnitTopic,
     User,
 )
+from app.models.college import AcademicTerm, College
 from app.schemas.attendance import (
     AttendanceRecordResponse,
     AttendanceSessionDetailResponse,
@@ -116,19 +129,6 @@ def derive_wire_salt(canonical_salt: str, session_token: str, epoch: int = 0) ->
     return hmac.new(canonical_salt.encode(), msg, hashlib.sha256).hexdigest()[:4].upper()
 
 
-# M4: collision-resistant 6-char BLE/device key derived from canonical identity.
-# Must match Android (full roll preferred, else full user UUID string).
-# 6 hex chars = 16.7M space: birthday collision odds drop from ~3.7% per
-# 70-student class (4 chars = 65,536) to ~0.015% — two honest students can no
-# longer share one attendance row. Key travels in JSON/neighbors only, never
-# in the beacon payload, so the widened format costs no wire budget.
-def derive_short_device_key(canonical: str) -> str:
-    src = (canonical or "").strip().upper()
-    if not src:
-        return "000000"
-    return hashlib.sha256(src.encode("utf-8")).hexdigest()[:6].upper()
-
-
 def user_device_key(user: User) -> str:
     canonical = user.roll_number if getattr(user, "roll_number", None) else str(user.id)
     return derive_short_device_key(canonical)
@@ -175,47 +175,6 @@ def _attach_wire_salt(session_obj):
 router = APIRouter(prefix="/attendance", tags=["Attendance"])
 
 
-# Resolve an AttendanceSession by UUID or session token
-# Canonicalizes program strings so "B.Tech", "B-Tech" and "B Tech" compare equal
-def _program_key(value: Optional[str]) -> str:
-    return re.sub(r"[^a-z0-9]", "", (value or "").lower())
-
-
-_DEPT_ALIASES = {
-    "cs": "cse",
-    "cse": "cse",
-    "computerscience": "cse",
-    "computerscienceengineering": "cse",
-    "computerscienceandengineering": "cse",
-    "me": "me",
-    "mechanical": "me",
-    "mechanicalengineering": "me",
-    "it": "it",
-    "informationtechnology": "it",
-    "ece": "ece",
-    "electronicsandcommunication": "ece",
-    "electronicscommunication": "ece",
-    "electronicsandcommunicationengineering": "ece",
-    "ce": "ce",
-    "civil": "ce",
-    "civilengineering": "ce",
-    "ee": "ee",
-    "electrical": "ee",
-    "electricalengineering": "ee",
-    "eee": "eee",
-    "electricalandelectronics": "eee",
-    "electricalandelectronicsengineering": "eee",
-    "bca": "bca",
-    "mca": "mca",
-    "computerapplications": "bca",
-}
-
-
-def _dept_key(value: Optional[str]) -> str:
-    norm = re.sub(r"[^a-z0-9]", "", (value or "").lower())
-    return _DEPT_ALIASES.get(norm, norm)
-
-
 def _session_matches_class(
     sess_prog: Optional[str],
     sess_dept: Optional[str],
@@ -246,6 +205,8 @@ def _session_matches_class(
 # hold — the gate costs no extra queries at check-in time. Non-student roles
 # (TEACHER/STAFF/DEVELOPER) bypass class binding by design.
 def student_eligibility_detail(session_obj: AttendanceSession, user: User) -> Optional[str]:
+    if session_obj.college_id is not None and user.college_id is not None and session_obj.college_id != user.college_id:
+        return "This session belongs to another college"
     if (user.role or "").upper() != "STUDENT":
         return None
     if user.semester is None or not (user.program or "").strip():
@@ -267,6 +228,7 @@ async def _resolve_session(
     db: AsyncSession,
     *,
     include_records: bool = False,
+    college_id: Optional[uuid.UUID] = None,
 ) -> Optional[AttendanceSession]:
     # Only attach selectinload when requested; relationship uses lazy="select"
     # so callers checking metadata/submitting never hydrate classmates' rows.
@@ -283,6 +245,8 @@ async def _resolve_session(
             started_at = datetime.now(timezone.utc)
             debug_sess = AttendanceSession(
                 id=uuid.uuid4(),
+                college_id=course.college_id if course else teacher.college_id,
+                term_id=course.term_id if course else None,
                 course_id=course.id,
                 teacher_id=teacher.id,
                 session_token=debug_token,
@@ -331,11 +295,10 @@ async def _resolve_session(
             .order_by(AttendanceSession.started_at.desc())
         )
     else:
-        query = (
-            select(AttendanceSession)
-            .where(AttendanceSession.session_token == session_id)
-            .order_by(AttendanceSession.started_at.desc())
-        )
+        query = select(AttendanceSession).where(AttendanceSession.session_token == session_id)
+        if college_id is not None:
+            query = query.where(AttendanceSession.college_id == college_id)
+        query = query.order_by(AttendanceSession.started_at.desc())
     if include_records:
         query = query.options(selectinload(AttendanceSession.records)).execution_options(populate_existing=True)
     result = await db.execute(query)
@@ -352,13 +315,22 @@ async def _resolve_or_create_course(
     course_name: str,
     teacher_id: Optional[uuid.UUID],
     new_course_id: Optional[uuid.UUID] = None,
+    college_id: Optional[uuid.UUID] = None,
+    term_id: Optional[uuid.UUID] = None,
 ) -> Course:
-    c_res = await db.execute(select(Course).where(func.upper(Course.course_code) == code_to_check))
+    stmt = select(Course).where(func.upper(Course.course_code) == code_to_check)
+    if college_id is not None:
+        stmt = stmt.where(Course.college_id == college_id)
+    if term_id is not None:
+        stmt = stmt.where(Course.term_id == term_id)
+    c_res = await db.execute(stmt)
     existing_c = c_res.scalars().first()
     if existing_c:
         return existing_c
     new_c = Course(
         id=new_course_id or uuid.uuid4(),
+        college_id=college_id,
+        term_id=term_id,
         course_code=code_to_check,
         course_name=course_name,
         teacher_id=teacher_id,
@@ -370,7 +342,12 @@ async def _resolve_or_create_course(
         # The losing creator: someone committed the same code between our
         # SELECT and COMMIT. Adopt their row instead of failing.
         await db.rollback()
-        re_res = await db.execute(select(Course).where(func.upper(Course.course_code) == code_to_check))
+        re_stmt = select(Course).where(func.upper(Course.course_code) == code_to_check)
+        if college_id is not None:
+            re_stmt = re_stmt.where(Course.college_id == college_id)
+        if term_id is not None:
+            re_stmt = re_stmt.where(Course.term_id == term_id)
+        re_res = await db.execute(re_stmt)
         winner = re_res.scalars().first()
         if winner is None:
             raise
@@ -381,17 +358,15 @@ async def _resolve_or_create_course(
 
 # Ensure default teacher and course exist for development testing
 async def _get_or_create_mock_context(db: AsyncSession):
-    # R3 (review §3.1): this fabrication (a teacher with an unhashable stub
-    # password plus a demo course) must never enter a real deployment DB —
-    # production logins via that account 500 on `Invalid salt`. Unconditionally
-    # gated on the test environment so every caller is safe.
     if not is_test_environment():
         return None, None
+    default_college = await ensure_default_college_and_backfill(db)
     result = await db.execute(select(User).limit(1))
     teacher = result.scalars().first()
     if not teacher:
         teacher = User(
             id=uuid.uuid4(),
+            college_id=default_college.id,
             email="teacher@university.edu",
             hashed_password="mock_hashed_pw",
             full_name="Prof. Alan Turing",
@@ -406,6 +381,8 @@ async def _get_or_create_mock_context(db: AsyncSession):
     if not course:
         course = Course(
             id=uuid.uuid4(),
+            college_id=default_college.id,
+            term_id=default_college.active_term_id,
             course_code="CST-003",
             course_name="Data Structures and Algorithms",
             teacher_id=teacher.id,
@@ -607,16 +584,40 @@ async def _lock_session_for_finalize(db: AsyncSession, session_obj: AttendanceSe
 # List available courses
 @router.get("/courses", response_model=List[CourseResponse])
 async def list_courses(
+    request: Request,
     semester: Optional[int] = None,
     department: Optional[str] = None,
     program: Optional[str] = None,
+    term_id: Optional[uuid.UUID] = None,
+    college_code: Optional[str] = None,
     db: AsyncSession = Depends(get_db),
     current_user: Optional[User] = Depends(get_optional_user),
 ):
     await _get_or_create_mock_context(db)
 
-    query = select(Course).options(
-        selectinload(Course.units).selectinload(CourseUnit.topics)
+    if current_user is not None:
+        college = await get_college_for_user(db, current_user)
+    else:
+        college = await get_college_by_code_or_default(db, college_code)
+
+    target_term_id = term_id or college.active_term_id
+    if target_term_id is None:
+        return conditional_json_response(request, [], List[CourseResponse])
+    if term_id is not None:
+        term_ok = (
+            await db.execute(
+                select(AcademicTerm.id).where(
+                    AcademicTerm.id == term_id, AcademicTerm.college_id == college.id
+                )
+            )
+        ).scalars().first()
+        if not term_ok:
+            raise HTTPException(status_code=404, detail="Semester not found for your college")
+
+    query = (
+        select(Course)
+        .options(selectinload(Course.units).selectinload(CourseUnit.topics))
+        .where(Course.college_id == college.id, Course.term_id == target_term_id)
     )
     if semester is not None:
         query = query.where(Course.semester == semester)
@@ -625,7 +626,11 @@ async def list_courses(
     if program is not None:
         query = query.where(Course.program.ilike(f"%{program.strip()}%"))
     result = await db.execute(query.order_by(Course.semester.asc(), Course.course_code.asc()))
-    return list(result.scalars().all())
+    return conditional_json_response(
+        request,
+        list(result.scalars().all()),
+        List[CourseResponse],
+    )
 
 
 # Register a new course
@@ -635,8 +640,12 @@ async def create_course(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_teacher),
 ):
+    college = await get_college_for_user(db, current_user)
+    require_open_semester(college)
     course = Course(
         id=uuid.uuid4(),
+        college_id=college.id,
+        term_id=college.active_term_id,
         course_code=payload.course_code.strip().upper(),
         course_name=payload.course_name.strip(),
         teacher_id=current_user.id,
@@ -660,6 +669,7 @@ async def create_course(
             detail="A course with this course_code already exists",
         )
     await db.refresh(course)
+    set_committed_value(course, "units", [])
     return course
 
 
@@ -667,20 +677,29 @@ async def create_course(
 @router.get("/courses/{course_id}/syllabus", response_model=List[CourseUnitResponse])
 async def get_course_syllabus(
     course_id: uuid.UUID,
+    request: Request,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    course_res = await db.execute(select(Course).where(Course.id == course_id))
+    college = await get_college_for_user(db, current_user)
+    course_res = await db.execute(
+        select(Course).where(Course.id == course_id, Course.college_id == college.id)
+    )
     course = course_res.scalars().first()
     if not course:
         raise HTTPException(status_code=404, detail="Course not found")
 
     res = await db.execute(
         select(CourseUnit)
+        .options(selectinload(CourseUnit.topics))
         .where(CourseUnit.course_id == course_id)
         .order_by(CourseUnit.unit_number.asc())
     )
-    return res.scalars().all()
+    return conditional_json_response(
+        request,
+        list(res.scalars().all()),
+        List[CourseUnitResponse],
+    )
 
 
 # Add a syllabus unit to a course
@@ -695,10 +714,16 @@ async def add_course_unit(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_teacher),
 ):
-    course_res = await db.execute(select(Course).where(Course.id == course_id))
+    college = await get_college_for_user(db, current_user)
+    require_open_semester(college)
+    course_res = await db.execute(
+        select(Course).where(Course.id == course_id, Course.college_id == college.id)
+    )
     course = course_res.scalars().first()
     if not course:
         raise HTTPException(status_code=404, detail="Course not found")
+    if course.term_id != college.active_term_id:
+        raise HTTPException(status_code=409, detail="Archived semester courses are read-only")
     if course.teacher_id != current_user.id and current_user.role != "ADMIN":
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -738,8 +763,12 @@ async def add_course_unit(
             db.add(topic)
 
     await db.commit()
-    await db.refresh(unit)
-    return unit
+    reloaded = await db.execute(
+        select(CourseUnit)
+        .options(selectinload(CourseUnit.topics))
+        .where(CourseUnit.id == unit.id)
+    )
+    return reloaded.scalars().first()
 
 
 # Add a topic to an existing syllabus unit
@@ -755,6 +784,8 @@ async def add_unit_topic(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_teacher),
 ):
+    college = await get_college_for_user(db, current_user)
+    require_open_semester(college)
     unit_res = await db.execute(
         select(CourseUnit).where(CourseUnit.id == unit_id, CourseUnit.course_id == course_id)
     )
@@ -762,8 +793,14 @@ async def add_unit_topic(
     if not unit:
         raise HTTPException(status_code=404, detail="Unit not found for this course")
 
-    course_res = await db.execute(select(Course).where(Course.id == course_id))
+    course_res = await db.execute(
+        select(Course).where(Course.id == course_id, Course.college_id == college.id)
+    )
     course = course_res.scalars().first()
+    if not course:
+        raise HTTPException(status_code=404, detail="Course not found")
+    if course.term_id != college.active_term_id:
+        raise HTTPException(status_code=409, detail="Archived semester courses are read-only")
     if course.teacher_id != current_user.id and current_user.role != "ADMIN":
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -793,12 +830,16 @@ async def add_unit_topic(
 @router.get("/courses/{course_id}/sessions", response_model=List[AttendanceSessionSummaryResponse])
 async def list_course_sessions(
     course_id: uuid.UUID,
+    request: Request,
     limit: int = Query(50, ge=1, le=200),
     offset: int = Query(0, ge=0),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_teacher),
 ):
-    course_res = await db.execute(select(Course).where(Course.id == course_id))
+    college = await get_college_for_user(db, current_user)
+    course_res = await db.execute(
+        select(Course).where(Course.id == course_id, Course.college_id == college.id)
+    )
     course = course_res.scalars().first()
     if not course:
         raise HTTPException(status_code=404, detail="Course not found")
@@ -832,14 +873,20 @@ async def list_course_sessions(
     )
     for s in sessions:
         _hydrate_session_course_fields(s, course_row)
-    return sessions
+    return conditional_json_response(
+        request,
+        sessions,
+        List[AttendanceSessionSummaryResponse],
+    )
 
 
 # List past attendance sessions for authenticated instructor (summary headers only)
 @router.get("/sessions/history", response_model=List[AttendanceSessionSummaryResponse])
 async def list_teacher_sessions_history(
+    request: Request,
     limit: int = Query(50, ge=1, le=200),
     offset: int = Query(0, ge=0),
+    term_id: Optional[uuid.UUID] = Query(default=None),
     db: AsyncSession = Depends(get_db),
     current_user: Optional[User] = Depends(get_optional_user),
 ):
@@ -850,9 +897,31 @@ async def list_teacher_sessions_history(
     if user_role not in ("TEACHER", "HOD", "DEVELOPER", "STAFF", "FACULTY", "ADMIN"):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only instructors can view session history")
 
+    college = await get_college_for_user(db, current_user)
+    target_term_id = term_id or college.active_term_id
+    if target_term_id is None:
+        return conditional_json_response(request, [], List[AttendanceSessionSummaryResponse])
+    if term_id is not None:
+        term_ok = (
+            await db.execute(
+                select(AcademicTerm.id).where(
+                    AcademicTerm.id == term_id, AcademicTerm.college_id == college.id
+                )
+            )
+        ).scalars().first()
+        if not term_ok:
+            raise HTTPException(status_code=404, detail="Semester not found for your college")
+
+    session_term_filter = (
+        or_(AttendanceSession.term_id == target_term_id, AttendanceSession.term_id.is_(None))
+        if term_id is None
+        else AttendanceSession.term_id == target_term_id
+    )
     query = (
         select(AttendanceSession)
         .where(
+            or_(AttendanceSession.college_id == college.id, AttendanceSession.college_id.is_(None)),
+            session_term_filter,
             AttendanceSession.teacher_id == current_user.id,
             AttendanceSession.status.notin_(("CANCELLED", "EXPIRED")),
         )
@@ -886,7 +955,11 @@ async def list_teacher_sessions_history(
     for s in sessions:
         _hydrate_session_course_fields(s, course_map.get(s.course_id))
 
-    return sessions
+    return conditional_json_response(
+        request,
+        sessions,
+        List[AttendanceSessionSummaryResponse],
+    )
 
 
 async def _resolve_session_course_target(
@@ -895,6 +968,8 @@ async def _resolve_session_course_target(
     course_code: Optional[str],
     course_name: Optional[str],
     teacher_id: uuid.UUID,
+    college_id: Optional[uuid.UUID] = None,
+    term_id: Optional[uuid.UUID] = None,
 ) -> tuple[uuid.UUID, Course]:
     target_uuid = None
     if course_id:
@@ -904,7 +979,10 @@ async def _resolve_session_course_target(
             target_uuid = None
 
     if target_uuid:
-        course_res = await db.execute(select(Course).where(Course.id == target_uuid))
+        c_stmt = select(Course).where(Course.id == target_uuid)
+        if college_id is not None:
+            c_stmt = c_stmt.where(Course.college_id == college_id)
+        course_res = await db.execute(c_stmt)
         course = course_res.scalars().first()
         if course:
             return course.id, course
@@ -917,6 +995,8 @@ async def _resolve_session_course_target(
         course_name=(course_name or "General Lecture & Attendance")[:200],
         teacher_id=teacher_id,
         new_course_id=target_uuid,
+        college_id=college_id,
+        term_id=term_id,
     )
     return course_obj.id, course_obj
 
@@ -934,17 +1014,19 @@ async def _load_roster_with_leaves(
     semester: Optional[int],
     now_utc: datetime,
     target_date: Optional[date] = None,
+    college: Optional[College] = None,
 ) -> list[tuple[User, Optional[LeaveApplication]]]:
     prog = (program or "").strip()
     if semester is None or not prog:
         return []
-    candidates = await db.execute(
-        select(User).where(
-            User.semester == semester,
-            User.is_active.is_(True),
-            User.role == "STUDENT",
-        )
+    stu_stmt = select(User).where(
+        User.semester == semester,
+        User.is_active.is_(True),
+        User.role == "STUDENT",
     )
+    if college is not None:
+        stu_stmt = stu_stmt.where(User.college_id == college.id)
+    candidates = await db.execute(stu_stmt)
     prog_key = _program_key(prog)
     students = [u for u in candidates.scalars().all() if _program_key(u.program) == prog_key]
     if not students:
@@ -955,16 +1037,21 @@ async def _load_roster_with_leaves(
         coverage = [and_(LeaveApplication.from_date <= target_date, LeaveApplication.to_date >= target_date)]
     else:
         session_date = now_utc.date()
-        session_date_ist = (now_utc + timedelta(hours=5, minutes=30)).date()
+        local_date = now_utc.astimezone(_college_timezone(college)).date()
         coverage = [and_(LeaveApplication.from_date <= session_date, LeaveApplication.to_date >= session_date)]
-        if session_date_ist != session_date:
-            coverage.append(and_(LeaveApplication.from_date <= session_date_ist, LeaveApplication.to_date >= session_date_ist))
+        if local_date != session_date:
+            coverage.append(and_(LeaveApplication.from_date <= local_date, LeaveApplication.to_date >= local_date))
+    leave_filters = [
+        LeaveApplication.student_id.in_(student_ids),
+        LeaveApplication.status == "APPROVED",
+        or_(*coverage),
+    ]
+    if college is not None:
+        leave_filters.append(LeaveApplication.college_id == college.id)
+        if college.active_term_id is not None:
+            leave_filters.append(LeaveApplication.term_id == college.active_term_id)
     leave_res = await db.execute(
-        select(LeaveApplication).where(
-            LeaveApplication.student_id.in_(student_ids),
-            LeaveApplication.status == "APPROVED",
-            or_(*coverage),
-        ).order_by(LeaveApplication.created_at)
+        select(LeaveApplication).where(*leave_filters).order_by(LeaveApplication.created_at)
     )
     leave_by_student: dict[uuid.UUID, LeaveApplication] = {}
     for lr in leave_res.scalars().all():
@@ -985,19 +1072,24 @@ def _format_leave_remarks(leave_row: LeaveApplication) -> str:
 
 @router.get("/roster", response_model=List[RosterStudentItem])
 async def get_eligible_roster(
-    program: Optional[str] = Query(None, max_length=30),
-    semester: Optional[int] = Query(None, ge=1, le=10),
+    program: Optional[str] = Query(None, max_length=50),
+    semester: Optional[int] = Query(None, ge=1, le=20),
     course_id: Optional[str] = Query(None, max_length=64),
     attendance_date: Optional[date] = Query(None),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_teacher),
 ):
+    college = await get_college_for_user(db, current_user)
+    if college.semester_status != "ACTIVE" or college.active_term_id is None:
+        return []
     eff_program = program
     eff_semester = semester
     if course_id and (not eff_program or eff_semester is None):
         try:
             cid = uuid.UUID(course_id)
-            c_res = await db.execute(select(Course).where(Course.id == cid))
+            c_res = await db.execute(
+                select(Course).where(Course.id == cid, Course.college_id == college.id)
+            )
             c_obj = c_res.scalars().first()
             if c_obj:
                 if not eff_program:
@@ -1013,6 +1105,7 @@ async def get_eligible_roster(
         eff_semester,
         datetime.now(timezone.utc),
         target_date=attendance_date,
+        college=college,
     )
     items: list[RosterStudentItem] = []
     for u, leave_row in roster:
@@ -1039,19 +1132,24 @@ async def create_manual_attendance_session(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_teacher),
 ):
+    college = await get_college_for_user(db, current_user)
+    require_open_semester(college)
     target_course_id, course_obj = await _resolve_session_course_target(
         db,
         payload.course_id,
         payload.course_code,
         payload.course_name,
         current_user.id,
+        college_id=college.id,
+        term_id=college.active_term_id,
     )
     eligibility_program = (payload.course_program or (course_obj.program if course_obj else None) or "").strip() or None
     eligibility_semester = payload.course_semester if payload.course_semester is not None else (course_obj.semester if course_obj else None)
     eligibility_department = course_obj.department if course_obj else None
 
     now_utc = datetime.now(timezone.utc)
-    today_ist = (now_utc + timedelta(hours=5, minutes=30)).date()
+    local_tz = _college_timezone(college)
+    today_local = now_utc.astimezone(local_tz).date()
     if payload.session_dates:
         target_dates: list[Optional[date]] = sorted(set(payload.session_dates))
     elif payload.session_date is not None:
@@ -1070,10 +1168,8 @@ async def create_manual_attendance_session(
     last_records: list[AttendanceRecord] = []
 
     for target_date in target_dates:
-        # BOOKMARK(timetable): once timetable is stored in DB, resolve class slot timestamp
-        # for (target_course_id, target_date) instead of defaulting backdated entries to noon IST.
-        if target_date is not None and target_date != today_ist:
-            session_ts = datetime(target_date.year, target_date.month, target_date.day, 6, 30, 0, tzinfo=timezone.utc)
+        if target_date is not None and target_date != today_local:
+            session_ts = datetime(target_date.year, target_date.month, target_date.day, 12, 0, 0, tzinfo=local_tz).astimezone(timezone.utc)
         else:
             session_ts = now_utc
 
@@ -1083,10 +1179,13 @@ async def create_manual_attendance_session(
             eligibility_semester,
             now_utc,
             target_date=target_date,
+            college=college,
         )
 
         session = AttendanceSession(
             id=uuid.uuid4(),
+            college_id=college.id,
+            term_id=college.active_term_id,
             course_id=target_course_id,
             teacher_id=current_user.id,
             session_token=secrets.token_hex(2).upper(),
@@ -1167,29 +1266,28 @@ async def create_attendance_session(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_teacher),
 ):
+    college = await get_college_for_user(db, current_user)
+    require_open_semester(college)
     target_course_id, course_obj = await _resolve_session_course_target(
         db,
         payload.course_id,
         payload.course_code,
         payload.course_name,
         current_user.id,
+        college_id=college.id,
+        term_id=college.active_term_id,
     )
 
-    # Eligibility snapshot: the teacher's declared class wins (their UI selection
-    # is the class actually being taught), the course row is the fallback.
     eligibility_program = (payload.course_program or (course_obj.program if course_obj else None) or "").strip() or None
     eligibility_semester = payload.course_semester if payload.course_semester is not None else (course_obj.semester if course_obj else None)
     eligibility_department = course_obj.department if course_obj else None
 
-    # Roster anchor: the audit engine weights collusion clusters against the
-    # enrolled class size (graph_engine only anchors when total_enrolled > 0).
-    # The teacher app sends no roster count, so derive it from the same
-    # eligibility snapshot the student check-in gate uses (semester + program).
     roster_enrolled = payload.total_enrolled
     roster_matched_roll_count = 0
     if (not roster_enrolled) and eligibility_semester is not None and (eligibility_program or "").strip():
         candidates = await db.execute(
             select(User.roll_number, User.program).where(
+                User.college_id == college.id,
                 User.semester == eligibility_semester,
                 User.is_active.is_(True),
                 User.role == "STUDENT",
@@ -1206,6 +1304,7 @@ async def create_attendance_session(
     # Expire previous active sessions for this course created by current teacher
     active_check = await db.execute(
         select(AttendanceSession).where(
+            AttendanceSession.college_id == college.id,
             AttendanceSession.course_id == target_course_id,
             AttendanceSession.teacher_id == current_user.id,
             AttendanceSession.status == "ACTIVE",
@@ -1220,12 +1319,9 @@ async def create_attendance_session(
     if existing_active:
         await db.commit()
 
-    # M2: after retiring this teacher's own prior ACTIVE sessions, any remaining
-    # session using the same token belongs to ANOTHER teacher/class. Rejecting
-    # here prevents asymmetric keys from cross-routing student submissions
-    # (resolutions are newest-wins, so a colliding broadcast is harmful).
     token_conflict_res = await db.execute(
         select(AttendanceSession).where(
+            AttendanceSession.college_id == college.id,
             AttendanceSession.session_token == payload.session_token,
             AttendanceSession.status == "ACTIVE",
         )
@@ -1254,6 +1350,8 @@ async def create_attendance_session(
     started_at = datetime.now(timezone.utc)
     session = AttendanceSession(
         id=uuid.uuid4(),
+        college_id=college.id,
+        term_id=college.active_term_id,
         course_id=target_course_id,
         teacher_id=current_user.id,
         session_token=payload.session_token,
@@ -1283,6 +1381,7 @@ async def create_attendance_session(
         await db.rollback()
         conflict_res = await db.execute(
             select(AttendanceSession).where(
+                AttendanceSession.college_id == college.id,
                 AttendanceSession.session_token == payload.session_token,
                 AttendanceSession.status == "ACTIVE",
             )
@@ -1330,10 +1429,14 @@ async def join_attendance_session(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    college = await get_college_for_user(db, current_user)
+    require_open_semester(college)
     server_time = datetime.now(timezone.utc)
-    session_obj = await _resolve_session(session_id, db)
+    session_obj = await _resolve_session(session_id, db, college_id=college.id)
     if not session_obj:
         raise HTTPException(status_code=404, detail="Attendance session not found")
+    if session_obj.college_id is not None and session_obj.college_id != college.id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You don't belong to this class session")
     if session_obj.status == "CANCELLED":
         raise HTTPException(status_code=400, detail="Attendance session has been cancelled")
     if session_obj.status in ("COMPLETED", "EXPIRED"):
@@ -1378,8 +1481,12 @@ async def cancel_attendance_session(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_teacher),
 ):
+    college = await get_college_for_user(db, current_user)
     result = await db.execute(
-        select(AttendanceSession).where(AttendanceSession.id == session_id)
+        select(AttendanceSession).where(
+            AttendanceSession.id == session_id,
+            AttendanceSession.college_id == college.id,
+        )
     )
     session_obj = result.scalars().first()
     if not session_obj:
@@ -1405,10 +1512,7 @@ async def cancel_attendance_session(
     set_committed_value(session_obj, "records", [])
     response_payload = AttendanceSessionResponse.model_validate(_attach_wire_salt(session_obj))
 
-    # Permanently delete cancelled session along with its submissions and any records from DB
-    await db.execute(
-        delete(SessionSubmission).where(SessionSubmission.session_id == session_obj.id)
-    )
+    # Permanently delete cancelled session along with any records from DB
     await db.execute(
         delete(AttendanceRecord).where(AttendanceRecord.session_id == session_obj.id)
     )
@@ -1437,9 +1541,15 @@ async def finalize_attendance_session(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_teacher),
 ):
-    session_obj = await _resolve_session(session_id, db)
+    college = await get_college_for_user(db, current_user)
+    require_open_semester(college)
+    session_obj = await _resolve_session(session_id, db, college_id=college.id)
     if not session_obj:
         raise HTTPException(status_code=404, detail="Attendance session not found")
+    if session_obj.college_id is not None and session_obj.college_id != college.id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Session belongs to another college")
+    if session_obj.term_id is not None and college.active_term_id is not None and session_obj.term_id != college.active_term_id:
+        raise HTTPException(status_code=409, detail="Archived semester sessions cannot be modified")
     user_role = (current_user.role or "").upper()
     if session_obj.teacher_id != current_user.id and user_role not in ("DEVELOPER", "ADMIN"):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You can only finalize your own attendance sessions")
@@ -1583,9 +1693,13 @@ async def submit_student_neighbors(
             game_score=game_score,
         )
 
-    session_obj = await _resolve_session(session_id, db)
+    college = await get_college_for_user(db, current_user)
+    require_open_semester(college)
+    session_obj = await _resolve_session(session_id, db, college_id=college.id)
     if not session_obj:
         raise HTTPException(status_code=404, detail="Attendance session not found")
+    if session_obj.college_id is not None and session_obj.college_id != college.id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You don't belong to this class session")
     if session_obj.status == "CANCELLED":
         raise HTTPException(status_code=400, detail="Attendance session has been cancelled")
     if session_obj.status == "COMPLETED":
@@ -1924,9 +2038,13 @@ async def audit_and_finalize_session(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_teacher),
 ):
-    session_obj = await _resolve_session(session_id, db)
+    college = await get_college_for_user(db, current_user)
+    require_open_semester(college)
+    session_obj = await _resolve_session(session_id, db, college_id=college.id)
     if not session_obj:
         raise HTTPException(status_code=404, detail="Attendance session not found")
+    if session_obj.college_id is not None and session_obj.college_id != college.id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Session belongs to another college")
     user_role = (current_user.role or "").upper()
     if session_obj.teacher_id != current_user.id and user_role not in ("DEVELOPER", "ADMIN"):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You can only finalize your own attendance sessions")
@@ -1969,13 +2087,18 @@ def _format_utc_offset_label(offset_minutes: int) -> str:
     return f"UTC{sign}{total // 60:02d}:{total % 60:02d}"
 
 
-def _resolve_student_timezone(tz: Optional[str], tz_offset_minutes: Optional[int]) -> tuple[tzinfo, str]:
+def _resolve_student_timezone(
+    tz: Optional[str],
+    tz_offset_minutes: Optional[int],
+    default_tz_name: str = "Asia/Kolkata",
+) -> tuple[tzinfo, str]:
     raw = (tz or "").strip()
     if not raw:
         if tz_offset_minutes is not None:
             return timezone(timedelta(minutes=tz_offset_minutes)), _format_utc_offset_label(tz_offset_minutes)
+        fallback = (default_tz_name or "Asia/Kolkata").strip() or "Asia/Kolkata"
         try:
-            return ZoneInfo("Asia/Kolkata"), "Asia/Kolkata"
+            return ZoneInfo(fallback), fallback
         except ZoneInfoNotFoundError:
             return _IST_FIXED_TZ, "Asia/Kolkata"
 
@@ -2112,8 +2235,11 @@ async def _build_student_heatmap_for_user(
     filter_program: Optional[str] = None,
     filter_department: Optional[str] = None,
     filter_semester: Optional[int] = None,
+    college_id: Optional[uuid.UUID] = None,
+    term_id: Optional[uuid.UUID] = None,
+    default_tz_name: str = "Asia/Kolkata",
 ) -> StudentHeatmapResponse:
-    target_tz, tz_label = _resolve_student_timezone(tz, tz_offset_minutes)
+    target_tz, tz_label = _resolve_student_timezone(tz, tz_offset_minutes, default_tz_name=default_tz_name)
     now_utc = datetime.now(timezone.utc)
     local_today = now_utc.astimezone(target_tz).date()
     start_local = local_today - timedelta(days=days - 1)
@@ -2151,6 +2277,10 @@ async def _build_student_heatmap_for_user(
         AttendanceSession.started_at >= utc_window_start,
         AttendanceSession.started_at <= utc_window_end,
     ]
+    if college_id is not None:
+        session_filters.append(AttendanceSession.college_id == college_id)
+    if term_id is not None:
+        session_filters.append(AttendanceSession.term_id == term_id)
     if teacher_id is not None:
         session_filters.append(AttendanceSession.teacher_id == teacher_id)
 
@@ -2298,35 +2428,94 @@ async def _build_student_heatmap_for_user(
 
 @router.get("/student/heatmap", response_model=StudentHeatmapResponse)
 async def get_student_attendance_heatmap(
+    request: Request,
     days: int = Query(default=180, ge=7, le=366),
     tz: Optional[str] = Query(default=None, max_length=64),
     tz_offset_minutes: Optional[int] = Query(default=None, ge=-720, le=840),
+    term_id: Optional[uuid.UUID] = Query(default=None),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_student),
 ):
-    return await _build_student_heatmap_for_user(
+    college = await get_college_for_user(db, current_user)
+    target_term_id = term_id or college.active_term_id
+    if target_term_id is None:
+        target_tz, tz_label = _resolve_student_timezone(
+            tz, tz_offset_minutes, default_tz_name=college.timezone or "Asia/Kolkata"
+        )
+        local_today = datetime.now(timezone.utc).astimezone(target_tz).date()
+        start_local = local_today - timedelta(days=days - 1)
+        empty = StudentHeatmapResponse(
+            start_date=start_local.isoformat(),
+            end_date=local_today.isoformat(),
+            timezone=tz_label,
+            summary=StudentHeatmapSummary(
+                total_sessions=0,
+                present_count=0,
+                absent_count=0,
+                leave_count=0,
+                attendance_percentage=None,
+                current_streak_days=0,
+                longest_streak_days=0,
+            ),
+            courses=[],
+            days=[],
+            course_views={},
+        )
+        return conditional_json_response(request, empty, StudentHeatmapResponse)
+    if term_id is not None:
+        term_ok = (
+            await db.execute(
+                select(AcademicTerm.id).where(
+                    AcademicTerm.id == term_id, AcademicTerm.college_id == college.id
+                )
+            )
+        ).scalars().first()
+        if not term_ok:
+            raise HTTPException(status_code=404, detail="Semester not found for your college")
+
+    heatmap = await _build_student_heatmap_for_user(
         db=db,
         student=current_user,
         days=days,
         tz=tz,
         tz_offset_minutes=tz_offset_minutes,
+        college_id=college.id,
+        term_id=target_term_id,
+        default_tz_name=college.timezone or "Asia/Kolkata",
     )
+    return conditional_json_response(request, heatmap, StudentHeatmapResponse)
 
 
 @router.get("/teacher/students", response_model=List[TeacherStudentSummaryItem])
 async def get_teacher_class_students(
-    program: str = Query(..., min_length=1, max_length=30),
-    semester: int = Query(..., ge=1, le=10),
+    request: Request,
+    program: str = Query(..., min_length=1, max_length=50),
+    semester: int = Query(..., ge=1, le=20),
     department: Optional[str] = Query(None, max_length=120),
     course_id: Optional[str] = Query(None, max_length=64),
+    term_id: Optional[uuid.UUID] = Query(default=None),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_teacher),
 ):
+    college = await get_college_for_user(db, current_user)
+    target_term_id = term_id or college.active_term_id
+    if term_id is not None:
+        term_ok = (
+            await db.execute(
+                select(AcademicTerm.id).where(
+                    AcademicTerm.id == term_id, AcademicTerm.college_id == college.id
+                )
+            )
+        ).scalars().first()
+        if not term_ok:
+            raise HTTPException(status_code=404, detail="Semester not found for your college")
+
     prog_key = _program_key(program)
     dept_key = _dept_key(department) if (department or "").strip() else ""
 
     cand_res = await db.execute(
         select(User).where(
+            User.college_id == college.id,
             User.semester == semester,
             User.is_active.is_(True),
             User.role == "STUDENT",
@@ -2341,7 +2530,7 @@ async def get_teacher_class_students(
         students.append(u)
 
     if not students:
-        return []
+        return conditional_json_response(request, [], List[TeacherStudentSummaryItem])
 
     students.sort(key=lambda u: _roll_sort_key(u.roll_number, u.full_name))
 
@@ -2352,34 +2541,38 @@ async def get_teacher_class_students(
         except ValueError:
             target_course_uuid = None
 
-    sess_stmt = (
-        select(
-            AttendanceSession.id,
-            AttendanceSession.eligibility_program,
-            AttendanceSession.eligibility_department,
-            AttendanceSession.eligibility_semester,
-            Course.program,
-            Course.department,
-            Course.semester,
+    matching_session_ids: list[uuid.UUID] = []
+    if target_term_id is not None:
+        sess_stmt = (
+            select(
+                AttendanceSession.id,
+                AttendanceSession.eligibility_program,
+                AttendanceSession.eligibility_department,
+                AttendanceSession.eligibility_semester,
+                Course.program,
+                Course.department,
+                Course.semester,
+            )
+            .outerjoin(Course, AttendanceSession.course_id == Course.id)
+            .where(
+                AttendanceSession.college_id == college.id,
+                AttendanceSession.term_id == target_term_id,
+                AttendanceSession.teacher_id == current_user.id,
+                AttendanceSession.status == "COMPLETED",
+            )
         )
-        .outerjoin(Course, AttendanceSession.course_id == Course.id)
-        .where(
-            AttendanceSession.teacher_id == current_user.id,
-            AttendanceSession.status == "COMPLETED",
-        )
-    )
-    if target_course_uuid is not None:
-        sess_stmt = sess_stmt.where(AttendanceSession.course_id == target_course_uuid)
+        if target_course_uuid is not None:
+            sess_stmt = sess_stmt.where(AttendanceSession.course_id == target_course_uuid)
 
-    sess_rows = (await db.execute(sess_stmt)).all()
-    matching_session_ids = [
-        sid
-        for sid, s_prog, s_dept, s_sem, c_prog, c_dept, c_sem in sess_rows
-        if _session_matches_class(
-            s_prog, s_dept, s_sem, c_prog, c_dept, c_sem,
-            program, department, semester,
-        )
-    ]
+        sess_rows = (await db.execute(sess_stmt)).all()
+        matching_session_ids = [
+            sid
+            for sid, s_prog, s_dept, s_sem, c_prog, c_dept, c_sem in sess_rows
+            if _session_matches_class(
+                s_prog, s_dept, s_sem, c_prog, c_dept, c_sem,
+                program, department, semester,
+            )
+        ]
 
     counts_by_student: dict[uuid.UUID, list[int]] = {u.id: [0, 0, 0] for u in students}
     if matching_session_ids:
@@ -2430,24 +2623,28 @@ async def get_teacher_class_students(
                 attendance_percentage=pct,
             )
         )
-    return out
+    return conditional_json_response(request, out, List[TeacherStudentSummaryItem])
 
 
 @router.get("/teacher/students/{student_id}/heatmap", response_model=StudentHeatmapResponse)
 async def get_teacher_student_heatmap(
     student_id: uuid.UUID,
-    program: Optional[str] = Query(default=None, max_length=30),
+    request: Request,
+    program: Optional[str] = Query(default=None, max_length=50),
     department: Optional[str] = Query(default=None, max_length=120),
-    semester: Optional[int] = Query(default=None, ge=1, le=10),
+    semester: Optional[int] = Query(default=None, ge=1, le=20),
     days: int = Query(default=180, ge=7, le=366),
     tz: Optional[str] = Query(default=None, max_length=64),
     tz_offset_minutes: Optional[int] = Query(default=None, ge=-720, le=840),
+    term_id: Optional[uuid.UUID] = Query(default=None),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_teacher),
 ):
+    college = await get_college_for_user(db, current_user)
     student_res = await db.execute(
         select(User).where(
             User.id == student_id,
+            User.college_id == college.id,
             User.is_active.is_(True),
             User.role == "STUDENT",
         )
@@ -2456,7 +2653,43 @@ async def get_teacher_student_heatmap(
     if not student:
         raise HTTPException(status_code=404, detail="Student not found")
 
-    return await _build_student_heatmap_for_user(
+    target_term_id = term_id or college.active_term_id
+    if target_term_id is None:
+        target_tz, tz_label = _resolve_student_timezone(
+            tz, tz_offset_minutes, default_tz_name=college.timezone or "Asia/Kolkata"
+        )
+        local_today = datetime.now(timezone.utc).astimezone(target_tz).date()
+        start_local = local_today - timedelta(days=days - 1)
+        empty = StudentHeatmapResponse(
+            start_date=start_local.isoformat(),
+            end_date=local_today.isoformat(),
+            timezone=tz_label,
+            summary=StudentHeatmapSummary(
+                total_sessions=0,
+                present_count=0,
+                absent_count=0,
+                leave_count=0,
+                attendance_percentage=None,
+                current_streak_days=0,
+                longest_streak_days=0,
+            ),
+            courses=[],
+            days=[],
+            course_views={},
+        )
+        return conditional_json_response(request, empty, StudentHeatmapResponse)
+    if term_id is not None:
+        term_ok = (
+            await db.execute(
+                select(AcademicTerm.id).where(
+                    AcademicTerm.id == term_id, AcademicTerm.college_id == college.id
+                )
+            )
+        ).scalars().first()
+        if not term_ok:
+            raise HTTPException(status_code=404, detail="Semester not found for your college")
+
+    heatmap = await _build_student_heatmap_for_user(
         db=db,
         student=student,
         days=days,
@@ -2466,13 +2699,18 @@ async def get_teacher_student_heatmap(
         filter_program=program,
         filter_department=department,
         filter_semester=semester,
+        college_id=college.id,
+        term_id=target_term_id,
+        default_tz_name=college.timezone or "Asia/Kolkata",
     )
+    return conditional_json_response(request, heatmap, StudentHeatmapResponse)
 
 
 # Retrieve detailed session information (display columns only; omits reported_neighbors)
 @router.get("/sessions/{session_id}", response_model=AttendanceSessionDetailResponse)
 async def get_session_details(
     session_id: str,
+    request: Request,
     db: AsyncSession = Depends(get_db),
     current_user: Optional[User] = Depends(get_optional_user),
 ):
@@ -2480,9 +2718,20 @@ async def get_session_details(
     if not current_user and not is_test_environment():
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required")
 
-    session_obj = await _resolve_session(session_id, db, include_records=False)
+    user_college = await get_college_for_user(db, current_user) if current_user else None
+    session_obj = await _resolve_session(
+        session_id,
+        db,
+        include_records=False,
+        college_id=user_college.id if user_college else None,
+    )
     if not session_obj:
         raise HTTPException(status_code=404, detail="Attendance session not found")
+    if user_college is not None and session_obj.college_id is not None and session_obj.college_id != user_college.id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You are not authorized to view this attendance session",
+        )
 
     # Ownership gate for non-students: TEACHER/STAFF/FACULTY/HOD callers may
     # only read their own sessions (privileged auditors excepted). Without
@@ -2554,7 +2803,12 @@ async def get_session_details(
     if user_role in ("STUDENT", ""):
         session_obj.session_salt = None
         session_obj.session_wire_salt = None
-    return session_obj
+    return conditional_json_response(
+        request,
+        session_obj,
+        AttendanceSessionDetailResponse,
+        cacheable=(session_obj.status == "COMPLETED"),
+    )
 
 
 # Return duplicate face pairs flagged during instructor session
@@ -2564,9 +2818,12 @@ async def get_flagged_faces(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_teacher),
 ):
-    session_obj = await _resolve_session(session_id, db)
+    college = await get_college_for_user(db, current_user)
+    session_obj = await _resolve_session(session_id, db, college_id=college.id)
     if not session_obj:
         raise HTTPException(status_code=404, detail="Attendance session not found")
+    if session_obj.college_id is not None and session_obj.college_id != college.id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Session belongs to another college")
 
     # Owner gate (review §1.3.1): flagged pairs carry students' face crops —
     # only the session's own teacher (or a privileged auditor) may view them.
@@ -2593,16 +2850,23 @@ async def override_attendance_record(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_teacher),
 ):
+    college = await get_college_for_user(db, current_user)
+    require_open_semester(college)
     result = await db.execute(
         select(AttendanceRecord, AttendanceSession)
         .join(AttendanceSession, AttendanceRecord.session_id == AttendanceSession.id)
-        .where(AttendanceRecord.id == record_id)
+        .where(
+            AttendanceRecord.id == record_id,
+            AttendanceSession.college_id == college.id,
+        )
     )
     row = result.first()
     if not row:
         raise HTTPException(status_code=404, detail="Attendance record not found")
 
     record_obj, session_obj = row
+    if session_obj.term_id is not None and college.active_term_id is not None and session_obj.term_id != college.active_term_id:
+        raise HTTPException(status_code=409, detail="Archived semester records cannot be overridden")
     if session_obj.teacher_id != current_user.id:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,

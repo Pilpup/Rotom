@@ -1,0 +1,82 @@
+{
+  "college": {
+    "code": "NORTHWOOD",
+    "name": "Northwood Institute of Engineering",
+    "short_name": "Northwood",
+    "timezone": "Asia/Kolkata",
+    "faculty_passcode": "northwood-faculty-pass-change-me",
+    "initial_term_name": "Fall Semester 2026",
+    "initial_term_code": "2026-FALL",
+    "academic_config": {
+      "programs": [
+        {
+          "name": "B.Tech",
+          "semester_count": 8,
+          "branches": [
+            { "code": "CSE", "name": "Computer Science & Engineering" },
+            { "code": "ECE", "name": "Electronics & Communication" }
+          ]
+        },
+        {
+          "name": "MCA",
+          "semester_count": 4,
+          "branches": []
+        }
+      ],
+      "roll_number_rule": {
+        "regex": "^NW\\d{2}[A-Z]{2,4}\\d{3}$",
+        "example": "NW26CSE001",
+        "hint": "Northwood ID format: NW + YY + Branch + 3 digits"
+      },
+      "email_domains": ["northwood.edu"],
+      "class_types": ["Regular", "Extra", "Adjustment"],
+      "batch_types": ["Lecture", "Lab", "Tutorial"]
+    }
+  },
+  "courses": [
+    {
+      "course_code": "NWCS-101",
+      "course_name": "Programming & Problem Solving",
+      "program": "B.Tech",
+      "department": "CSE",
+      "semester": 1,
+      "category": "DC",
+      "course_type": "THEORY",
+      "credits": 4,
+      "periods_l": 3,
+      "periods_t": 1,
+      "periods_p": 0,
+      "units": [
+        {
+          "unit_number": 1,
+          "unit_title": "Foundations of Computing",
+          "teaching_hours": 8,
+          "topics": [
+            { "topic_order": 1, "topic_name": "Algorithms and Flowcharts" },
+            { "topic_order": 2, "topic_name": "Functions and Recursion" }
+          ]
+        }
+      ]
+    }
+  ],
+  "users": [
+    {
+      "email": "hod.cse@northwood.edu",
+      "name": "Dr. Northwood HOD",
+      "password": "ChangeMe123!",
+      "role": "HOD",
+      "roll_number": "NW-HOD-01",
+      "department": "CSE"
+    }
+  ],
+  "books": [
+    {
+      "title": "Clean Architecture",
+      "author": "Robert C. Martin",
+      "isbn": "9780134494166",
+      "category": "CS",
+      "total_copies": 4,
+      "shelf_location": "Northwood Hall A-1"
+    }
+  ]
+}

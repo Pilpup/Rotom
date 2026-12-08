@@ -165,6 +165,28 @@ object AttendanceBleProtocol {
         return peerId
     }
 
+    // Filters discovered peers by RSSI floor and scan persistence (>= 2 packets once >2 peers
+    // are visible, preventing single-packet hallway reflections from polluting neighbor ranks)
+    // and ranks strongest/most-persistent peers first.
+    fun filterAndRankPeers(
+        peers: Collection<PeerData>,
+        rssiCutoff: Int,
+        requireMultiPacket: Boolean = peers.size > 2,
+        limit: Int = 64
+    ): List<String> {
+        val minSamples = if (requireMultiPacket) 2 else 1
+        return peers.asSequence()
+            .filter { it.sampleCount >= minSamples && it.medianRssi >= rssiCutoff }
+            .sortedWith(
+                compareByDescending<PeerData> { it.medianRssi }
+                    .thenByDescending { it.sampleCount }
+                    .thenBy { it.peerId }
+            )
+            .take(limit)
+            .map { it.peerId }
+            .toList()
+    }
+
     // Parses ISO-8601 server timestamps safely on minSdk 24+ and JVM without requiring java.time desugaring.
     fun parseIsoToEpochMs(iso: String?): Long? {
         if (iso.isNullOrBlank()) return null

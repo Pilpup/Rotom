@@ -3,12 +3,15 @@ package com.college.feature.attendance.viewmodel
 import androidx.lifecycle.viewModelScope
 import com.college.core.model.Role
 import com.college.core.model.User
+import com.college.core.network.DeviceCacheStore
 import com.college.core.network.NetworkResult
 import com.college.core.network.SessionManager
 import com.college.core.network.model.RegisterRequest
 import com.college.feature.attendance.network.AttendanceApiClient
 import com.college.feature.attendance.network.AttendanceSessionResponse
 import com.college.feature.attendance.network.CourseCreateRequest
+import com.college.feature.attendance.network.CourseResponse
+import com.college.feature.attendance.network.StudentHeatmapResponse
 import com.college.feature.attendance.network.TeacherStudentSummaryItem
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -220,6 +223,25 @@ internal fun AttendanceViewModel.performResendOtp(
     }
 }
 
+fun AttendanceViewModel.clearTermScopedState() {
+    stopTeacherSession()
+    resetStudentSession()
+    backendSessionId = null
+    finalizedRecords = emptyList()
+    finalizedSession = null
+    pastSessions = emptyList()
+    teacherStudentsList = emptyList()
+    teacherStudentHeatmap = null
+    studentHeatmap = null
+    isLoadingHeatmap = false
+    heatmapError = null
+    heatmapFetchJob?.cancel()
+    heatmapFetchJob = null
+    availableCourses = emptyList()
+    selectedCourse = null
+    cloudStatusMessage = null
+}
+
 internal fun AttendanceViewModel.performLogout(notifyServer: Boolean) {
     if (notifyServer) {
         val token = SessionManager.default.activeToken
@@ -237,18 +259,8 @@ internal fun AttendanceViewModel.performLogout(notifyServer: Boolean) {
         }
     }
     SessionManager.default.endSession()
-    stopTeacherSession()
-    backendSessionId = null
-    finalizedRecords = emptyList()
-    finalizedSession = null
-    studentHeatmap = null
-    isLoadingHeatmap = false
-    heatmapError = null
-    heatmapFetchJob?.cancel()
-    heatmapFetchJob = null
+    clearTermScopedState()
     authErrorText = null
-    availableCourses = emptyList()
-    selectedCourse = null
     currentRollNumber = defaultLocalId
     prefs.edit()
         .remove("auth_token")
@@ -258,20 +270,111 @@ internal fun AttendanceViewModel.performLogout(notifyServer: Boolean) {
         .apply()
 }
 
-internal fun AttendanceViewModel.fetchCourses() {
-    isLoadingCourses = true
+private const val CACHE_KEY_COURSES = "courses"
+private const val CACHE_KEY_PAST_SESSIONS = "past_sessions"
+
+private fun coursesCacheKey(user: com.college.core.model.User? = SessionManager.default.currentUser): String =
+    DeviceCacheStore.termScopedKey(CACHE_KEY_COURSES, user)
+
+private fun pastSessionsCacheKey(user: com.college.core.model.User? = SessionManager.default.currentUser): String =
+    DeviceCacheStore.termScopedKey(CACHE_KEY_PAST_SESSIONS, user)
+
+private fun teacherStudentsCacheKey(
+    program: String,
+    department: String,
+    semester: Int,
+    courseId: String?
+): String = DeviceCacheStore.termScopedKey(
+    "teacher_students_${program.trim().lowercase()}_${department.trim().lowercase()}_${semester}_${courseId.orEmpty().trim()}"
+)
+
+private fun teacherHeatmapCacheKey(
+    studentId: String,
+    program: String,
+    department: String?,
+    semester: Int?,
+    days: Int
+): String = DeviceCacheStore.termScopedKey(
+    "teacher_heatmap_${studentId}_${program.trim().lowercase()}_${department.orEmpty().trim().lowercase()}_${semester ?: 0}_$days"
+)
+
+internal fun AttendanceViewModel.hydrateAcademicCachesFromDisk() {
+    val user = SessionManager.default.currentUser ?: return
+    val uid = user.id
+    val teacherMode = isTeacherMode
     viewModelScope.launch(Dispatchers.IO) {
+        if (teacherMode) {
+            val cachedCourses = DeviceCacheStore.default.readList<CourseResponse>(coursesCacheKey(user), userId = uid)
+            val cachedSessions = DeviceCacheStore.default.readList<AttendanceSessionResponse>(pastSessionsCacheKey(user), userId = uid)
+            if (!cachedCourses.isNullOrEmpty() || !cachedSessions.isNullOrEmpty()) {
+                withContext(Dispatchers.Main) {
+                    if (!cachedCourses.isNullOrEmpty() && availableCourses.isEmpty()) {
+                        availableCourses = cachedCourses
+                        if (selectedCourse == null) {
+                            selectedCourse = cachedCourses.first()
+                        }
+                        isLoadingCourses = false
+                    }
+                    if (!cachedSessions.isNullOrEmpty() && pastSessions.isEmpty()) {
+                        pastSessions = cachedSessions
+                        isLoadingHistory = false
+                    }
+                }
+            }
+        } else {
+            val cachedHeatmap = DeviceCacheStore.default.readObject<StudentHeatmapResponse>(
+                DeviceCacheStore.termScopedKey("student_heatmap_180", user),
+                userId = uid
+            )
+            if (cachedHeatmap != null) {
+                withContext(Dispatchers.Main) {
+                    if (studentHeatmap == null) {
+                        studentHeatmap = cachedHeatmap
+                        isLoadingHeatmap = false
+                    }
+                }
+            }
+        }
+    }
+}
+
+internal fun AttendanceViewModel.fetchCourses() {
+    isLoadingCourses = availableCourses.isEmpty()
+    val coursesKey = coursesCacheKey()
+    viewModelScope.launch(Dispatchers.IO) {
+        if (availableCourses.isEmpty()) {
+            val cached = DeviceCacheStore.default.readList<CourseResponse>(coursesKey)
+            if (!cached.isNullOrEmpty()) {
+                withContext(Dispatchers.Main) {
+                    if (availableCourses.isEmpty()) {
+                        availableCourses = cached
+                        if (selectedCourse == null) {
+                            selectedCourse = cached.first()
+                        }
+                        isLoadingCourses = false
+                    }
+                }
+            }
+        }
         try {
             val res = api.listCourses()
-            withContext(Dispatchers.Main) {
-                isLoadingCourses = false
-                if (res.code() == 401) {
-                    handleAuthExpired()
-                } else if (res.isSuccessful && res.body() != null) {
-                    val fetched = res.body()!!
-                    availableCourses = fetched
+            if (res.isSuccessful && res.body() != null) {
+                val fetched = res.body()!!
+                DeviceCacheStore.default.write(coursesKey, fetched)
+                withContext(Dispatchers.Main) {
+                    isLoadingCourses = false
+                    if (availableCourses != fetched) {
+                        availableCourses = fetched
+                    }
                     if (selectedCourse == null && fetched.isNotEmpty()) {
                         selectedCourse = fetched.first()
+                    }
+                }
+            } else {
+                withContext(Dispatchers.Main) {
+                    isLoadingCourses = false
+                    if (res.code() == 401) {
+                        handleAuthExpired()
                     }
                 }
             }
@@ -300,6 +403,7 @@ internal fun AttendanceViewModel.submitCreateCourse(
                     val created = res.body()!!
                     availableCourses = availableCourses + created
                     selectedCourse = created
+                    DeviceCacheStore.default.writeAsync(coursesCacheKey(), availableCourses)
                     onComplete(true)
                 } else {
                     onComplete(false)
@@ -319,34 +423,51 @@ internal fun AttendanceViewModel.fetchSessionDetails(session: AttendanceSessionR
         isLoadingSessionDetails = false
         return
     }
+    val detailCacheKey = "session_detail_${session.id}"
     isLoadingSessionDetails = true
     detailFetchJob = viewModelScope.launch(Dispatchers.IO) {
+        val cached = DeviceCacheStore.default.readObject<AttendanceSessionResponse>(detailCacheKey)
+        if (cached != null && cached.records != null) {
+            withContext(Dispatchers.Main) {
+                if (selectedSessionForDetails?.id == session.id) {
+                    selectedSessionForDetails = cached
+                }
+                isLoadingSessionDetails = false
+            }
+        }
         try {
             val res = api.getSessionDetails(session.id)
-            withContext(Dispatchers.Main) {
-                isLoadingSessionDetails = false
-                if (res.isSuccessful && res.body() != null) {
-                    val detailed = res.body()!!.let { body ->
-                        body.copy(
-                            courseCode = body.courseCode ?: session.courseCode,
-                            courseName = body.courseName ?: session.courseName,
-                            classType = body.classType ?: session.classType,
-                            courseProgram = body.courseProgram ?: session.courseProgram,
-                            branch = body.branch ?: session.branch,
-                            semester = body.semester ?: session.semester,
-                            batchType = body.batchType ?: session.batchType,
-                            unit = body.unit ?: session.unit,
-                            topicCovered = body.topicCovered ?: session.topicCovered,
-                            subjectName = body.subjectName ?: session.subjectName,
-                            eligibilityProgram = body.eligibilityProgram ?: session.eligibilityProgram,
-                            eligibilityDepartment = body.eligibilityDepartment ?: session.eligibilityDepartment,
-                            eligibilitySemester = body.eligibilitySemester ?: session.eligibilitySemester
-                        )
-                    }
+            if (res.isSuccessful && res.body() != null) {
+                val detailed = res.body()!!.let { body ->
+                    body.copy(
+                        courseCode = body.courseCode ?: session.courseCode,
+                        courseName = body.courseName ?: session.courseName,
+                        classType = body.classType ?: session.classType,
+                        courseProgram = body.courseProgram ?: session.courseProgram,
+                        branch = body.branch ?: session.branch,
+                        semester = body.semester ?: session.semester,
+                        batchType = body.batchType ?: session.batchType,
+                        unit = body.unit ?: session.unit,
+                        topicCovered = body.topicCovered ?: session.topicCovered,
+                        subjectName = body.subjectName ?: session.subjectName,
+                        eligibilityProgram = body.eligibilityProgram ?: session.eligibilityProgram,
+                        eligibilityDepartment = body.eligibilityDepartment ?: session.eligibilityDepartment,
+                        eligibilitySemester = body.eligibilitySemester ?: session.eligibilitySemester
+                    )
+                }
+                if (detailed.status.equals("COMPLETED", ignoreCase = true)) {
+                    DeviceCacheStore.default.write(detailCacheKey, detailed)
+                }
+                withContext(Dispatchers.Main) {
+                    isLoadingSessionDetails = false
                     if (selectedSessionForDetails?.id == session.id) {
                         selectedSessionForDetails = detailed
                     }
                     pastSessions = pastSessions.map { if (it.id == detailed.id) detailed else it }
+                }
+            } else {
+                withContext(Dispatchers.Main) {
+                    isLoadingSessionDetails = false
                 }
             }
         } catch (_: Exception) {
@@ -359,14 +480,34 @@ internal fun AttendanceViewModel.fetchSessionDetails(session: AttendanceSessionR
 
 internal fun AttendanceViewModel.fetchSessionHistory() {
     if (!SessionManager.default.isLoggedIn) return
-    isLoadingHistory = true
+    val sessionsKey = pastSessionsCacheKey()
+    isLoadingHistory = pastSessions.isEmpty()
     viewModelScope.launch(Dispatchers.IO) {
+        if (pastSessions.isEmpty()) {
+            val cached = DeviceCacheStore.default.readList<AttendanceSessionResponse>(sessionsKey)
+            if (!cached.isNullOrEmpty()) {
+                withContext(Dispatchers.Main) {
+                    if (pastSessions.isEmpty()) {
+                        pastSessions = cached
+                        isLoadingHistory = false
+                    }
+                }
+            }
+        }
         try {
             val res = api.getSessionHistory()
-            withContext(Dispatchers.Main) {
-                isLoadingHistory = false
-                if (res.isSuccessful && !res.body().isNullOrEmpty()) {
-                    pastSessions = res.body()!!
+            if (res.isSuccessful && res.body() != null) {
+                val remote = res.body()!!
+                DeviceCacheStore.default.write(sessionsKey, remote)
+                withContext(Dispatchers.Main) {
+                    isLoadingHistory = false
+                    if (pastSessions != remote) {
+                        pastSessions = remote
+                    }
+                }
+            } else {
+                withContext(Dispatchers.Main) {
+                    isLoadingHistory = false
                 }
             }
         } catch (_: Exception) {
@@ -380,29 +521,52 @@ internal fun AttendanceViewModel.fetchSessionHistory() {
 internal fun AttendanceViewModel.fetchStudentHeatmap(days: Int) {
     if (!SessionManager.default.isLoggedIn) return
     heatmapFetchJob?.cancel()
-    isLoadingHeatmap = true
+    val cacheKey = DeviceCacheStore.termScopedKey("student_heatmap_$days")
+    isLoadingHeatmap = studentHeatmap == null
     heatmapError = null
     val tz = TimeZone.getDefault()
     val offsetMinutes = tz.getOffset(System.currentTimeMillis()) / 60_000
     heatmapFetchJob = viewModelScope.launch(Dispatchers.IO) {
+        if (studentHeatmap == null) {
+            val cached = DeviceCacheStore.default.readObject<StudentHeatmapResponse>(cacheKey)
+            if (cached != null) {
+                withContext(Dispatchers.Main) {
+                    if (studentHeatmap == null) {
+                        studentHeatmap = cached
+                        isLoadingHeatmap = false
+                    }
+                }
+            }
+        }
         try {
             val res = api.getStudentHeatmap(days = days, tz = tz.id, tzOffsetMinutes = offsetMinutes)
-            withContext(Dispatchers.Main) {
-                isLoadingHeatmap = false
-                when {
-                    res.code() == 401 -> handleAuthExpired()
-                    res.isSuccessful && res.body() != null -> {
-                        studentHeatmap = res.body()
-                        heatmapError = null
+            if (res.isSuccessful && res.body() != null) {
+                val fetched = res.body()!!
+                DeviceCacheStore.default.write(cacheKey, fetched)
+                withContext(Dispatchers.Main) {
+                    isLoadingHeatmap = false
+                    if (studentHeatmap != fetched) {
+                        studentHeatmap = fetched
                     }
-                    else -> heatmapError = "Could not load attendance history (${res.code()})"
+                    heatmapError = null
+                }
+            } else {
+                withContext(Dispatchers.Main) {
+                    isLoadingHeatmap = false
+                    if (res.code() == 401) {
+                        handleAuthExpired()
+                    } else {
+                        heatmapError = "Could not load attendance history (${res.code()})"
+                    }
                 }
             }
         } catch (e: Exception) {
             if (e is CancellationException) throw e
             withContext(Dispatchers.Main) {
                 isLoadingHeatmap = false
-                heatmapError = "Could not connect to server"
+                if (studentHeatmap == null) {
+                    heatmapError = "Could not connect to server"
+                }
             }
         }
     }
@@ -421,10 +585,22 @@ internal fun AttendanceViewModel.fetchTeacherClassStudents(
         return
     }
     teacherStudentsJob?.cancel()
-    isLoadingTeacherStudents = true
+    val cacheKey = teacherStudentsCacheKey(program, department, semNum, courseId)
+    isLoadingTeacherStudents = teacherStudentsList.isEmpty()
     teacherStudentsError = null
     val queryProgram = program.replace("-", ".")
     teacherStudentsJob = viewModelScope.launch(Dispatchers.IO) {
+        if (teacherStudentsList.isEmpty()) {
+            val cached = DeviceCacheStore.default.readList<TeacherStudentSummaryItem>(cacheKey)
+            if (!cached.isNullOrEmpty()) {
+                withContext(Dispatchers.Main) {
+                    if (teacherStudentsList.isEmpty()) {
+                        teacherStudentsList = cached
+                        isLoadingTeacherStudents = false
+                    }
+                }
+            }
+        }
         try {
             val res = api.getTeacherClassStudents(
                 program = queryProgram,
@@ -432,22 +608,33 @@ internal fun AttendanceViewModel.fetchTeacherClassStudents(
                 department = department.takeIf { it.isNotBlank() },
                 courseId = courseId?.takeIf { it.isNotBlank() }
             )
-            withContext(Dispatchers.Main) {
-                isLoadingTeacherStudents = false
-                when {
-                    res.code() == 401 -> handleAuthExpired()
-                    res.isSuccessful -> {
-                        teacherStudentsList = res.body().orEmpty()
-                        teacherStudentsError = null
+            if (res.isSuccessful) {
+                val remote = res.body().orEmpty()
+                DeviceCacheStore.default.write(cacheKey, remote)
+                withContext(Dispatchers.Main) {
+                    isLoadingTeacherStudents = false
+                    if (teacherStudentsList != remote) {
+                        teacherStudentsList = remote
                     }
-                    else -> teacherStudentsError = "Could not load students (${res.code()})"
+                    teacherStudentsError = null
+                }
+            } else {
+                withContext(Dispatchers.Main) {
+                    isLoadingTeacherStudents = false
+                    if (res.code() == 401) {
+                        handleAuthExpired()
+                    } else {
+                        teacherStudentsError = "Could not load students (${res.code()})"
+                    }
                 }
             }
         } catch (e: Exception) {
             if (e is CancellationException) throw e
             withContext(Dispatchers.Main) {
                 isLoadingTeacherStudents = false
-                teacherStudentsError = "Could not connect to server"
+                if (teacherStudentsList.isEmpty()) {
+                    teacherStudentsError = "Could not connect to server"
+                }
             }
         }
     }
@@ -459,14 +646,26 @@ internal fun AttendanceViewModel.fetchTeacherScopedStudentHeatmap(
 ) {
     if (!SessionManager.default.isLoggedIn) return
     teacherStudentHeatmapJob?.cancel()
-    isLoadingTeacherStudentHeatmap = true
+    isLoadingTeacherStudentHeatmap = teacherStudentHeatmap == null
     teacherStudentHeatmapError = null
     val tz = TimeZone.getDefault()
     val offsetMinutes = tz.getOffset(System.currentTimeMillis()) / 60_000
     val semNum = teacherStudentsSemester.filter { it.isDigit() }.toIntOrNull() ?: student.semester
     val queryProg = teacherStudentsProgram.takeIf { it.isNotBlank() }?.replace("-", ".") ?: student.program
     val queryDept = teacherStudentsDepartment.takeIf { it.isNotBlank() } ?: student.department
+    val cacheKey = teacherHeatmapCacheKey(student.studentId, queryProg.orEmpty(), queryDept, semNum, days)
     teacherStudentHeatmapJob = viewModelScope.launch(Dispatchers.IO) {
+        if (teacherStudentHeatmap == null) {
+            val cached = DeviceCacheStore.default.readObject<StudentHeatmapResponse>(cacheKey)
+            if (cached != null) {
+                withContext(Dispatchers.Main) {
+                    if (teacherStudentHeatmap == null) {
+                        teacherStudentHeatmap = cached
+                        isLoadingTeacherStudentHeatmap = false
+                    }
+                }
+            }
+        }
         try {
             val res = api.getTeacherStudentHeatmap(
                 studentId = student.studentId,
@@ -477,22 +676,33 @@ internal fun AttendanceViewModel.fetchTeacherScopedStudentHeatmap(
                 tz = tz.id,
                 tzOffsetMinutes = offsetMinutes
             )
-            withContext(Dispatchers.Main) {
-                isLoadingTeacherStudentHeatmap = false
-                when {
-                    res.code() == 401 -> handleAuthExpired()
-                    res.isSuccessful && res.body() != null -> {
-                        teacherStudentHeatmap = res.body()
-                        teacherStudentHeatmapError = null
+            if (res.isSuccessful && res.body() != null) {
+                val fetched = res.body()!!
+                DeviceCacheStore.default.write(cacheKey, fetched)
+                withContext(Dispatchers.Main) {
+                    isLoadingTeacherStudentHeatmap = false
+                    if (teacherStudentHeatmap != fetched) {
+                        teacherStudentHeatmap = fetched
                     }
-                    else -> teacherStudentHeatmapError = "Could not load student heatmap (${res.code()})"
+                    teacherStudentHeatmapError = null
+                }
+            } else {
+                withContext(Dispatchers.Main) {
+                    isLoadingTeacherStudentHeatmap = false
+                    if (res.code() == 401) {
+                        handleAuthExpired()
+                    } else {
+                        teacherStudentHeatmapError = "Could not load student heatmap (${res.code()})"
+                    }
                 }
             }
         } catch (e: Exception) {
             if (e is CancellationException) throw e
             withContext(Dispatchers.Main) {
                 isLoadingTeacherStudentHeatmap = false
-                teacherStudentHeatmapError = "Could not connect to server"
+                if (teacherStudentHeatmap == null) {
+                    teacherStudentHeatmapError = "Could not connect to server"
+                }
             }
         }
     }

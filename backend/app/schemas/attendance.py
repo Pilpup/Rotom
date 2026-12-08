@@ -53,9 +53,9 @@ class CourseUnitResponse(BaseModel):
 class CourseCreateRequest(BaseModel):
     course_code: str = Field(..., min_length=2, max_length=30, description="e.g. CST 301")
     course_name: str = Field(..., min_length=2, max_length=200, description="e.g. Cryptography & Network Security")
-    program: Optional[str] = Field("B.Tech", description="Academic program e.g. B.Tech")
+    program: Optional[str] = Field("B.Tech", max_length=50, description="Academic program e.g. B.Tech")
     department: Optional[str] = Field("Computer Science & Engineering", description="Department name")
-    semester: Optional[int] = Field(1, ge=1, le=10, description="Semester number")
+    semester: Optional[int] = Field(1, ge=1, le=20, description="Semester number")
     category: Optional[str] = Field("DC", description="DC, DLC, DE, OE, MC, etc.")
     course_type: Optional[str] = Field("THEORY", description="THEORY, LAB, PROJECT, AUDIT")
     credits: Optional[int] = Field(4, ge=0, le=30, description="Course credits")
@@ -208,8 +208,8 @@ class SessionCreateRequest(BaseModel):
     # Teacher-declared class identity for the eligibility gate. Preferred over
     # the course-row snapshot so a freshly auto-created course cannot bind the
     # session to the wrong semester.
-    course_program: Optional[str] = Field(None, max_length=30)
-    course_semester: Optional[int] = Field(None, ge=1, le=10)
+    course_program: Optional[str] = Field(None, max_length=50)
+    course_semester: Optional[int] = Field(None, ge=1, le=20)
     class_type: Optional[str] = Field(None, max_length=30)
     batch_type: Optional[str] = Field(None, max_length=30)
     unit: Optional[str] = Field(None, max_length=64)
@@ -229,8 +229,8 @@ class ManualSessionCreateRequest(BaseModel):
     course_id: Optional[str] = Field(None, max_length=64)
     course_code: Optional[str] = Field(None, max_length=50)
     course_name: Optional[str] = Field(None, max_length=200)
-    course_program: Optional[str] = Field(None, max_length=30)
-    course_semester: Optional[int] = Field(None, ge=1, le=10)
+    course_program: Optional[str] = Field(None, max_length=50)
+    course_semester: Optional[int] = Field(None, ge=1, le=20)
     class_type: Optional[str] = Field(None, max_length=30)
     batch_type: Optional[str] = Field(None, max_length=30)
     unit: Optional[str] = Field(None, max_length=64)
@@ -296,18 +296,6 @@ class SubmitNeighborsRequest(BaseModel):
         default=None,
         description="Base64-encoded cropped front-camera face image captured during check-in"
     )
-    # [ULTRASONIC-DISABLED 2026-11] Layer 4 fields removed from the intake
-    # contract. Old APKs that still send these JSON keys are unaffected
-    # (pydantic ignores unknown extras). To restore, uncomment both fields and
-    # the app-side call sites.
-    # ultrasonic_proximity_detected: Optional[bool] = Field(
-    #     default=None,
-    #     description="Whether an ultrasonic handshake (<25cm) was detected with a neighbor device"
-    # )
-    # co_located_peer_id: Optional[str] = Field(
-    #     default=None,
-    #     description="The peer student ID detected within ultrasonic range on the same desk"
-    # )
     challenge_report: Optional[dict] = Field(
         default=None,
         description="Client-computed challenge report (e.g. chimp_score). Used for challenge integrity checks."

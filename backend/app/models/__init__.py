@@ -1,15 +1,18 @@
-from app.models.attendance import AttendanceRecord, AttendanceSession, Base, Course, EmailOTP, SessionSubmission, User
+from app.models.attendance import AttendanceRecord, AttendanceSession, Base, Course, EmailOTP, LeaveApplication, User
+from app.models.college import AcademicTerm, College
 from app.models.library import Book, BookReservation
 
 # Central database models export
 __all__ = [
-    "Base",
-    "User",
-    "Course",
-    "AttendanceSession",
+    "AcademicTerm",
     "AttendanceRecord",
-    "SessionSubmission",
-    "EmailOTP",
+    "AttendanceSession",
+    "Base",
     "Book",
     "BookReservation",
+    "College",
+    "Course",
+    "EmailOTP",
+    "LeaveApplication",
+    "User",
 ]

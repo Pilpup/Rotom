@@ -20,6 +20,7 @@ class Settings(BaseSettings):
     JWT_ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 60 * 24  # 24 h — stolen tokens must age out; OTP re-login is cheap
     FACULTY_SIGNUP_SECRET: str = Field(default_factory=lambda: secrets.token_urlsafe(24))
+    ADMIN_API_KEY: str = ""
 
     # Email configuration for OTP verification and two-factor authentication
     BREVO_API_KEY: str = ""

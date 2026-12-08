@@ -66,6 +66,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -106,9 +107,11 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
+import com.college.core.network.SessionManager
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.PopupProperties
+import com.college.core.model.SessionState
 import com.college.core.model.UtcIsoDateFormat
 import com.college.core.ui.components.GlassDivider
 import com.college.core.ui.components.GlassGlowButton
@@ -285,7 +288,12 @@ fun LeaveApplicationForm(
         else -> null
     }
 
-    val canSubmit = fromMillis != null && toMillis != null &&
+    val sessionState by SessionManager.default.state.collectAsState()
+    val currentUser = (sessionState as? SessionState.Authenticated)?.user
+    val isSemesterPaused = currentUser?.isSemesterPaused() == true
+
+    val canSubmit = !isSemesterPaused &&
+            fromMillis != null && toMillis != null &&
             overlapWith == null &&
             reasonTrimmed.length >= MIN_REASON_LENGTH &&
             reason.length <= MAX_REASON_LENGTH &&
@@ -295,6 +303,21 @@ fun LeaveApplicationForm(
         modifier = modifier,
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        if (isSemesterPaused) {
+            GlassSurface(
+                shape = RoundedCornerShape(22.dp),
+                border = BorderStroke(1.dp, AppTheme.colors.warningAmber.copy(alpha = 0.5f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = "${currentUser?.activeTermName ?: "Semester"} has ended. New leave applications are paused until the next semester starts.",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = AppTheme.colors.warningAmber,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
+                )
+            }
+        }
         GlassSurface(
             shape = RoundedCornerShape(22.dp),
             modifier = Modifier.fillMaxWidth()
@@ -1651,7 +1674,8 @@ fun LeaveReviewDialog(
                         color = Color.White
                     )
                     Text(
-                        text = DEFAULT_COLLEGE_NAME,
+                        text = SessionManager.default.currentUser?.collegeName?.takeIf { it.isNotBlank() }
+                            ?: "Head of Department Portal",
                         fontSize = 14.5.sp,
                         color = Color.White
                     )

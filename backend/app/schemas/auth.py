@@ -1,4 +1,4 @@
-from typing import Optional
+from typing import Any, Optional
 from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -23,11 +23,12 @@ class RegisterRequest(BaseModel):
     name: str = Field(..., min_length=2, max_length=120)
     email: str = Field(..., min_length=3, max_length=255)
     password: str = Field(..., min_length=6)
+    college_code: Optional[str] = Field(None, max_length=32, description="Target college profile code (e.g. ITG)")
     role: Optional[str] = Field(None, description="STUDENT, TEACHER, or STAFF")
     roll_number: Optional[str] = Field(None, min_length=2, max_length=50)
     department: Optional[str] = Field(None, description="Academic department (e.g. CSE, CIVIL)")
-    program: Optional[str] = Field(None, description="B.Tech or BCA")
-    semester: Optional[int] = Field(None, ge=1, le=8)
+    program: Optional[str] = Field(None, max_length=50, description="Academic program (e.g. B.Tech, BCA)")
+    semester: Optional[int] = Field(None, ge=1, le=20)
     section: Optional[str] = Field(None, max_length=10)
     faculty_code: Optional[str] = Field(None, description="Faculty registration passcode")
 
@@ -47,11 +48,12 @@ class RegisterRequest(BaseModel):
 # Phase 2 payload completing profile details after email OTP verification
 class RegisterCompleteRequest(BaseModel):
     registration_token: str = Field(..., min_length=10)
+    college_code: Optional[str] = Field(None, max_length=32)
     role: str = Field(default="STUDENT", description="STUDENT, TEACHER, or STAFF")
     roll_number: str = Field(..., min_length=2, max_length=50)
     department: str = Field(..., min_length=1, description="Academic department (e.g. CSE, CIVIL)")
-    program: Optional[str] = Field(None, description="B.Tech or BCA")
-    semester: Optional[int] = Field(None, ge=1, le=8)
+    program: Optional[str] = Field(None, max_length=50, description="Academic program")
+    semester: Optional[int] = Field(None, ge=1, le=20)
     section: Optional[str] = Field(None, max_length=10)
     faculty_code: Optional[str] = Field(None, description="Faculty registration passcode")
 
@@ -66,6 +68,7 @@ class RegisterCompleteRequest(BaseModel):
 class LoginRequest(BaseModel):
     email: str
     password: str
+    college_code: Optional[str] = Field(None, max_length=32)
 
     # Normalizes email address
     @field_validator("email", mode="before")
@@ -92,6 +95,13 @@ class UserResponse(BaseModel):
     program: Optional[str] = None
     semester: Optional[int] = None
     section: Optional[str] = None
+    college_id: Optional[UUID] = None
+    college_code: Optional[str] = None
+    college_name: Optional[str] = None
+    semester_status: Optional[str] = None
+    active_term_id: Optional[UUID] = None
+    active_term_name: Optional[str] = None
+    college_config: Optional[dict[str, Any]] = None
     # Owner-only avatar URL (content-versioned) and precomputed palette.
     profile_photo_url: Optional[str] = None
     profile_palette: Optional[ProfilePalette] = None
@@ -127,6 +137,7 @@ class RegisterVerifyOtpResponse(BaseModel):
 class VerifyOtpRequest(BaseModel):
     email: str = Field(..., min_length=3, max_length=255)
     otp_code: str = Field(..., min_length=4, max_length=10)
+    college_code: Optional[str] = Field(None, max_length=32)
 
     # Normalizes email address
     @field_validator("email", mode="before")
@@ -147,6 +158,7 @@ class VerifyOtpRequest(BaseModel):
 class ResendOtpRequest(BaseModel):
     email: str = Field(..., min_length=3, max_length=255)
     purpose: str = Field(default="LOGIN", description="LOGIN or REGISTER")
+    college_code: Optional[str] = Field(None, max_length=32)
 
     # Normalizes email address
     @field_validator("email", mode="before")

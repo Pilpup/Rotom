@@ -274,15 +274,59 @@ async def test_global_exception_handler_sanitization():
         settings.APP_ENV = orig_env
 
 
-def test_session_submission_model_integrity():
-    from app.models.attendance import SessionSubmission
-    columns = {c.name for c in SessionSubmission.__table__.columns}
-    assert "id" in columns
-    assert "session_id" in columns
-    assert "student_id" in columns
-    assert "device_key" in columns
-    assert "reported_neighbors" in columns
-    assert "created_at" in columns
+def test_academic_helpers_and_ddl_alignment():
+    from app.core.academic import dept_key, department_aliases, derive_short_device_key, program_key
+    from app.main import POSTGRES_SCHEMA_SYNC_BLOCK
+    from app.models.attendance import AttendanceRecord, Course, CourseUnit, FaceEnrollment, User
+
+    assert derive_short_device_key("22b0001") == derive_short_device_key(" 22B0001 ")
+    assert derive_short_device_key("") == "000000"
+    assert program_key("B.Tech") == program_key("B-Tech") == "btech"
+    assert dept_key("B-Tech CSE") == dept_key("Computer Science & Engineering") == "cse"
+    assert "COMPUTER SCIENCE & ENGINEERING" in department_aliases("cse")
+    assert User.department.type.length == 100
+    assert "ALTER TABLE users ALTER COLUMN department TYPE VARCHAR(100);" in POSTGRES_SCHEMA_SYNC_BLOCK
+    assert "CREATE TABLE IF NOT EXISTS face_enrollments" in POSTGRES_SCHEMA_SYNC_BLOCK
+    assert "ix_face_enrollments_expires_at" in POSTGRES_SCHEMA_SYNC_BLOCK
+    assert "session_submissions" not in POSTGRES_SCHEMA_SYNC_BLOCK
+    assert "pending_day" not in POSTGRES_SCHEMA_SYNC_BLOCK
+    assert hasattr(FaceEnrollment, "centroid_day")
+    assert Course.units.property.lazy == "select"
+    assert CourseUnit.topics.property.lazy == "select"
+    session_fk = next(iter(AttendanceRecord.__table__.c.session_id.foreign_keys))
+    assert session_fk.ondelete == "CASCADE"
+
+
+@pytest.mark.anyio
+async def test_mock_token_substring_rejected_in_jwt_mode():
+    from fastapi import HTTPException
+    from fastapi.security import HTTPAuthorizationCredentials
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+
+    from app.core.security import get_current_user, hash_password
+    from app.models.attendance import Base, User
+
+    test_engine = create_async_engine("sqlite+aiosqlite:///:memory:", echo=False)
+    async with test_engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    db_fac = async_sessionmaker(test_engine, class_=AsyncSession, expire_on_commit=False)
+
+    async with db_fac() as s:
+        s.add(User(
+            email="mocksub.t@univ.edu",
+            hashed_password=hash_password("Pass123!"),
+            full_name="Prof. Real",
+            role="TEACHER",
+            is_active=True,
+        ))
+        await s.commit()
+
+    async with db_fac() as s:
+        creds = HTTPAuthorizationCredentials(scheme="Bearer", credentials="eyJheader.mockpayload.sig")
+        with pytest.raises(HTTPException) as exc_info:
+            await get_current_user(credentials=creds, db=s)
+        assert exc_info.value.status_code == 401
+    await test_engine.dispose()
 
 
 def test_is_session_stale_naive_and_aware():
@@ -1309,165 +1353,6 @@ async def test_debug_session_auto_provision_and_duplicate_rejection():
         )
         assert res2.status_code == 403
         assert "Biometric proxy rejected" in res2.json()["detail"]
-
-
-# [ULTRASONIC-DISABLED 2026-11] Layer 4 turned off — see note in
-# app/routers/attendance.py. The schema no longer accepts
-# ultrasonic_proximity_detected / co_located_peer_id, so these requests can
-# no longer stage claims; test commented out, code preserved for restore.
-# Verifies Layer 4 M3-lite: ultrasonic desk claims are DEFERRED, not vandalized.
-# A RECIPROCATED pair (both students claim each other) is materialized into
-# CO_LOCATED_SAME_DESK_PROXY rows for BOTH parties at finalize; an unreciprocated
-# claim is ignored; a post-finalize (grace) claim can no longer be evaluated and
-# never harms the straggler's record.
-#@pytest.mark.anyio
-#async def test_ultrasonic_proximity_mutual_pair_materialization():
-#     import uuid
-
-#     from httpx import AsyncClient, ASGITransport
-#     from sqlalchemy import select
-#     from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker, AsyncSession
-
-#     from app.database import get_db
-    from app.models.attendance import Base
-#     from app.models.attendance import AttendanceRecord, Base
-
-#     test_engine = create_async_engine("sqlite+aiosqlite:///:memory:", echo=False)
-#     async with test_engine.begin() as conn:
-#         await conn.run_sync(Base.metadata.create_all)
-#     pair_db = async_sessionmaker(test_engine, class_=AsyncSession, expire_on_commit=False)
-
-#     async def override_get_db():
-#         async with pair_db() as s:
-#             yield s
-
-#     app.dependency_overrides[get_db] = override_get_db
-
-#     transport = ASGITransport(app=app)
-#     async with AsyncClient(transport=transport, base_url="http://test") as client:
-#         from app.routers.attendance import derive_short_device_key
-#         tok_teacher = await _register_test_teacher(client, pair_db, "Prof. Desk Pair", "desk.pair@univ.edu")
-#         teacher_headers = {"Authorization": f"Bearer {tok_teacher}"}
-#         tok_stud1 = await _register_roll_student(client, pair_db, "Pair Alpha", "pair.alpha1@univ.edu", "22B4451")
-#         tok_stud2 = await _register_roll_student(client, pair_db, "Pair Beta", "pair.beta2@univ.edu", "22B4452")
-#         tok_stud3 = await _register_roll_student(client, pair_db, "Pair Gamma", "pair.gamma3@univ.edu", "22B4453")
-#         tok_stud4 = await _register_roll_student(client, pair_db, "Pair Delta", "pair.delta4@univ.edu", "22B4454")
-#         k1 = derive_short_device_key("22B4451")
-#         k2 = derive_short_device_key("22B4452")
-#         k3 = derive_short_device_key("22B4453")
-#         k4 = derive_short_device_key("22B4454")
-
-#         s_res = await client.post(
-#             "/api/v1/attendance/sessions",
-#             headers=teacher_headers,
-#             json={"session_token": "M3P1", "total_enrolled": 5},
-#         )
-#         assert s_res.status_code == 201
-#         session_id = s_res.json()["id"]
-#         wire_salt = s_res.json()["session_wire_salt"]
-#         session_url = f"/api/v1/attendance/sessions/{session_id}/submit-neighbors"
-
-        # Reciprocated desk mates: both claim the < 20 cm ultrasonic handshake
-#         res1 = await client.post(
-#             session_url,
-#             headers={"Authorization": f"Bearer {tok_stud1}"},
-#             json={"game_score": 20, "student_id": k1,
-#                 "neighbors": [k2],
-#                 "session_salt": wire_salt,
-#                 "ultrasonic_proximity_detected": True,
-#                 "co_located_peer_id": k2,
-#             },
-#         )
-#         assert res1.status_code == 200, res1.text  # staged normally — no instant 403
-
-#         res2 = await client.post(
-#             session_url,
-#             headers={"Authorization": f"Bearer {tok_stud2}"},
-#             json={"game_score": 20, "student_id": k2,
-#                 "neighbors": [k1, k3],
-#                 "session_salt": wire_salt,
-#                 "ultrasonic_proximity_detected": True,
-#                 "co_located_peer_id": k1,
-#             },
-#         )
-#         assert res2.status_code == 200, res2.text
-
-        # Mutual BLE chain 4451-4452-4453-4454 so the clean pair verifies; but
-        # ONLY 4453 claims an ultrasonic desk handshake (unreciprocated claim)
-#         res3 = await client.post(
-#             session_url,
-#             headers={"Authorization": f"Bearer {tok_stud3}"},
-#             json={"game_score": 20, "student_id": k3,
-#                 "neighbors": [k2, k4],
-#                 "session_salt": wire_salt,
-#                 "ultrasonic_proximity_detected": True,
-#                 "co_located_peer_id": k4,
-#             },
-#         )
-#         assert res3.status_code == 200, res3.text
-
-#         res4 = await client.post(
-#             session_url,
-#             headers={"Authorization": f"Bearer {tok_stud4}"},
-#             json={"game_score": 20, "student_id": k4,
-#              "neighbors": [k3], "session_salt": wire_salt},
-#         )
-#         assert res4.status_code == 200, res4.text
-
-#         audit_res = await client.post(
-#             f"/api/v1/attendance/sessions/{session_id}/audit-and-finalize",
-#             headers=teacher_headers,
-#             json={"reports": {}},
-#         )
-#         assert audit_res.status_code == 200
-#         audit_data = audit_res.json()
-
-#         assert audit_data["status"] == "COMPLETED"
-#         assert len(audit_data["records"]) == 4  # one row per student is preserved
-#         record_map = {r["ble_device_id"]: r for r in audit_data["records"]}
-
-        # Reciprocated pair: both verdict rows transformed into the proxy violation
-#         assert record_map[k1]["status"] == "CO_LOCATED_SAME_DESK_PROXY"
-#         assert record_map[k1]["verification_method"] == "ULTRASONIC_ACOUSTIC_MATCH"
-#         assert f"with {k2}" in record_map[k1]["remarks"]
-#         assert record_map[k2]["status"] == "CO_LOCATED_SAME_DESK_PROXY"
-#         assert record_map[k2]["verification_method"] == "ULTRASONIC_ACOUSTIC_MATCH"
-#         assert f"with {k1}" in record_map[k2]["remarks"]
-
-        # Unreciprocated claim: the benign BLE mesh verdict stands untouched
-#         assert record_map[k3]["status"] == "VERIFIED_PRESENT"
-#         assert record_map[k4]["status"] == "VERIFIED_PRESENT"
-
-#         assert audit_data["total_verified"] == 2
-#         assert audit_data["total_unverified"] == 2  # ignored claim is not counted
-
-        # Post-finalize grace claim: mutuality is unevaluable (buffer already
-        # popped) — the straggler gets a normal grace record, NOT a proxy row.
-#         tok_stud5 = await _register_roll_student(client, pair_db, "Pair Epsilon", "pair.epsilon5@univ.edu", "22B4455")
-#         k5 = derive_short_device_key("22B4455")
-#         grace = await client.post(
-#             session_url,
-#             headers={"Authorization": f"Bearer {tok_stud5}"},
-#             json={"game_score": 20, "student_id": k5,
-#                 "neighbors": [],
-#                 "session_salt": wire_salt,
-#                 "ultrasonic_proximity_detected": True,
-#                 "co_located_peer_id": k1,
-#             },
-#         )
-#         assert grace.status_code == 200, grace.text
-
-#         async with pair_db() as s:
-#             grace_rows = (
-#                 await s.execute(
-#                     select(AttendanceRecord).where(
-#                         AttendanceRecord.session_id == uuid.UUID(session_id),
-#                         AttendanceRecord.ble_device_id == k5,
-#                     )
-#                 )
-#             ).scalars().all()
-#             assert len(grace_rows) == 1
-#             assert grace_rows[0].status == "ISOLATED_FLAGGED"
 
 
 # Verifies M2 hygiene: a live session's token cannot be re-issued by ANOTHER
@@ -5035,6 +4920,7 @@ async def test_no_selectin_flood_and_single_enrollment_query():
         await test_engine.dispose()
 
 
+
 @pytest.mark.anyio
 async def test_teacher_history_omits_records_and_paginates():
     import uuid
@@ -5136,6 +5022,7 @@ async def test_teacher_history_omits_records_and_paginates():
     finally:
         app.dependency_overrides.pop(get_db, None)
         await test_engine.dispose()
+
 
 
 @pytest.mark.anyio
@@ -5318,6 +5205,7 @@ async def test_query_cleanups_dedup_counters_and_batch_finalize():
         await test_engine.dispose()
 
 
+
 @pytest.mark.anyio
 async def test_session_academic_metadata_persisted_and_hydrated():
     import uuid
@@ -5410,6 +5298,7 @@ async def test_session_academic_metadata_persisted_and_hydrated():
         await test_engine.dispose()
 
 
+
 @pytest.mark.anyio
 async def test_cancel_session_deletes_from_db_and_excludes_from_history():
     import uuid
@@ -5419,7 +5308,7 @@ async def test_cancel_session_deletes_from_db_and_excludes_from_history():
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
     from app.database import get_db
-    from app.models.attendance import AttendanceSession, Base, SessionSubmission, User
+    from app.models.attendance import AttendanceSession, Base, User
 
     test_engine = create_async_engine("sqlite+aiosqlite:///:memory:", echo=False)
     async with test_engine.begin() as conn:
@@ -5453,7 +5342,6 @@ async def test_cancel_session_deletes_from_db_and_excludes_from_history():
             cancel_sid = uuid.UUID(s_cancel.json()["id"])
 
             async with db_fac() as s:
-                s.add(SessionSubmission(session_id=cancel_sid, device_key="AABB01", reported_neighbors=[]))
                 t_row = (await s.execute(select(User).where(User.email == "cancel.t@univ.edu"))).scalars().first()
                 # Also seed a COMPLETED and a legacy EXPIRED row
                 s.add(AttendanceSession(
@@ -5475,12 +5363,10 @@ async def test_cancel_session_deletes_from_db_and_excludes_from_history():
             assert cancel_res.status_code == 200, cancel_res.text
             assert cancel_res.json()["status"] == "CANCELLED"
 
-            # Cancelled session and its submissions must be deleted from DB
+            # Cancelled session must be deleted from DB
             async with db_fac() as s:
                 rem_sess = (await s.execute(select(AttendanceSession).where(AttendanceSession.id == cancel_sid))).scalars().first()
-                rem_sub = (await s.execute(select(SessionSubmission).where(SessionSubmission.session_id == cancel_sid))).scalars().first()
                 assert rem_sess is None
-                assert rem_sub is None
 
             # Both /sessions/history and /courses/{id}/sessions must only surface non-cancelled/non-expired sessions
             hist = await client.get("/api/v1/attendance/sessions/history", headers={"Authorization": f"Bearer {tok_t}"})
@@ -5496,6 +5382,7 @@ async def test_cancel_session_deletes_from_db_and_excludes_from_history():
     finally:
         app.dependency_overrides.pop(get_db, None)
         await test_engine.dispose()
+
 
 
 @pytest.mark.anyio
@@ -5611,6 +5498,7 @@ async def test_two_phase_registration_flow():
     finally:
         app.dependency_overrides.pop(get_db, None)
         await test_engine.dispose()
+
 
 
 @pytest.mark.anyio
@@ -5761,6 +5649,7 @@ async def test_manual_attendance_roster_and_create_session():
         await test_engine.dispose()
 
 
+
 @pytest.mark.anyio
 async def test_teacher_students_roster_and_scoped_heatmap():
     import uuid
@@ -5862,3 +5751,280 @@ async def test_teacher_students_roster_and_scoped_heatmap():
     finally:
         app.dependency_overrides.pop(get_db, None)
         await test_engine.dispose()
+
+
+
+def test_graph_bridge_blocks_blind_corridor_bleed_and_allows_contact_rescue():
+    from app.services.graph_engine import UNVERIFIED, VERIFIED, audit_classroom_mesh
+
+    # Classroom of 14 nodes (fully connected direct core) + hallway bleeder U.
+    # U only has 2 triangles (R00, R01) while reporting 20+ peers (T=10 -> need=8).
+    # Without 1-way contact to witnesses R02..R13, blind 2-hop bridging must reject U.
+    room = [f"R{i:02d}" for i in range(14)]
+    noise_submitters = [f"N{i:02d}" for i in range(18)]
+    reports = {u: [v for v in room if v != u] for u in room}
+    for nid in noise_submitters:
+        reports[nid] = []
+    reports["R00"].append("U_BLEED")
+    reports["R01"].append("U_BLEED")
+    reports["U_BLEED"] = ["R00", "R01"] + noise_submitters
+
+    res_bleed = {r["ble_device_id"]: r for r in audit_classroom_mesh(reports)}
+    assert res_bleed["U_BLEED"]["status"] == UNVERIFIED
+    assert res_bleed["U_BLEED"]["verification_method"] == "BELOW_THRESHOLD"
+
+    # Symmetric check: if U_DOOR actually hears >= 8 room peers 1-way (honest weak TX
+    # inside doorway), 1-way contact witnesses cleanly rescue U_DOOR via bridge.
+    reports["R00"].append("U_DOOR")
+    reports["R01"].append("U_DOOR")
+    reports["U_DOOR"] = ["R00", "R01"] + room[2:10] + noise_submitters[:10]
+    res_door = {r["ble_device_id"]: r for r in audit_classroom_mesh(reports)}
+    assert res_door["U_DOOR"]["status"] == VERIFIED
+    assert res_door["U_DOOR"]["verification_method"] == "BRIDGE_CONNECTION"
+
+
+def test_graph_non_submitters_do_not_inflate_threshold_or_core_k():
+    from app.services.graph_engine import VERIFIED, audit_classroom_mesh
+
+    # 4 honest students submit and each saw all 4 submitters plus 6 offline
+    # peers who never submitted. Active count = 3 -> T(3)=2, all 4 form triangles
+    # with m=3 >= 2 and must verify instead of stalling at T(9)=5.
+    submitters = ["S1", "S2", "S3", "S4"]
+    offline = ["O1", "O2", "O3", "O4", "O5", "O6"]
+    reports = {u: [v for v in submitters if v != u] + offline for u in submitters}
+    res = {r["ble_device_id"]: r for r in audit_classroom_mesh(reports)}
+    for u in submitters:
+        assert res[u]["status"] == VERIFIED, (u, res[u])
+        assert res[u]["verification_method"] == "DIRECT_CONNECTION"
+
+
+def test_graph_core_k_prefix_rescues_50_student_class():
+    from app.services.graph_engine import VERIFIED, audit_classroom_mesh
+
+    # Large 50-peer report: student H has 6 strong mutual triangles in closest
+    # 10 active peers, followed by 40 one-way distant active submitters (T=10).
+    # Uncapped core_k = 50//2 = 25 used _threshold(25)=10 (dead!); capped core_k<=12
+    # evaluates _threshold(12)=6 and rescues H via DIRECT_CONNECTION.
+    core = [f"C{i:02d}" for i in range(8)]
+    tail = [f"T{i:02d}" for i in range(44)]
+    reports = {c: [x for x in core if x != c] + ["H"] for c in core}
+    for t in tail:
+        reports[t] = []
+    reports["H"] = core[:6] + tail
+
+    res = {r["ble_device_id"]: r for r in audit_classroom_mesh(reports)}
+    assert res["H"]["status"] == VERIFIED
+    assert res["H"]["verification_method"] == "DIRECT_CONNECTION"
+
+
+def test_graph_equal_size_rooms_mark_ambiguous_anchor_unverified():
+    from app.services.graph_engine import UNVERIFIED, audit_classroom_mesh
+
+    # Exact 5 vs 5 unfederated tie: neither group may win by ble_device_id sort.
+    room_a = [f"A{i}" for i in range(5)]
+    room_b = [f"Z{i}" for i in range(5)]
+    reports = {u: [v for v in room_a if v != u] for u in room_a}
+    reports.update({u: [v for v in room_b if v != u] for u in room_b})
+
+    res = {r["ble_device_id"]: r for r in audit_classroom_mesh(reports)}
+    for u in room_a + room_b:
+        assert res[u]["status"] == UNVERIFIED, (u, res[u])
+        assert res[u]["verification_method"] == "AMBIGUOUS_ANCHOR"
+
+
+def test_graph_federation_merge_is_invariant_to_ble_device_ids():
+    from app.services.graph_engine import audit_classroom_mesh
+
+    # Cluster A (size 15), B (size 10), C (size 12): A<->B meets exact min floor 4
+    # (barely qualifying), while B<->C has 8 bidirectional claims (higher ratio).
+    # B must federate with C first regardless of whether A or C has smaller IDs.
+    def run_with_prefixes(pa: str, pb: str, pc: str) -> dict[str, set[str]]:
+        a = [f"{pa}{i:02d}" for i in range(15)]
+        b = [f"{pb}{i:02d}" for i in range(10)]
+        c = [f"{pc}{i:02d}" for i in range(12)]
+        rep: dict[str, list[str]] = {}
+        for i, u in enumerate(a):
+            extra = [b[i]] if i < 4 else []
+            rep[u] = [v for v in a if v != u] + extra
+        for i, u in enumerate(b):
+            extra_a = [a[i]] if i < 4 else []
+            extra_c = [c[i]] if i < 8 else []
+            rep[u] = [v for v in b if v != u] + extra_a + extra_c
+        for i, u in enumerate(c):
+            extra = [b[i]] if i < 8 else []
+            rep[u] = [v for v in c if v != u] + extra
+
+        rows = {r["ble_device_id"]: r["status"] for r in audit_classroom_mesh(rep)}
+        return {
+            "a": {rows[u] for u in a},
+            "b": {rows[u] for u in b},
+            "c": {rows[u] for u in c},
+        }
+
+    # Verify both ID orderings produce the exact same room anchoring decision
+    r1 = run_with_prefixes("A", "B", "Z")
+    r2 = run_with_prefixes("Z", "B", "A")
+    assert r1 == r2
+    assert r1["b"] == {"VERIFIED"}
+    assert r1["c"] == {"VERIFIED"}
+
+
+def test_graph_unanchored_clusters_cannot_stamp_peer_witness_or_bypass_submit_list_min(monkeypatch):
+    import app.services.graph_engine as ge
+
+    # Classroom A (7) is anchored; exterior clique E (4) is MESH_UNANCHORED.
+    # 3 members of E list both submitted S_ZERO (m=0) and OFFLINE_X.
+    # Neither may receive PEER_WITNESS from an unanchored exterior cluster.
+    class_a = [f"A{i}" for i in range(7)]
+    ext_e = [f"E{i}" for i in range(4)]
+    reports = {u: [v for v in class_a if v != u] for u in class_a}
+    for i, u in enumerate(ext_e):
+        extras = ["S_ZERO", "OFFLINE_X"] if i < 3 else []
+        reports[u] = [v for v in ext_e if v != u] + extras
+    reports["S_ZERO"] = []
+
+    res = {r["ble_device_id"]: r for r in ge.audit_classroom_mesh(reports)}
+    assert res["E0"]["verification_method"] == "MESH_UNANCHORED"
+    assert res["S_ZERO"]["verification_method"] == "NONE"
+    assert "OFFLINE_X" not in res
+
+    # Also verify held guard in bridge loop when SUBMIT_LIST_MIN > 0.
+    monkeypatch.setattr(ge, "SUBMIT_LIST_MIN", 3)
+    res_held = {
+        r["ble_device_id"]: r
+        for r in ge.audit_classroom_mesh({
+            "A0": ["A1", "A2", "A3", "HELD_U"],
+            "A1": ["A0", "A2", "A3", "HELD_U"],
+            "A2": ["A0", "A1", "A3"],
+            "A3": ["A0", "A1", "A2"],
+            "HELD_U": ["A0", "A1"],  # len=2 < SUBMIT_LIST_MIN=3
+        })
+    }
+    assert res_held["HELD_U"]["status"] == ge.UNVERIFIED
+    assert res_held["HELD_U"]["verification_method"] == "BELOW_THRESHOLD"
+
+
+@pytest.mark.anyio
+async def test_etag_304_conditional_sync_across_academic_endpoints():
+    from httpx import ASGITransport, AsyncClient
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+
+    from app.database import get_db
+    from app.models.attendance import Base
+
+    test_engine = create_async_engine("sqlite+aiosqlite:///:memory:", echo=False)
+    async with test_engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    db_fac = async_sessionmaker(test_engine, class_=AsyncSession, expire_on_commit=False)
+
+    async def override_get_db():
+        async with db_fac() as s:
+            yield s
+
+    app.dependency_overrides[get_db] = override_get_db
+    try:
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            tok_t = await _register_test_teacher(client, db_fac, "Prof. Sync", "sync.teacher@univ.edu")
+            t_headers = {"Authorization": f"Bearer {tok_t}"}
+            tok_s = await _register_roll_student(client, db_fac, "Stu Sync", "sync.student@univ.edu", "22BSYNC1")
+            s_headers = {"Authorization": f"Bearer {tok_s}"}
+
+            # 1. Courses: 200 + ETag -> 304 on match -> 200 on create
+            c1 = await client.post(
+                "/api/v1/attendance/courses",
+                headers=t_headers,
+                json={"course_code": "SYN101", "course_name": "Sync Course 1"},
+            )
+            assert c1.status_code == 201, c1.text
+            course_id = c1.json()["id"]
+
+            r1 = await client.get("/api/v1/attendance/courses", headers=t_headers)
+            assert r1.status_code == 200
+            etag_c1 = r1.headers.get("etag")
+            assert etag_c1
+            assert r1.headers.get("cache-control") == "private, no-cache"
+            assert "Authorization" in r1.headers.get("vary", "")
+
+            r2 = await client.get(
+                "/api/v1/attendance/courses",
+                headers={**t_headers, "If-None-Match": etag_c1},
+            )
+            assert r2.status_code == 304
+            assert r2.content == b""
+
+            c2 = await client.post(
+                "/api/v1/attendance/courses",
+                headers=t_headers,
+                json={"course_code": "SYN102", "course_name": "Sync Course 2"},
+            )
+            assert c2.status_code == 201
+            r3 = await client.get(
+                "/api/v1/attendance/courses",
+                headers={**t_headers, "If-None-Match": etag_c1},
+            )
+            assert r3.status_code == 200
+            assert r3.headers.get("etag") != etag_c1
+            assert len(r3.json()) == 2
+
+            # 2. Sessions history & ACTIVE vs COMPLETED session details
+            s_res = await client.post(
+                "/api/v1/attendance/sessions",
+                headers=t_headers,
+                json={"course_id": course_id, "session_token": "SY01", "total_enrolled": 5},
+            )
+            assert s_res.status_code == 201
+            sess_id = s_res.json()["id"]
+
+            live_detail = await client.get(f"/api/v1/attendance/sessions/{sess_id}", headers=t_headers)
+            assert live_detail.status_code == 200
+            assert live_detail.headers.get("cache-control") == "no-store"
+            assert "etag" not in live_detail.headers
+
+            fin_res = await client.post(
+                f"/api/v1/attendance/sessions/{sess_id}/audit-and-finalize",
+                headers=t_headers,
+                json={"reports": {}},
+            )
+            assert fin_res.status_code == 200
+
+            hist1 = await client.get("/api/v1/attendance/sessions/history", headers=t_headers)
+            assert hist1.status_code == 200
+            hist_etag = hist1.headers["etag"]
+            hist2 = await client.get(
+                "/api/v1/attendance/sessions/history",
+                headers={**t_headers, "If-None-Match": hist_etag},
+            )
+            assert hist2.status_code == 304
+
+            comp_detail1 = await client.get(f"/api/v1/attendance/sessions/{sess_id}", headers=t_headers)
+            assert comp_detail1.status_code == 200
+            comp_etag = comp_detail1.headers["etag"]
+            comp_detail2 = await client.get(
+                f"/api/v1/attendance/sessions/{sess_id}",
+                headers={**t_headers, "If-None-Match": comp_etag},
+            )
+            assert comp_detail2.status_code == 304
+
+            # 3. Leave & Library conditional ETag -> 304
+            lv1 = await client.get("/api/v1/leave/applications/mine", headers=s_headers)
+            assert lv1.status_code == 200
+            lv_etag = lv1.headers["etag"]
+            lv2 = await client.get(
+                "/api/v1/leave/applications/mine",
+                headers={**s_headers, "If-None-Match": lv_etag},
+            )
+            assert lv2.status_code == 304
+
+            bk1 = await client.get("/api/v1/library/books", headers=s_headers)
+            assert bk1.status_code == 200
+            bk_etag = bk1.headers["etag"]
+            bk2 = await client.get(
+                "/api/v1/library/books",
+                headers={**s_headers, "If-None-Match": bk_etag},
+            )
+            assert bk2.status_code == 304
+    finally:
+        app.dependency_overrides.pop(get_db, None)
+        await test_engine.dispose()
+

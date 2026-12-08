@@ -42,3 +42,6 @@ backend/app/models/weights/arcface_w600k_r50.onnx.part
 # Never commit biometric calibration images.
 backend/calibration_corpus/
 backend/calibration_report.json
+
+# Term archive exports & local runtime files
+backend/archives/

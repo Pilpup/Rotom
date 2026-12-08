@@ -555,10 +555,14 @@ private fun CatalogueTabContent(
                             modifier = Modifier.padding(24.dp)
                         ) {
                             Text(
-                                text = if (viewModel.searchQuery.isBlank())
-                                    "The catalogue is empty."
-                                else
-                                    "No books match your search.",
+                                text = when {
+                                    viewModel.isLoading && viewModel.searchQuery.isBlank() ->
+                                        "Syncing library catalogue..."
+                                    viewModel.searchQuery.isBlank() ->
+                                        "The catalogue is empty."
+                                    else ->
+                                        "No books match your search."
+                                },
                                 fontSize = 15.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = AppTheme.colors.textSecondary

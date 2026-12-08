@@ -110,12 +110,14 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.college.core.model.CollegeAcademicConfig
 import com.college.core.model.Role
 import com.college.core.network.NetworkResult
 import com.college.core.network.model.RegisterCompleteRequest
 import com.college.core.network.model.RegisterRequest
 import com.college.core.network.model.TokenResponse
 import com.college.core.network.repository.AuthRepository
+import com.college.core.network.repository.CollegeRepository
 import com.college.core.ui.components.AppDropdownField
 import com.college.core.ui.components.AppHeader
 import com.college.core.ui.components.CollapsingHeaderScaffold
@@ -166,6 +168,7 @@ fun AuthScreen(
     var isAuthLoading by remember { mutableStateOf(false) }
     var authErrorText by remember { mutableStateOf<String?>(null) }
     var pendingEmail by remember { mutableStateOf("") }
+    var emailInput by remember { mutableStateOf("") }
     var otpInput by remember { mutableStateOf("") }
     var otpStatus by remember { mutableStateOf(OtpVisualStatus.IDLE) }
     var pendingVerifiedSession by remember { mutableStateOf<TokenResponse?>(null) }
@@ -175,15 +178,49 @@ fun AuthScreen(
     var resendCooldown by remember { mutableIntStateOf(0) }
     var cooldownJob by remember { mutableStateOf<Job?>(null) }
 
+    var publicColleges by remember {
+        mutableStateOf(CollegeRepository.default.cachedPublicColleges())
+    }
+    LaunchedEffect(Unit) {
+        val fresh = withContext(Dispatchers.IO) {
+            CollegeRepository.default.fetchPublicColleges()
+        }
+        if (fresh is NetworkResult.Success && fresh.data.isNotEmpty()) {
+            publicColleges = fresh.data
+        }
+    }
+
+    // BOOKMARK(college-auth): Approach #3 — automatically resolve college from student/faculty
+    // institutional email domain when `email_domains` are configured; fall back to default college.
+    val activeEmailDomain = remember(emailInput, pendingEmail) {
+        val candidate = pendingEmail.ifBlank { emailInput }.trim().lowercase()
+        candidate.substringAfter("@", "").trim()
+    }
+    val selectedCollege = remember(publicColleges, activeEmailDomain) {
+        if (activeEmailDomain.isNotBlank()) {
+            publicColleges.firstOrNull { college ->
+                college.academicConfig.emailDomains.any { it.equals(activeEmailDomain, ignoreCase = true) }
+            } ?: publicColleges.firstOrNull()
+        } else {
+            publicColleges.firstOrNull()
+        }
+    }
+
     fun submitOtpVerification(rawCode: String) {
         val code = rawCode.trim()
         if (code.length != 6 || isAuthLoading || otpStatus == OtpVisualStatus.SUCCESS) return
         isAuthLoading = true
         otpStatus = OtpVisualStatus.VERIFYING
         authErrorText = null
+        val targetCollegeCode = selectedCollege?.code
         scope.launch(Dispatchers.IO) {
             if (isRegisterMode) {
-                val result = AuthRepository.default.verifyRegisterOtp(pendingEmail, code, applySession = false)
+                val result = AuthRepository.default.verifyRegisterOtp(
+                    pendingEmail,
+                    code,
+                    collegeCode = targetCollegeCode,
+                    applySession = false
+                )
                 withContext(Dispatchers.Main) {
                     isAuthLoading = false
                     when (result) {
@@ -209,7 +246,12 @@ fun AuthScreen(
                     }
                 }
             } else {
-                val result = AuthRepository.default.verifyLoginOtp(pendingEmail, code, applySession = false)
+                val result = AuthRepository.default.verifyLoginOtp(
+                    pendingEmail,
+                    code,
+                    collegeCode = targetCollegeCode,
+                    applySession = false
+                )
                 withContext(Dispatchers.Main) {
                     isAuthLoading = false
                     when (result) {
@@ -271,7 +313,6 @@ fun AuthScreen(
     }
 
     var nameInput by remember { mutableStateOf("") }
-    var emailInput by remember { mutableStateOf("") }
     var passwordInput by remember { mutableStateOf("") }
     var rollNumberInput by remember { mutableStateOf("") }
     var courseInput by remember { mutableStateOf("") }
@@ -279,6 +320,22 @@ fun AuthScreen(
     var semesterInput by remember { mutableStateOf("") }
     var roleInput by remember { mutableStateOf("") }
     var secretTokenInput by remember { mutableStateOf("") }
+
+    val activeCollegeConfig = selectedCollege?.academicConfig ?: remember {
+        CollegeAcademicConfig()
+    }
+    val collegeProgramOptions = remember(activeCollegeConfig) {
+        activeCollegeConfig.programOptions().ifEmpty { listOf("B-Tech", "BCA") }
+    }
+    val numericOnlyRoll = remember(activeCollegeConfig) {
+        val ruleRegex = activeCollegeConfig.rollNumberRule?.regex
+        val example = activeCollegeConfig.rollNumberRule?.example
+        when {
+            !example.isNullOrBlank() -> example.all { it.isDigit() }
+            !ruleRegex.isNullOrBlank() -> !ruleRegex.any { it.isLetter() && it != 'd' && it != 's' && it != 'w' } && ruleRegex.contains("\\d")
+            else -> false
+        }
+    }
 
     val selectedRole = when (roleInput) {
         "Student" -> Role.STUDENT
@@ -318,10 +375,16 @@ fun AuthScreen(
     }
     val dockPillAboveIme = isImeSettledOpen
 
-    // Live registration format validation (pure string checks, recomputed on input)
+    // Live registration format validation driven by selected college's academic rules
     val cleanPassword = passwordInput.trimEnd()
-    val studentRollError = if (selectedRole == Role.STUDENT) rollNumberFormatError(rollNumberInput.trim()) else null
-    val normalizedEmail = normalizeCollegeEmail(emailInput)
+    val studentRollError = if (selectedRole == Role.STUDENT) {
+        if (activeCollegeConfig.rollNumberRule?.regex != null) {
+            activeCollegeConfig.rollRuleError(rollNumberInput)
+        } else {
+            rollNumberInput.trim().takeIf { it.length < 2 }?.let { "Enter at least 2 characters" }
+        }
+    } else null
+    val normalizedEmail = normalizeCollegeEmail(emailInput, activeCollegeConfig.emailDomains)
     val emailError = if (emailInput.isNotBlank() && !isEmailValid(normalizedEmail))
         "Invalid email" else null
     val passwordError = if (cleanPassword.isNotEmpty() && cleanPassword.length < 6)
@@ -404,8 +467,9 @@ fun AuthScreen(
                     focusManager.clearFocus()
                     isAuthLoading = true
                     authErrorText = null
+                    val targetCollegeCode = selectedCollege?.code
                     scope.launch(Dispatchers.IO) {
-                        val result = AuthRepository.default.login(email, password)
+                        val result = AuthRepository.default.login(email, password, collegeCode = targetCollegeCode)
                         withContext(Dispatchers.Main) {
                             isAuthLoading = false
                             when (result) {
@@ -444,7 +508,8 @@ fun AuthScreen(
                 val req = RegisterRequest(
                     name = nameInput.trim(),
                     email = cleanEmail,
-                    password = finalPassword
+                    password = finalPassword,
+                    collegeCode = selectedCollege?.code
                 )
                 isAuthLoading = true
                 authErrorText = null
@@ -607,6 +672,8 @@ fun AuthScreen(
                     animateCardSize = false,
                     cardContent = {
                         val fieldShape = RoundedCornerShape(18.dp)
+                        // BOOKMARK(college-auth): Approach #3 — no manual college picker on Sign In/Register;
+                        // college will be resolved automatically from institutional email domain later.
                         // Register has one extra field (Full Name) above Email & Password; explicit internal
                         // spacing prevents Column spacedBy from snapping 12.dp when exiting composition.
                         AnimatedVisibility(
@@ -962,7 +1029,8 @@ fun AuthScreen(
                                             scope.launch(Dispatchers.IO) {
                                                 val result = AuthRepository.default.resendOtp(
                                                     email = pendingEmail,
-                                                    purpose = if (isRegisterMode) "REGISTER" else "LOGIN"
+                                                    purpose = if (isRegisterMode) "REGISTER" else "LOGIN",
+                                                    collegeCode = selectedCollege?.code
                                                 )
                                                 withContext(Dispatchers.Main) {
                                                     isAuthLoading = false
@@ -1095,9 +1163,12 @@ fun AuthScreen(
             }
 
             val isRoleValid = selectedRole != null
+            val currentProgramBranches = remember(courseInput, activeCollegeConfig) {
+                activeCollegeConfig.branchesFor(courseInput)
+            }
             val isAcademicValid = if (selectedRole == Role.STUDENT) {
                 courseInput.isNotBlank() &&
-                    (if (courseInput == "BCA") true else branchInput.isNotBlank()) &&
+                    (currentProgramBranches.isEmpty() || branchInput.isNotBlank()) &&
                     semesterInput.isNotBlank()
             } else true
             val isSecretValid = if (selectedRole == Role.TEACHER || selectedRole == Role.STAFF) {
@@ -1118,11 +1189,16 @@ fun AuthScreen(
                     val activeRole = selectedRole ?: Role.STUDENT
                     val isStudent = activeRole == Role.STUDENT
                     val semNumber = semesterInput.substringAfter("Semester ").trim().toIntOrNull()
+                    val selectedBranches = activeCollegeConfig.branchesFor(courseInput)
+                    val chosenDept = if (isStudent) {
+                        if (selectedBranches.isNotEmpty()) branchInput else courseInput
+                    } else "Faculty"
                     val req = RegisterCompleteRequest(
                         registrationToken = regToken,
+                        collegeCode = selectedCollege?.code,
                         role = activeRole.name,
                         rollNumber = rollNumberInput.trim(),
-                        department = if (isStudent) (if (courseInput == "BCA") "BCA" else branchInput) else "Faculty",
+                        department = chosenDept,
                         program = if (isStudent) courseInput else null,
                         semester = if (isStudent) semNumber else null,
                         section = null,
@@ -1236,43 +1312,74 @@ fun AuthScreen(
                                         .fillMaxWidth()
                                         .padding(top = 12.dp)
                                 ) {
-                                    @Suppress("DEPRECATION")
-                                    CompositionLocalProvider(LocalTextInputService provides null) {
+                                    val rollPlaceholder = activeCollegeConfig.rollNumberRule?.example
+                                        ?.takeIf { it.isNotBlank() }
+                                        ?.let { "e.g. $it" }
+                                        ?: "Enter roll number"
+                                    val rollExampleLen = activeCollegeConfig.rollNumberRule?.example?.length ?: 16
+                                    if (numericOnlyRoll) {
+                                        @Suppress("DEPRECATION")
+                                        CompositionLocalProvider(LocalTextInputService provides null) {
+                                            AppTextField(
+                                                value = rollNumberInput,
+                                                onValueChange = { incoming ->
+                                                    rollNumberInput = incoming.filter { it.isDigit() }.take(rollExampleLen)
+                                                },
+                                                label = { Text("Roll Number") },
+                                                placeholder = { Text(rollPlaceholder) },
+                                                singleLine = true,
+                                                isError = studentRollError != null && (!isRollFocused || rollNumberInput.length >= rollExampleLen),
+                                                keyboardOptions = KeyboardOptions(
+                                                    keyboardType = KeyboardType.Number,
+                                                    imeAction = ImeAction.Done
+                                                ),
+                                                keyboardActions = KeyboardActions(
+                                                    onDone = {
+                                                        showRollNumpad = false
+                                                        focusManager.clearFocus()
+                                                    }
+                                                ),
+                                                glass = true,
+                                                colors = fieldColors,
+                                                shape = fieldShape,
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .onFocusChanged { focusState ->
+                                                        isRollFocused = focusState.isFocused
+                                                        showRollNumpad = focusState.isFocused
+                                                        if (focusState.isFocused) {
+                                                            keyboardController?.hide()
+                                                        }
+                                                    }
+                                            )
+                                        }
+                                    } else {
                                         AppTextField(
                                             value = rollNumberInput,
                                             onValueChange = { incoming ->
-                                                rollNumberInput = incoming.filter { it.isDigit() }.take(12)
+                                                rollNumberInput = incoming.trim().uppercase().take(32)
                                             },
                                             label = { Text("Roll Number") },
-                                            placeholder = { Text("e.g. 251340101019") },
+                                            placeholder = { Text(rollPlaceholder) },
                                             singleLine = true,
-                                            isError = studentRollError != null && (!isRollFocused || rollNumberInput.length == 12),
+                                            isError = studentRollError != null && !isRollFocused && rollNumberInput.isNotEmpty(),
                                             keyboardOptions = KeyboardOptions(
-                                                keyboardType = KeyboardType.Number,
+                                                capitalization = KeyboardCapitalization.Characters,
                                                 imeAction = ImeAction.Done
                                             ),
                                             keyboardActions = KeyboardActions(
-                                                onDone = {
-                                                    showRollNumpad = false
-                                                    focusManager.clearFocus()
-                                                }
+                                                onDone = { focusManager.clearFocus() }
                                             ),
                                             glass = true,
                                             colors = fieldColors,
                                             shape = fieldShape,
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .onFocusChanged { focusState ->
-                                                    isRollFocused = focusState.isFocused
-                                                    showRollNumpad = focusState.isFocused
-                                                    if (focusState.isFocused) {
-                                                        keyboardController?.hide()
-                                                    }
-                                                }
+                                                .onFocusChanged { isRollFocused = it.isFocused }
                                         )
                                     }
                                     AnimatedVisibility(
-                                        visible = rollNumberInput.isNotEmpty() && studentRollError != null && (!isRollFocused || rollNumberInput.length == 12),
+                                        visible = rollNumberInput.isNotEmpty() && studentRollError != null && (!isRollFocused || (numericOnlyRoll && rollNumberInput.length >= rollExampleLen)),
                                         enter = expandVertically(tween(180, easing = FastOutSlowInEasing), clip = true) + fadeIn(tween(150)),
                                         exit = shrinkVertically(tween(160, easing = FastOutSlowInEasing), clip = true) + fadeOut(tween(120))
                                     ) {
@@ -1286,15 +1393,17 @@ fun AuthScreen(
                                     AppDropdownField(
                                         label = "Course",
                                         selectedValue = courseInput,
-                                        options = listOf("B-Tech", "BCA"),
+                                        options = collegeProgramOptions,
                                         onSelect = { selectedCourse ->
                                             courseInput = selectedCourse
-                                            if (selectedCourse == "BCA") {
+                                            val newBranches = activeCollegeConfig.branchesFor(selectedCourse).map { it.name }
+                                            if (newBranches.isEmpty() || branchInput !in newBranches) {
                                                 branchInput = ""
-                                                val currentSem = semesterInput.substringAfter("Semester ").trim().toIntOrNull()
-                                                if (currentSem != null && currentSem > 6) {
-                                                    semesterInput = ""
-                                                }
+                                            }
+                                            val maxSemForCourse = activeCollegeConfig.semesterCountFor(selectedCourse)
+                                            val currentSem = semesterInput.substringAfter("Semester ").trim().toIntOrNull()
+                                            if (currentSem != null && currentSem > maxSemForCourse) {
+                                                semesterInput = ""
                                             }
                                         },
                                         placeholder = "Select Course",
@@ -1302,13 +1411,16 @@ fun AuthScreen(
                                         glass = true,
                                         colors = fieldColors,
                                         fieldShape = fieldShape,
-                                        scrollable = false,
+                                        scrollable = collegeProgramOptions.size > 4,
                                         onBeforeExpand = snapProfileHeaderForDropdown,
                                         modifier = Modifier.fillMaxWidth()
                                     )
 
+                                    val branchNames = remember(courseInput, activeCollegeConfig) {
+                                        activeCollegeConfig.branchesFor(courseInput).map { it.name }
+                                    }
                                     AnimatedVisibility(
-                                        visible = courseInput == "B-Tech",
+                                        visible = branchNames.isNotEmpty(),
                                         enter = expandVertically(
                                             animationSpec = tween(240, easing = FastOutSlowInEasing),
                                             expandFrom = Alignment.Top,
@@ -1328,20 +1440,14 @@ fun AuthScreen(
                                             AppDropdownField(
                                                 label = "Branch",
                                                 selectedValue = branchInput,
-                                                options = listOf(
-                                                    "Computer Science",
-                                                    "Electronics & Communication",
-                                                    "Mechanical Engineering",
-                                                    "Civil Engineering",
-                                                    "Electrical Engineering"
-                                                ),
+                                                options = branchNames,
                                                 onSelect = { branchInput = it },
                                                 placeholder = "Select Branch",
                                                 allowEmpty = false,
                                                 glass = true,
                                                 colors = fieldColors,
                                                 fieldShape = fieldShape,
-                                                scrollable = false,
+                                                scrollable = branchNames.size > 5,
                                                 onBeforeExpand = snapProfileHeaderForDropdown,
                                                 modifier = Modifier.fillMaxWidth()
                                             )
@@ -1350,7 +1456,7 @@ fun AuthScreen(
 
                                     Spacer(modifier = Modifier.height(12.dp))
 
-                                    val semesterCount = if (courseInput == "BCA") 6 else 8
+                                    val semesterCount = activeCollegeConfig.semesterCountFor(courseInput)
                                     val availableSemesters = remember(semesterCount) {
                                         (1..semesterCount).map { "Semester $it" }
                                     }
@@ -1427,7 +1533,7 @@ fun AuthScreen(
             }
 
             AnimatedVisibility(
-                visible = showRollNumpad && selectedRole == Role.STUDENT,
+                visible = showRollNumpad && selectedRole == Role.STUDENT && numericOnlyRoll,
                 enter = expandVertically(
                     animationSpec = tween(220, easing = FastOutSlowInEasing),
                     expandFrom = Alignment.Bottom,
@@ -1892,26 +1998,13 @@ private fun OtpDigitKey(
 
 // ---- Registration format validation helpers -------------------------------
 
-// College roll number: <admission-year xx><college code 13401010><roll xx> = 12
-// digits, e.g. 251340101019 = 25 (2025 admission) + 13401010 + roll 19
-private const val COLLEGE_ID_CODE = "13401010"
-
-private fun rollNumberFormatError(roll: String): String? {
-    return when {
-        roll.any { !it.isDigit() } -> "Roll number must contain digits only"
-        roll.length != 12 -> "Roll number must be exactly 12 digits"
-        roll.substring(2, 10) != COLLEGE_ID_CODE -> "Digits 3-10 must be the college code $COLLEGE_ID_CODE"
-        else -> null
-    }
-}
-
-// Auto-completes bare usernames to Gmail and repairs common typos:
-private fun normalizeCollegeEmail(raw: String): String {
+private fun normalizeCollegeEmail(raw: String, emailDomains: List<String> = emptyList()): String {
     val trimmed = raw.trim()
+    val preferredDomain = emailDomains.firstOrNull()?.trim()?.takeIf { it.isNotEmpty() } ?: "gmail.com"
     return when {
         trimmed.endsWith("@mgail.com", ignoreCase = true) -> trimmed.replace("@mgail.com", "@gmail.com", ignoreCase = true)
         trimmed.endsWith("@gamil.com", ignoreCase = true) -> trimmed.replace("@gamil.com", "@gmail.com", ignoreCase = true)
-        !trimmed.contains('@') -> "$trimmed@gmail.com"
+        !trimmed.contains('@') && trimmed.isNotEmpty() -> "$trimmed@$preferredDomain"
         else -> trimmed
     }
 }

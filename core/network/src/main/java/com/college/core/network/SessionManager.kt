@@ -158,6 +158,10 @@ class SessionManager {
     }
 
     fun startSession(user: User, token: String) {
+        val previousUid = currentUser?.id
+        if (previousUid != null && previousUid != user.id) {
+            NetworkClient.evictCacheAsync()
+        }
         // Fresh login always presents the real role; clear any leftover acting mask
         _realUser.value = user
         _actingRole.value = null
@@ -183,6 +187,8 @@ class SessionManager {
         _actingRole.value = null
         _state.value = SessionState.LoggedOut
         prefs?.edit()?.clear()?.apply()
+        NetworkClient.evictCacheAsync()
+        DeviceCacheStore.default.clearAllAsync()
     }
 
     companion object {

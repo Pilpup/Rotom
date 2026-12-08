@@ -43,6 +43,7 @@ class ServerConfigManager {
         val canonical = parsed.toString()
         prefs?.edit()?.putString(KEY_OVERRIDE_URL, canonical)?.apply()
         _activeBaseUrlFlow.value = canonical
+        NetworkClient.evictCacheAsync()
         return Result.success(canonical)
     }
 
@@ -50,6 +51,7 @@ class ServerConfigManager {
         overrideHttpUrl = null
         prefs?.edit()?.remove(KEY_OVERRIDE_URL)?.apply()
         _activeBaseUrlFlow.value = DEFAULT_BASE_URL
+        NetworkClient.evictCacheAsync()
     }
 
     companion object {
