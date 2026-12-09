@@ -203,7 +203,7 @@ fun GlassSurface(
     borderless: Boolean = LocalBorderlessGlass.current,
     orbReactive: Boolean = LocalOrbReactiveGlass.current,
     filmGrain: Boolean = !nested,
-    filmGrainAlpha: Float = 0.58f,
+    filmGrainAlpha: Float = 0.67f,
     sliceEdge: GlassSliceEdge = GlassSliceEdge.STANDALONE,
     sliceCornerRadius: Dp = 28.dp,
     content: @Composable BoxScope.() -> Unit

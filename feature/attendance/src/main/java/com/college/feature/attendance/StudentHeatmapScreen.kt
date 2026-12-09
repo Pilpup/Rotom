@@ -827,7 +827,7 @@ private fun HeatmapCourseFilterDialog(
                     courses.forEach { course ->
                         val isSel = pendingCourse == course.courseCode
                         GlassSurface(
-                            shape = RoundedCornerShape(16.dp),
+                            shape = RoundedCornerShape(22.dp),
                             nested = true,
                             onClick = { pendingCourse = if (isSel) null else course.courseCode },
                             border = BorderStroke(

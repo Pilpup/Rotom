@@ -901,7 +901,7 @@ internal fun LeaveAttachmentActionRow(
                 contentAlignment = Alignment.Center
             ) {
                 GlassSurface(
-                    shape = RoundedCornerShape(26.dp),
+                    shape = RoundedCornerShape(28.dp),
                     frosted = true,
                     modifier = Modifier.fillMaxWidth()
                 ) {
@@ -912,7 +912,7 @@ internal fun LeaveAttachmentActionRow(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(8.dp)
-                            .clip(RoundedCornerShape(14.dp))
+                            .clip(RoundedCornerShape(20.dp))
                     )
                 }
             }

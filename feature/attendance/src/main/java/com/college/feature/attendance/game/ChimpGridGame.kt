@@ -275,7 +275,8 @@ private fun ChimpBoardPanel(
                                 }
                             }
 
-                            val tileShape = RoundedCornerShape(12.dp)
+                            val tileRadius = 20.dp
+                            val tileShape = RoundedCornerShape(tileRadius)
                             Box(
                                 modifier = Modifier
                                     .weight(1f)
@@ -286,7 +287,7 @@ private fun ChimpBoardPanel(
                                     }
                                     .clip(tileShape)
                                     .drawBehind {
-                                        val corner = CornerRadius(12.dp.toPx(), 12.dp.toPx())
+                                        val corner = CornerRadius(tileRadius.toPx(), tileRadius.toPx())
                                         val fill: Color
                                         val rim: Color?
                                         when {

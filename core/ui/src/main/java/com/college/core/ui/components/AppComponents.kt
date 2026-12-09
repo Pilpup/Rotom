@@ -833,9 +833,11 @@ private fun DropdownOptionsList(
     scrollable: Boolean,
     maxDropdownHeight: Dp,
     emptyLabel: String = "",
+    containerCornerRadius: Dp = 28.dp,
     onSelect: (String) -> Unit
 ) {
-    val itemShape = RoundedCornerShape(16.dp)
+    // Keep highlight corners concentric with the outer popup minus its 6.dp inner padding
+    val itemShape = RoundedCornerShape((containerCornerRadius - 6.dp).coerceAtLeast(10.dp))
     val columnModifier = if (scrollable) {
         Modifier
             .fillMaxWidth()
@@ -864,7 +866,7 @@ private fun DropdownOptionsList(
                         color = if (isSelected) accent.copy(alpha = 0.22f) else Color.Transparent,
                         shape = itemShape
                     )
-                    .padding(horizontal = 12.dp, vertical = 11.dp)
+                    .padding(horizontal = 14.dp, vertical = 11.dp)
             ) {
                 Text(
                     text = if (option.isEmpty() && emptyLabel.isNotEmpty()) emptyLabel else option,
@@ -1125,6 +1127,7 @@ fun AppDropdownField(
                         scrollable = true,
                         maxDropdownHeight = if (scrollable) 196.dp else 440.dp,
                         emptyLabel = "— None (Empty) —",
+                        containerCornerRadius = if (glass) 28.dp else 18.dp,
                         onSelect = { option ->
                             onSelect(option)
                             expanded = false

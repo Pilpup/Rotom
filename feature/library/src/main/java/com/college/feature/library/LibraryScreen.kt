@@ -382,7 +382,7 @@ fun LibraryScreen(
                         ) {
                             tabsEnabled.forEach { tab ->
                                 val isSelected = activeTab == tab
-                                val tabShape = RoundedCornerShape(18.dp)
+                                val tabShape = RoundedCornerShape(24.dp)
                                 val tabInteraction = remember { MutableInteractionSource() }
                                 val tabPressed by rememberLatchedPressedState(tabInteraction)
                                 val tabOuterScale by animateFloatAsState(
