@@ -49,6 +49,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
@@ -58,6 +59,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
@@ -90,6 +93,18 @@ enum class GlassSliceEdge {
     MIDDLE,
     BOTTOM
 }
+
+// Enables borderless Apple Liquid Glass (zero perimeter outline stroke; pure interior
+// transparency + directional bevel glints) across the app by default.
+val LocalBorderlessGlass = staticCompositionLocalOf { true }
+
+// Enables background orb-directed border light reflection/transmission on glass surfaces.
+val LocalOrbReactiveGlass = staticCompositionLocalOf { true }
+
+private class GlassCardOrigin(
+    var x: Float = 0f,
+    var y: Float = 0f
+)
 
 fun connectedSliceEdge(index: Int, totalCount: Int): GlassSliceEdge = when {
     totalCount <= 1 -> GlassSliceEdge.STANDALONE
@@ -177,7 +192,7 @@ private fun DrawScope.drawSliceRim(
 @Composable
 fun GlassSurface(
     modifier: Modifier = Modifier,
-    shape: Shape = RoundedCornerShape(20.dp),
+    shape: Shape = RoundedCornerShape(26.dp),
     border: BorderStroke? = null,
     onClick: (() -> Unit)? = null,
     interactionSource: MutableInteractionSource? = null,
@@ -185,14 +200,23 @@ fun GlassSurface(
     frosted: Boolean = false,
     backdropBlur: Boolean = false,
     nested: Boolean = false,
+    borderless: Boolean = LocalBorderlessGlass.current,
+    orbReactive: Boolean = LocalOrbReactiveGlass.current,
+    filmGrain: Boolean = !nested,
+    filmGrainAlpha: Float = 0.58f,
     sliceEdge: GlassSliceEdge = GlassSliceEdge.STANDALONE,
-    sliceCornerRadius: Dp = 22.dp,
+    sliceCornerRadius: Dp = 28.dp,
     content: @Composable BoxScope.() -> Unit
 ) {
     val colors = AppTheme.colors
     val engine = LocalBackgroundEngine.current
+    val palette = LocalProfilePalette.current
     val layoutDirection = LocalLayoutDirection.current
     val useMesh = engine != null
+    val orbColors = remember(palette, colors) {
+        GlassRenderCache.getOrBuild(palette, colors, includeCpuMeshes = false).nodeColors
+    }
+    val cardOrigin = remember { GlassCardOrigin() }
 
     val capShader = remember {
         if (TransparentGlassCapability.isSupported &&
@@ -285,6 +309,7 @@ fun GlassSurface(
 
     val standaloneBorder: BorderStroke? = when {
         border != null -> border
+        borderless -> null
         usesShaderCap -> null
         sliceEdge != GlassSliceEdge.STANDALONE -> null
         else -> BorderStroke(1.dp, rimBrush)
@@ -292,6 +317,14 @@ fun GlassSurface(
 
     val pressInteraction = if (onClick != null) interactionSource ?: remember { MutableInteractionSource() } else null
     val isPressed = pressInteraction?.let { rememberLatchedPressedState(it).value } ?: false
+    var lastPressPos by remember { mutableStateOf<Offset?>(null) }
+    LaunchedEffect(pressInteraction) {
+        pressInteraction?.interactions?.collect { interaction ->
+            if (interaction is PressInteraction.Press) {
+                lastPressPos = interaction.pressPosition
+            }
+        }
+    }
     val pressOuterScaleX by animateFloatAsState(
         targetValue = if (isPressed && enabled) 0.968f else 1f,
         animationSpec = OneUiPressSpring,
@@ -315,6 +348,17 @@ fun GlassSurface(
 
     Box(
         modifier = modifier
+            .then(
+                if (orbReactive && usesShaderCap) {
+                    Modifier.onPlaced { coords ->
+                        val rootPos = coords.positionInRoot()
+                        cardOrigin.x = rootPos.x
+                        cardOrigin.y = rootPos.y
+                    }
+                } else {
+                    Modifier
+                }
+            )
             .then(
                 if (backdropBlur) {
                     Modifier.onGloballyPositioned { coords ->
@@ -356,6 +400,15 @@ fun GlassSurface(
             .then(
                 if (frostedTint.alpha > 0.001f) {
                     Modifier.background(frostedTint)
+                } else {
+                    Modifier
+                }
+            )
+            .then(
+                if (filmGrain) {
+                    Modifier.drawBehind {
+                        drawRect(brush = GlassStaticAssets.bgNoiseBrush, alpha = filmGrainAlpha.coerceIn(0f, 1f))
+                    }
                 } else {
                     Modifier
                 }
@@ -420,9 +473,23 @@ fun GlassSurface(
             modifier = Modifier
                 .matchParentSize()
                 .drawBehind {
-                    if (pressTintAlpha > 0.005f && sliceEdge == GlassSliceEdge.STANDALONE) {
-                        val washColor = if (colors.isDark) Color.White else Color.Black
-                        drawRect(color = washColor.copy(alpha = 0.035f * pressTintAlpha))
+                    if (pressTintAlpha > 0.005f) {
+                        val spotCenter = lastPressPos ?: Offset(size.width * 0.5f, size.height * 0.5f)
+                        val radius = (minOf(size.width, size.height) * 0.85f + maxOf(size.width, size.height) * 0.25f) *
+                            (0.72f + 0.32f * pressTintAlpha)
+                        if (radius > 1f) {
+                            drawCircle(
+                                brush = Brush.radialGradient(
+                                    0.00f to Color.White.copy(alpha = (if (colors.isDark) 0.11f else 0.18f) * pressTintAlpha),
+                                    0.45f to Color.White.copy(alpha = (if (colors.isDark) 0.04f else 0.07f) * pressTintAlpha),
+                                    1.00f to Color.Transparent,
+                                    center = spotCenter,
+                                    radius = radius
+                                ),
+                                radius = radius,
+                                center = spotCenter
+                            )
+                        }
                     }
 
                     if (usesShaderCap && capShader != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -435,6 +502,11 @@ fun GlassSurface(
                             sliceEdge = sliceEdge,
                             fallbackCornerPx = sliceCornerRadius.toPx()
                         )
+                        if (orbReactive && engine != null) {
+                            // Subscribe only this leaf draw node to 33fps orb drift even while phone sits still.
+                            engine.flow
+                            engine.sway
+                        }
                         capShader.draw(
                             drawScope = this,
                             radii = radii,
@@ -442,13 +514,19 @@ fun GlassSurface(
                             tiltX = engine?.gx ?: 0f,
                             tiltY = engine?.gy ?: 1f,
                             nested = nested,
-                            isDark = colors.isDark
+                            isDark = colors.isDark,
+                            borderless = borderless,
+                            orbReactive = orbReactive,
+                            engine = engine,
+                            orbColors = orbColors,
+                            cardOriginX = cardOrigin.x,
+                            cardOriginY = cardOrigin.y
                         )
                     } else {
                         if (sliceEdge == GlassSliceEdge.STANDALONE || sliceEdge == GlassSliceEdge.TOP) {
                             drawRect(brush = topGlossBrush)
                         }
-                        if (sliceEdge != GlassSliceEdge.STANDALONE && border == null) {
+                        if (!borderless && sliceEdge != GlassSliceEdge.STANDALONE && border == null) {
                             drawSliceRim(
                                 sliceEdge = sliceEdge,
                                 brush = rimBrush,
@@ -651,7 +729,7 @@ fun <S> glassButtonTransition(): AnimatedContentTransitionScope<S>.() -> Content
             scaleOut(targetScale = 0.94f, animationSpec = tween(140, easing = LiquidEaseOut)))
 }
 
-// Normal Crystal glass action button with subsurface inner glow and subtle outer halo.
+// Normal Crystal glass action button with subsurface inner glow and subtle outer halo (no film grain).
 @Composable
 fun GlassGlowButton(
     onClick: () -> Unit,
@@ -710,6 +788,7 @@ fun GlassGlowButton(
             onClick = onClick,
             enabled = enabled,
             shape = shape,
+            filmGrain = false,
             modifier = widthMod
         ) {
             Box(

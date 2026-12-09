@@ -446,7 +446,7 @@ internal fun AttendanceHeatmapBody(
                         contentAlignment = Alignment.Center
                     ) {
                         GlassSurface(
-                            shape = RoundedCornerShape(22.dp),
+                            shape = RoundedCornerShape(28.dp),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Column(
@@ -569,7 +569,7 @@ internal fun AttendanceHeatmapBody(
                     if (daySessions.isEmpty()) {
                         item(key = "day_sessions_empty") {
                             GlassSurface(
-                                shape = RoundedCornerShape(22.dp),
+                                shape = RoundedCornerShape(28.dp),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Box(
@@ -797,10 +797,9 @@ private fun HeatmapCourseFilterDialog(
         DialogDimEffect(0.28f)
 
         GlassSurface(
-            shape = RoundedCornerShape(26.dp),
+            shape = RoundedCornerShape(28.dp),
             frosted = true,
             backdropBlur = true,
-            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.20f)),
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 20.dp)
@@ -953,7 +952,7 @@ private fun HeatmapGridCard(
                 onToggleStats()
             }
         } else null,
-        shape = RoundedCornerShape(22.dp),
+        shape = RoundedCornerShape(28.dp),
         modifier = modifier.fillMaxWidth()
     ) {
         Column(
@@ -1235,9 +1234,9 @@ private fun HeatmapSessionRow(
         ?: "Class Session"
 
     GlassSurface(
-        shape = connectedCardSliceShape(index, totalCount, 22.dp),
+        shape = connectedCardSliceShape(index, totalCount, 28.dp),
         sliceEdge = connectedSliceEdge(index, totalCount),
-        sliceCornerRadius = 22.dp,
+        sliceCornerRadius = 28.dp,
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
@@ -1288,7 +1287,7 @@ private fun HeatmapSkeletonBody(modifier: Modifier = Modifier) {
             .padding(horizontal = 16.dp, vertical = 4.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        GlassSurface(shape = RoundedCornerShape(22.dp), modifier = Modifier.fillMaxWidth()) {
+        GlassSurface(shape = RoundedCornerShape(28.dp), modifier = Modifier.fillMaxWidth()) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1304,7 +1303,7 @@ private fun HeatmapSkeletonBody(modifier: Modifier = Modifier) {
                 )
             }
         }
-        GlassSurface(shape = RoundedCornerShape(22.dp), modifier = Modifier.fillMaxWidth()) {
+        GlassSurface(shape = RoundedCornerShape(28.dp), modifier = Modifier.fillMaxWidth()) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1319,7 +1318,7 @@ private fun HeatmapSkeletonBody(modifier: Modifier = Modifier) {
                 )
             }
         }
-        GlassSurface(shape = RoundedCornerShape(20.dp), modifier = Modifier.fillMaxWidth()) {
+        GlassSurface(shape = RoundedCornerShape(26.dp), modifier = Modifier.fillMaxWidth()) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()

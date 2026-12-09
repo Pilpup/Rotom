@@ -107,7 +107,7 @@ fun BarcodeScannerModal(
                 .fillMaxSize()
                 .imePadding()
                 .padding(16.dp),
-            shape = RoundedCornerShape(26.dp),
+            shape = RoundedCornerShape(28.dp),
             color = AppTheme.colors.surface,
             border = null
         ) {

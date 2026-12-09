@@ -19,7 +19,6 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -237,7 +236,7 @@ private fun ChimpBoardPanel(
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         GlassSurface(
-            shape = RoundedCornerShape(22.dp),
+            shape = RoundedCornerShape(28.dp),
             modifier = Modifier
                 .width(side)
                 .height(side)
@@ -775,9 +774,8 @@ fun ChimpEasterEggGame(
                 ) + fadeOut(tween(130, easing = FastOutSlowInEasing))
             ) {
                 GlassSurface(
-                    shape = RoundedCornerShape(22.dp),
+                    shape = RoundedCornerShape(28.dp),
                     frosted = true,
-                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.20f)),
                     modifier = Modifier.width(side)
                 ) {
                     Row(

@@ -13,7 +13,6 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -62,6 +61,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.getValue
@@ -69,6 +69,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -103,12 +104,14 @@ import com.college.core.ui.components.AppDivider
 import com.college.core.ui.components.AppProfileCard
 import com.college.core.ui.components.AppSearchPill
 import com.college.core.ui.components.GlassSurface
+import com.college.core.ui.components.LocalFrostedBackdropController
 import com.college.core.ui.components.profileAccentColor
 import com.college.core.ui.components.OneUiPressSpring
 import com.college.core.ui.components.clearAvatarCache
 import com.college.core.ui.components.clearGlassCache
 import com.college.core.ui.components.connectedCardSliceShape
 import com.college.core.ui.components.connectedSliceEdge
+import com.college.core.ui.components.recordFrostedScrollBackdrop
 import com.college.core.ui.components.rememberLatchedPressedState
 import com.college.core.ui.components.ProfilePhotoPreviewDialog
 import com.college.core.ui.components.PokemonTrainerCard
@@ -233,13 +236,22 @@ fun HomeScreen(
     ) {
         val screenHeight = maxHeight
         val viewingAreaHeight = (screenHeight * 0.28f).coerceIn(180.dp, 250.dp)
+        val frostedCtrl = LocalFrostedBackdropController.current
+        val homeScrollState = rememberScrollState()
+        LaunchedEffect(homeScrollState, frostedCtrl) {
+            if (frostedCtrl == null) return@LaunchedEffect
+            snapshotFlow { homeScrollState.value }.collect {
+                frostedCtrl.notifyScrollChanged()
+            }
+        }
 
         // Main content column shifted down for one-handed reach without scrolling
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .recordFrostedScrollBackdrop(frostedCtrl)
                 .padding(horizontal = 16.dp)
-                .verticalScroll(rememberScrollState()),
+                .verticalScroll(homeScrollState),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             // Viewing area displaying Rotom title
@@ -295,7 +307,7 @@ fun HomeScreen(
             Column(modifier = Modifier.fillMaxWidth()) {
                 if (visibleFeatures.isEmpty()) {
                     GlassSurface(
-                        shape = RoundedCornerShape(22.dp),
+                        shape = RoundedCornerShape(28.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Box(
@@ -321,9 +333,9 @@ fun HomeScreen(
                             label = "home_feature_badge_scale"
                         )
                         GlassSurface(
-                            shape = connectedCardSliceShape(index, visibleFeatures.size, 22.dp),
+                            shape = connectedCardSliceShape(index, visibleFeatures.size, 28.dp),
                             sliceEdge = connectedSliceEdge(index, visibleFeatures.size),
-                            sliceCornerRadius = 22.dp,
+                            sliceCornerRadius = 28.dp,
                             interactionSource = rowInteraction,
                             onClick = item.onClick,
                             modifier = Modifier.fillMaxWidth()
@@ -350,7 +362,15 @@ fun HomeScreen(
                                             modifier = Modifier
                                                 .fillMaxSize()
                                                 .drawBehind {
-                                                    drawCircle(color = Color.White.copy(alpha = if (colors.isDark) 0.05f else 0.34f))
+                                                    drawCircle(
+                                                        brush = Brush.radialGradient(
+                                                            0.00f to item.iconBg.copy(alpha = if (colors.isDark) 0.22f else 0.30f),
+                                                            0.65f to item.iconBg.copy(alpha = if (colors.isDark) 0.08f else 0.12f),
+                                                            1.00f to Color.Transparent,
+                                                            center = Offset(size.width * 0.5f, size.height * 0.68f),
+                                                            radius = size.width * 0.65f
+                                                        )
+                                                    )
                                                     drawCircle(
                                                         brush = Brush.verticalGradient(
                                                             0.0f to Color.White.copy(alpha = if (colors.isDark) 0.16f else 0.38f),
@@ -405,7 +425,7 @@ fun HomeScreen(
 
             GlassSurface(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(22.dp),
+                shape = RoundedCornerShape(28.dp),
                 interactionSource = aboutInteraction,
                 onClick = {
                     isAboutExpanded = !isAboutExpanded
@@ -433,7 +453,15 @@ fun HomeScreen(
                                 modifier = Modifier
                                     .fillMaxSize()
                                     .drawBehind {
-                                        drawCircle(color = Color.White.copy(alpha = if (colors.isDark) 0.05f else 0.34f))
+                                        drawCircle(
+                                            brush = Brush.radialGradient(
+                                                0.00f to colors.featureAbout.copy(alpha = if (colors.isDark) 0.22f else 0.30f),
+                                                0.65f to colors.featureAbout.copy(alpha = if (colors.isDark) 0.08f else 0.12f),
+                                                1.00f to Color.Transparent,
+                                                center = Offset(size.width * 0.5f, size.height * 0.68f),
+                                                radius = size.width * 0.65f
+                                            )
+                                        )
                                         drawCircle(
                                             brush = Brush.verticalGradient(
                                                 0.0f to Color.White.copy(alpha = if (colors.isDark) 0.16f else 0.38f),
@@ -933,10 +961,9 @@ private fun DevActingDialog(onDismiss: () -> Unit) {
         DialogDimEffect(0.32f)
 
         GlassSurface(
-            shape = RoundedCornerShape(22.dp),
+            shape = RoundedCornerShape(28.dp),
             frosted = true,
             backdropBlur = true,
-            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.20f)),
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 20.dp)
@@ -963,9 +990,9 @@ private fun DevActingDialog(onDismiss: () -> Unit) {
                     roles.forEachIndexed { index, role ->
                         val isActive = acting == role
                         GlassSurface(
-                            shape = connectedCardSliceShape(index, roles.size, 22.dp),
+                            shape = connectedCardSliceShape(index, roles.size, 28.dp),
                             sliceEdge = connectedSliceEdge(index, roles.size),
-                            sliceCornerRadius = 22.dp,
+                            sliceCornerRadius = 28.dp,
                             nested = true,
                             onClick = {
                                 SessionManager.default.setActingRole(role)
@@ -1050,10 +1077,9 @@ private fun TemporaryServerUrlDialog(onDismiss: () -> Unit) {
         DialogDimEffect(0.32f)
 
         GlassSurface(
-            shape = RoundedCornerShape(22.dp),
+            shape = RoundedCornerShape(28.dp),
             frosted = true,
             backdropBlur = true,
-            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.20f)),
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 20.dp)

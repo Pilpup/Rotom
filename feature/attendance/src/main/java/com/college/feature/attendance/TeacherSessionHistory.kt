@@ -4,11 +4,13 @@ import com.college.core.ui.components.AppDivider
 import com.college.core.ui.components.GlassDivider
 import com.college.core.ui.components.GlassGlowButton
 import com.college.core.ui.components.GlassSurface
+import com.college.core.ui.components.LocalFrostedBackdropController
 import com.college.core.ui.components.connectedCardSliceShape
 import com.college.core.ui.components.connectedSliceEdge
 import com.college.core.ui.components.glassStatusAccent
 import com.college.core.ui.components.oneUiSpringClickable
 import com.college.core.ui.components.profileAccentColor
+import com.college.core.ui.components.recordFrostedScrollBackdrop
 import com.college.core.ui.components.verticalEdgeFade
 import com.college.core.ui.theme.AppTheme
 import androidx.compose.animation.core.LinearEasing
@@ -25,6 +27,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.shape.CircleShape
@@ -124,10 +127,9 @@ internal fun OlderSessionsFilterDialog(
         DialogDimEffect(0.28f)
 
         GlassSurface(
-            shape = RoundedCornerShape(26.dp),
+            shape = RoundedCornerShape(28.dp),
             frosted = true,
             backdropBlur = true,
-            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.20f)),
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 20.dp)
@@ -408,9 +410,19 @@ internal fun OlderSessionsView(
                 }
             }
         } else {
+            val frostedCtrl = LocalFrostedBackdropController.current
+            val historyListState = rememberLazyListState()
+            LaunchedEffect(historyListState, frostedCtrl) {
+                if (frostedCtrl == null) return@LaunchedEffect
+                snapshotFlow { historyListState.firstVisibleItemIndex to historyListState.firstVisibleItemScrollOffset }.collect {
+                    frostedCtrl.notifyScrollChanged()
+                }
+            }
             LazyColumn(
+                state = historyListState,
                 modifier = Modifier
                     .fillMaxSize()
+                    .recordFrostedScrollBackdrop(frostedCtrl)
                     .verticalEdgeFade(topEdgeHeight = 18.dp, bottomEdgeHeight = 72.dp),
                 contentPadding = PaddingValues(top = 18.dp, bottom = 84.dp)
             ) {
@@ -516,7 +528,7 @@ internal fun OlderSessionsView(
                 if (filteredSessions.isEmpty()) {
                     item(key = "sessions_empty") {
                         GlassSurface(
-                            shape = RoundedCornerShape(22.dp),
+                            shape = RoundedCornerShape(28.dp),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Box(
@@ -540,9 +552,9 @@ internal fun OlderSessionsView(
                         key = { _, session -> session.id }
                     ) { index, session ->
                         GlassSurface(
-                            shape = connectedCardSliceShape(index, filteredSessions.size, 22.dp),
+                            shape = connectedCardSliceShape(index, filteredSessions.size, 28.dp),
                             sliceEdge = connectedSliceEdge(index, filteredSessions.size),
-                            sliceCornerRadius = 22.dp,
+                            sliceCornerRadius = 28.dp,
                             onClick = { onSelectSession(session) },
                             modifier = Modifier.fillMaxWidth()
                         ) {
@@ -639,7 +651,7 @@ internal fun SessionDetailScreen(
             val topicLine = dotParts(listOf(details.topicCovered))
 
             GlassSurface(
-                shape = RoundedCornerShape(22.dp),
+                shape = RoundedCornerShape(28.dp),
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(bottom = 14.dp)
@@ -711,7 +723,7 @@ internal fun SessionDetailScreen(
         } else if (sortedRecords.isEmpty()) {
             item(key = "roster_empty") {
                 GlassSurface(
-                    shape = RoundedCornerShape(22.dp),
+                    shape = RoundedCornerShape(28.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Box(
@@ -734,9 +746,9 @@ internal fun SessionDetailScreen(
                 key = { _, rec -> rec.id ?: rec.bleDeviceId }
             ) { index, rec ->
                 GlassSurface(
-                    shape = connectedCardSliceShape(index, sortedRecords.size, 22.dp),
+                    shape = connectedCardSliceShape(index, sortedRecords.size, 28.dp),
                     sliceEdge = connectedSliceEdge(index, sortedRecords.size),
-                    sliceCornerRadius = 22.dp,
+                    sliceCornerRadius = 28.dp,
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(modifier = Modifier.fillMaxWidth()) {
@@ -832,9 +844,9 @@ private fun SessionHistorySkeletonRow(
         else -> 0.62f
     }
     GlassSurface(
-        shape = connectedCardSliceShape(index, totalCount, 22.dp),
+        shape = connectedCardSliceShape(index, totalCount, 28.dp),
         sliceEdge = connectedSliceEdge(index, totalCount),
-        sliceCornerRadius = 22.dp,
+        sliceCornerRadius = 28.dp,
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
@@ -884,9 +896,9 @@ private fun SessionRosterSkeletonRow(
         else -> 0.62f
     }
     GlassSurface(
-        shape = connectedCardSliceShape(index, totalCount, 22.dp),
+        shape = connectedCardSliceShape(index, totalCount, 28.dp),
         sliceEdge = connectedSliceEdge(index, totalCount),
-        sliceCornerRadius = 22.dp,
+        sliceCornerRadius = 28.dp,
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
@@ -927,7 +939,7 @@ private fun SessionRosterSkeletonRow(
                 Box(
                     modifier = Modifier
                         .width(56.dp)
-                        .height(22.dp)
+                        .height(28.dp)
                         .alpha(pulse)
                         .background(
                             AppTheme.colors.textSecondary.copy(alpha = 0.22f),

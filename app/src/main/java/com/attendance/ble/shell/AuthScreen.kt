@@ -590,7 +590,7 @@ fun AuthScreen(
 
                         // Sliding Crystal Glass segmented mode switcher
                         GlassSurface(
-                            shape = RoundedCornerShape(22.dp),
+                            shape = RoundedCornerShape(28.dp),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             BoxWithConstraints(
@@ -618,9 +618,9 @@ fun AuthScreen(
                                     label = "auth_register_tab_color"
                                 )
 
-                                // Sliding frosted indicator pill (borderless, concentric 18.dp inside 22.dp card)
+                                // Sliding frosted indicator pill (borderless, concentric 24.dp inside 28.dp card)
                                 GlassSurface(
-                                    shape = RoundedCornerShape(18.dp),
+                                    shape = RoundedCornerShape(24.dp),
                                     nested = true,
                                     border = BorderStroke(0.dp, Color.Transparent),
                                     modifier = Modifier
@@ -640,7 +640,7 @@ fun AuthScreen(
                                         modifier = Modifier
                                             .weight(1f)
                                             .height(40.dp)
-                                            .clip(RoundedCornerShape(18.dp))
+                                            .clip(RoundedCornerShape(24.dp))
                                             .clickable(
                                                 interactionSource = remember { MutableInteractionSource() },
                                                 indication = null
@@ -663,7 +663,7 @@ fun AuthScreen(
                                         modifier = Modifier
                                             .weight(1f)
                                             .height(40.dp)
-                                            .clip(RoundedCornerShape(18.dp))
+                                            .clip(RoundedCornerShape(24.dp))
                                             .clickable(
                                                 interactionSource = remember { MutableInteractionSource() },
                                                 indication = null
@@ -866,7 +866,7 @@ fun AuthScreen(
 
                     // OTP Card
                     GlassSurface(
-                        shape = RoundedCornerShape(22.dp),
+                        shape = RoundedCornerShape(28.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(
@@ -1722,7 +1722,7 @@ private fun AuthFormWithGlidingPill(
                     .padding(20.dp)
 
                 GlassSurface(
-                    shape = RoundedCornerShape(22.dp),
+                    shape = RoundedCornerShape(28.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .onGloballyPositioned { coords ->

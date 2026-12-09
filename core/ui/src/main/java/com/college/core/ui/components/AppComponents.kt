@@ -56,7 +56,9 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextFieldColors
+import android.os.Build
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -91,9 +93,12 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextRange
@@ -249,14 +254,14 @@ fun AppProfileCard(
     if (glass) {
         GlassSurface(
             modifier = modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(22.dp),
+            shape = RoundedCornerShape(28.dp),
             border = border,
             onClick = onClick
         ) { Content() }
     } else {
         Surface(
             onClick = onClick,
-            shape = RoundedCornerShape(22.dp),
+            shape = RoundedCornerShape(28.dp),
             color = AppTheme.colors.surface,
             border = border,
             modifier = modifier.fillMaxWidth()
@@ -334,7 +339,7 @@ fun PokemonTrainerCard(
 
     GlassSurface(
         onClick = onClick,
-        shape = RoundedCornerShape(20.dp),
+        shape = RoundedCornerShape(28.dp),
         frosted = true,
         modifier = modifier.fillMaxWidth()
     ) {
@@ -504,7 +509,7 @@ fun PokemonTrainerCard(
 }
 
 // Connected slice shape so LazyColumn items visually form one unified grouped card island.
-fun connectedCardSliceShape(index: Int, totalCount: Int, radius: Dp = 22.dp): Shape = when {
+fun connectedCardSliceShape(index: Int, totalCount: Int, radius: Dp = 28.dp): Shape = when {
     totalCount <= 1 -> RoundedCornerShape(radius)
     index == 0 -> RoundedCornerShape(topStart = radius, topEnd = radius)
     index == totalCount - 1 -> RoundedCornerShape(bottomStart = radius, bottomEnd = radius)
@@ -522,14 +527,14 @@ fun AppCardGroup(
     if (glass) {
         GlassSurface(
             modifier = modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(22.dp),
+            shape = RoundedCornerShape(28.dp),
             border = border
         ) {
             Column(modifier = Modifier.fillMaxWidth(), content = content)
         }
     } else {
         Surface(
-            shape = RoundedCornerShape(22.dp),
+            shape = RoundedCornerShape(28.dp),
             color = AppTheme.colors.surface,
             border = border,
             modifier = modifier.fillMaxWidth()
@@ -551,11 +556,38 @@ fun AppDivider(
     val dividerColor = remember(palette, colors) {
         GlassRenderCache.getOrBuild(palette, colors).dividerColor
     }
-    HorizontalDivider(
-        color = dividerColor.copy(alpha = if (glass) 0.55f else 0.40f),
-        thickness = 1.dp,
-        modifier = modifier.padding(start = startIndent, end = 0.dp)
-    )
+    val isBorderless = LocalBorderlessGlass.current
+    val dividerAlpha = when {
+        isBorderless -> 0.26f
+        glass -> 0.55f
+        else -> 0.40f
+    }
+    val lineColor = dividerColor.copy(alpha = dividerAlpha)
+    val lineHeight = if (isBorderless) 0.5.dp else 1.dp
+    if (glass || isBorderless) {
+        Box(
+            modifier = modifier
+                .padding(start = startIndent, end = 0.dp)
+                .fillMaxWidth()
+                .height(lineHeight)
+                .drawBehind {
+                    drawRect(
+                        brush = Brush.horizontalGradient(
+                            0.00f to Color.Transparent,
+                            0.12f to lineColor,
+                            0.84f to lineColor,
+                            1.00f to Color.Transparent
+                        )
+                    )
+                }
+        )
+    } else {
+        HorizontalDivider(
+            color = lineColor,
+            thickness = lineHeight,
+            modifier = modifier.padding(start = startIndent, end = 0.dp)
+        )
+    }
 }
 
 // Floating interactive search pill pinned at bottom
@@ -666,34 +698,74 @@ fun AppSearchPill(
 
     if (glass) {
         val isDark = AppTheme.colors.isDark
-        GlassSurface(
-            modifier = pillModifier,
-            shape = RoundedCornerShape(24.dp),
-            nested = true,
-            frosted = true,
-            backdropBlur = true
-        ) {
-            Box(
-                modifier = Modifier
-                    .matchParentSize()
-                    .drawBehind {
-                        drawRect(
-                            color = if (isDark) Color(0xFF0A0E1B).copy(alpha = 0.42f)
-                            else Color(0xFFF7F9FC).copy(alpha = 0.48f)
-                        )
-                        drawRect(
-                            brush = GlassStaticAssets.bgNoiseBrush,
-                            alpha = if (isDark) 0.06f else 0.035f
-                        )
-                        drawRect(
-                            brush = Brush.verticalGradient(
-                                0f to Color.White.copy(alpha = if (isDark) 0.10f else 0.28f),
-                                0.55f to Color.Transparent
+        val frostedCtrl = LocalFrostedBackdropController.current
+        val engine = LocalBackgroundEngine.current
+        val view = LocalView.current
+        val pillWinLoc = remember { IntArray(2) }
+        val pillOrigin = remember { mutableStateOf(Offset.Zero) }
+        val blurRenderer = remember(frostedCtrl) {
+            if (frostedCtrl != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                FrostedPillBlurRenderer()
+            } else {
+                null
+            }
+        }
+        val usesLiveBlur = blurRenderer != null &&
+            frostedCtrl != null &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+
+        if (usesLiveBlur && frostedCtrl != null && blurRenderer != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            DisposableEffect(frostedCtrl) {
+                frostedCtrl.acquire()
+                onDispose { frostedCtrl.release() }
+            }
+            GlassSurface(
+                modifier = pillModifier.onPlaced { coords ->
+                    view.getLocationOnScreen(pillWinLoc)
+                    val pos = coords.positionInWindow()
+                    pillOrigin.value = Offset(pillWinLoc[0] + pos.x, pillWinLoc[1] + pos.y)
+                },
+                shape = RoundedCornerShape(24.dp),
+                filmGrain = false
+            ) {
+                Box(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .drawBehind {
+                            engine?.flow
+                            engine?.sway
+                            engine?.breath
+                            frostedCtrl.scrollSignal
+                            blurRenderer.draw(
+                                drawScope = this,
+                                controller = frostedCtrl,
+                                screenX = pillOrigin.value.x,
+                                screenY = pillOrigin.value.y,
+                                blurRadius = 18.dp
                             )
-                        )
-                    }
-            )
-            Content()
+                            drawRect(
+                                color = if (isDark) Color(0xFF0A0E1B).copy(alpha = 0.28f)
+                                else Color(0xFFF7F9FC).copy(alpha = 0.36f)
+                            )
+                            // Film grain stays 50% stronger than normal islands (0.53 * 1.5 ≈ 0.80),
+                            // drawn over the blurred frost so it reads crisply.
+                            drawRect(brush = GlassStaticAssets.bgNoiseBrush, alpha = 0.80f)
+                        }
+                )
+                Content()
+            }
+        } else {
+            GlassSurface(
+                modifier = pillModifier,
+                shape = RoundedCornerShape(24.dp),
+                nested = true,
+                frosted = true,
+                backdropBlur = true,
+                filmGrain = true,
+                filmGrainAlpha = 0.80f
+            ) {
+                Content()
+            }
         }
     } else {
         Surface(
@@ -827,7 +899,7 @@ fun GlassDropdownField(
     var pendingOpenJob by remember { mutableStateOf<Job?>(null) }
 
     val accent = profileAccentColor()
-    val shape = RoundedCornerShape(22.dp)
+    val shape = RoundedCornerShape(28.dp)
 
     Box(
         modifier = modifier.onGloballyPositioned { coordinates ->
@@ -913,7 +985,7 @@ fun GlassDropdownField(
             ) {
                 val anchorWidthDp = with(density) { anchorWidthPx.toDp() }
                 GlassSurface(
-                    shape = RoundedCornerShape(22.dp),
+                    shape = RoundedCornerShape(28.dp),
                     border = BorderStroke(1.dp, accent.copy(alpha = 0.48f)),
                     frosted = true,
                     backdropBlur = true,
@@ -1062,13 +1134,13 @@ fun AppDropdownField(
                 val isDark = AppTheme.colors.isDark
                 if (glass) {
                     GlassSurface(
-                        shape = RoundedCornerShape(22.dp),
+                        shape = RoundedCornerShape(28.dp),
                         frosted = true,
                         backdropBlur = true,
                         modifier = menuModifier
                             .background(
                                 color = if (isDark) Color.White.copy(alpha = 0.04f) else Color.White.copy(alpha = 0.16f),
-                                shape = RoundedCornerShape(22.dp)
+                                shape = RoundedCornerShape(28.dp)
                             )
                     ) {
                         menuContent()

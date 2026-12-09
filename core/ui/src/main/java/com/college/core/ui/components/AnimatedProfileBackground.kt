@@ -33,8 +33,10 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.lifecycle.Lifecycle
@@ -46,6 +48,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
+import kotlin.math.floor
+import kotlin.math.roundToInt
+import kotlin.math.sin
 import kotlin.math.sqrt
 
 // Faithful continuous floating-point implementation of the drifting 5-blob mesh + scrim
@@ -96,7 +101,7 @@ float3 blendBlob(
     float r2 = dot(d, d);
     if (r2 >= 1.0) return col;
 
-    float dist = sqrt(r2);
+    float dist = (r2 > 1e-8) ? sqrt(max(r2, 1e-8)) : 0.0;
     float edgeMask = 1.0 - smoothstep(0.55, 1.0, dist);
     float shape = 0.92 * exp(-3.0 * r2) * edgeMask;
     float alphaMul = clamp(0.42 * (0.80 + 0.20 * sin(ts + tb + idx)), 0.0, 1.0);
@@ -253,7 +258,7 @@ private class TiltTracker(context: Context) {
         val gy = vector[1]
         val (sx, sy) = when (rotation) {
             Surface.ROTATION_90 -> gy to gx
-            Surface.ROTATION_180 -> gx to gy
+            Surface.ROTATION_180 -> gx to -gy
             Surface.ROTATION_270 -> -gy to -gx
             else -> -gx to gy
         }
@@ -300,6 +305,53 @@ class BackgroundEngine {
     // same global coordinates instead of inventing blobs local to the island.
     var screenWidth by mutableFloatStateOf(0f)
     var screenHeight by mutableFloatStateOf(0f)
+
+    // Pre-allocated orb coordinates (x0,y0..x4,y4) & scrim-attenuated weights updated at 33fps.
+    val orbCentersXY = FloatArray(10)
+    val orbWeights = FloatArray(5) { 0.8f }
+    var orbRadiusPx: Float = 400f
+        private set
+
+    fun updateOrbPositions() {
+        val w = screenWidth
+        val h = screenHeight
+        if (w <= 0f || h <= 0f) return
+        val span = maxOf(w, h)
+        val ts = (2.0 * Math.PI * sway).toFloat()
+        val tb = (2.0 * Math.PI * breath).toFloat()
+        val dirX = gx
+        val dirY = gy
+        val perpX = -dirY
+        val perpY = dirX
+        val breathing = 1f + 0.18f * sin(tb)
+        orbRadiusPx = 0.5f * span * 0.672f * breathing
+
+        for (idx in 0 until 5) {
+            val raw = flow + idx * 0.2f
+            val progress = raw - floor(raw)
+            val travelNorm = progress * 2.2f - 1.1f
+            val travel = travelNorm * span
+            val sideways = 0.10f * span * sin(ts + idx * 1.7f)
+            val cx = 0.5f * w + dirX * travel + perpX * sideways
+            val cy = 0.5f * h + dirY * travel + perpY * sideways
+            orbCentersXY[idx * 2] = cx
+            orbCentersXY[idx * 2 + 1] = cy
+
+            // Smooth wrap-around envelope ensures orbs fade to 0 before wrapping +1.1 -> -1.1.
+            val entryT = ((travelNorm + 1.1f) / 0.35f).coerceIn(0f, 1f)
+            val exitT = ((1.1f - travelNorm) / 0.35f).coerceIn(0f, 1f)
+            val wrapFade = (entryT * entryT * (3f - 2f * entryT)) * (exitT * exitT * (3f - 2f * exitT))
+
+            val vGrad = (cy / h).coerceIn(0f, 1f)
+            val scrimAlpha = if (vGrad < 0.35f) {
+                0.88f * (1f - vGrad / 0.35f)
+            } else {
+                0.72f * ((vGrad - 0.35f) / 0.65f)
+            }
+            val pulse = 0.80f + 0.20f * sin(ts + tb + idx.toFloat())
+            orbWeights[idx] = ((pulse * (1f - scrimAlpha * 0.58f)).coerceIn(0.32f, 1.0f)) * wrapFade
+        }
+    }
 }
 
 val LocalBackgroundEngine = staticCompositionLocalOf<BackgroundEngine?> { null }
@@ -406,17 +458,19 @@ fun AnimatedProfileBackground(
 
                     val fallDelta = dtMs / 30_000f
                     activeEngine.fall = (activeEngine.fall + fallDelta) % 1f
-                    activeEngine.flow += fallDelta * (0.30f + 2.70f * tiltState.strength)
+                    // Half speed across tilted angles (1.50 vs 3.00 max) with a living 0-degree drift floor.
+                    activeEngine.flow += fallDelta * (0.22f + 1.28f * tiltState.strength)
 
-                    val sCycle = (elapsedMs % 44_000L) / 22_000f
+                    val sCycle = (elapsedMs % 66_000L) / 33_000f
                     activeEngine.sway = if (sCycle <= 1f) sCycle else 2f - sCycle
 
-                    val bCycle = (elapsedMs % 42_000L) / 21_000f
+                    val bCycle = (elapsedMs % 62_000L) / 31_000f
                     activeEngine.breath = if (bCycle <= 1f) bCycle else 2f - bCycle
 
                     activeEngine.gx = tiltState.gx
                     activeEngine.gy = tiltState.gy
                     activeEngine.tiltStrength = tiltState.strength
+                    activeEngine.updateOrbPositions()
 
                     delay(BG_FRAME_INTERVAL_MS)
                 }
@@ -427,12 +481,29 @@ fun AnimatedProfileBackground(
     val blobBaseAlpha = 0.42f
     val nodeBlend = BlendMode.Screen
 
+    val frostedCtrl = LocalFrostedBackdropController.current
+    val view = LocalView.current
+    val bgWinLoc = remember { IntArray(2) }
     val sizeRecorder = if (shouldDrive) {
         Modifier.onGloballyPositioned { coords ->
+            if (frostedCtrl != null) {
+                view.getLocationOnScreen(bgWinLoc)
+                val pos = coords.positionInWindow()
+                frostedCtrl.bgScreenX = bgWinLoc[0] + pos.x
+                frostedCtrl.bgScreenY = bgWinLoc[1] + pos.y
+            }
             val w = coords.size.width.toFloat()
             val h = coords.size.height.toFloat()
-            if (w != activeEngine.screenWidth) activeEngine.screenWidth = w
-            if (h != activeEngine.screenHeight) activeEngine.screenHeight = h
+            var changed = false
+            if (w != activeEngine.screenWidth) {
+                activeEngine.screenWidth = w
+                changed = true
+            }
+            if (h != activeEngine.screenHeight) {
+                activeEngine.screenHeight = h
+                changed = true
+            }
+            if (changed) activeEngine.updateOrbPositions()
         }
     } else Modifier
 
@@ -448,57 +519,86 @@ fun AnimatedProfileBackground(
         modifier = (if (fill) modifier.fillMaxSize() else modifier)
             .then(sizeRecorder)
             .drawBehind {
-                if (usesGpuMesh && meshRenderer != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    meshRenderer.draw(
-                        drawScope = this,
-                        bg = colors.background,
-                        scrimColor = assets.scrimColor,
-                        nodeColors = assets.nodeColors,
-                        flow = activeEngine.flow,
-                        sway = activeEngine.sway,
-                        breath = activeEngine.breath,
-                        gx = activeEngine.gx,
-                        gy = activeEngine.gy
-                    )
+                val activeBgNode = if (shouldDrive && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    frostedCtrl?.takeIf { it.isActive }?.bgNode
                 } else {
-                    val fallback = cpuAssets
-                    val rootBase = fallback?.rootBase
-                    val rootBlobs = fallback?.rootBlobs
-                    val scrim = fallback?.scrim
-                    if (rootBase != null && rootBlobs != null && scrim != null) {
-                        drawMeshLayer(
-                            base = rootBase,
-                            blobs = rootBlobs,
-                            baseAlpha = 1f,
-                            blobBaseAlpha = blobBaseAlpha,
-                            nodeBlend = nodeBlend,
+                    null
+                }
+                val screenCanvas = drawContext.canvas.nativeCanvas
+                val iw = size.width.roundToInt().coerceAtLeast(1)
+                val ih = size.height.roundToInt().coerceAtLeast(1)
+                val recordingNode = if (activeBgNode != null && screenCanvas.isHardwareAccelerated) {
+                    activeBgNode.setPosition(0, 0, iw, ih)
+                    activeBgNode
+                } else {
+                    null
+                }
+                val prevCanvas = drawContext.canvas
+                if (recordingNode != null) {
+                    val rec = recordingNode.beginRecording(iw, ih)
+                    drawContext.canvas = androidx.compose.ui.graphics.Canvas(rec)
+                }
+                try {
+                    if (usesGpuMesh && meshRenderer != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        meshRenderer.draw(
+                            drawScope = this,
+                            bg = colors.background,
+                            scrimColor = assets.scrimColor,
+                            nodeColors = assets.nodeColors,
                             flow = activeEngine.flow,
                             sway = activeEngine.sway,
                             breath = activeEngine.breath,
                             gx = activeEngine.gx,
-                            gy = activeEngine.gy,
-                            viewportWidth = size.width,
-                            viewportHeight = size.height,
-                            offsetX = 0f,
-                            offsetY = 0f
-                        )
-
-                        drawImage(
-                            image = scrim,
-                            dstOffset = IntOffset.Zero,
-                            dstSize = IntSize(size.width.toInt().coerceAtLeast(1), size.height.toInt().coerceAtLeast(1)),
-                            filterQuality = FilterQuality.High
+                            gy = activeEngine.gy
                         )
                     } else {
-                        drawRect(color = colors.background)
+                        val fallback = cpuAssets
+                        val rootBase = fallback?.rootBase
+                        val rootBlobs = fallback?.rootBlobs
+                        val scrim = fallback?.scrim
+                        if (rootBase != null && rootBlobs != null && scrim != null) {
+                            drawMeshLayer(
+                                base = rootBase,
+                                blobs = rootBlobs,
+                                baseAlpha = 1f,
+                                blobBaseAlpha = blobBaseAlpha,
+                                nodeBlend = nodeBlend,
+                                flow = activeEngine.flow,
+                                sway = activeEngine.sway,
+                                breath = activeEngine.breath,
+                                gx = activeEngine.gx,
+                                gy = activeEngine.gy,
+                                viewportWidth = size.width,
+                                viewportHeight = size.height,
+                                offsetX = 0f,
+                                offsetY = 0f
+                            )
+
+                            drawImage(
+                                image = scrim,
+                                dstOffset = IntOffset.Zero,
+                                dstSize = IntSize(size.width.toInt().coerceAtLeast(1), size.height.toInt().coerceAtLeast(1)),
+                                filterQuality = FilterQuality.High
+                            )
+                        } else {
+                            drawRect(color = colors.background)
+                        }
+                    }
+
+                    drawRect(
+                        brush = noiseBrush,
+                        alpha = 0.55f,
+                        blendMode = BlendMode.Overlay
+                    )
+                } finally {
+                    if (recordingNode != null) {
+                        drawContext.canvas = prevCanvas
+                        recordingNode.endRecording()
                     }
                 }
-
-                drawRect(
-                    brush = noiseBrush,
-                    alpha = 0.55f,
-                    blendMode = BlendMode.Overlay
-                )
+                if (recordingNode != null) {
+                    screenCanvas.drawRenderNode(recordingNode)
+                }
             }
     )
 }

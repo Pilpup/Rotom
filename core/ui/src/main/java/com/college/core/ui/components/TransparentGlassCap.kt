@@ -6,10 +6,12 @@ import android.os.Build
 import androidx.annotation.RequiresApi
 import androidx.compose.foundation.shape.CornerBasedShape
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
@@ -77,61 +79,209 @@ internal fun extractGlassCornerRadii(
     )
 }
 
-// 100% transparent AGSL Liquid Glass cap: hairline bevel rim + top specular sheen.
+// 100% transparent AGSL Liquid Glass cap:
+// - Standard mode: hairline bevel rim + top specular sheen.
+// - Borderless optical mode (uFlags2.x > 0.5): 100% clear transparent interior
+//   with zero perimeter border stroke — only soft feathered optical bevel refraction
+//   and tilt-reactive directional specular highlight.
 private const val TRANSPARENT_GLASS_CAP_AGSL = """
 uniform float2 uSize;
 uniform float4 uRadii;
 uniform float2 uSliceMask;
 uniform float2 uTilt;
-uniform float4 uFlags; // x: isDark (1/0), y: bevelPx, z: hairlinePx, w: nested (1/0)
+uniform float4 uFlags;  // x: unused (dark-only), y: bevelPx, z: hairlinePx, w: nested (1/0)
+uniform float4 uFlags2; // x: borderless (1/0), y: orbRadiusPx, z: orbReactive (1/0)
+uniform float4 uOrb0;   // x,y: local center, z: scrim/pulse weight
+uniform float4 uOrb1;
+uniform float4 uOrb2;
+uniform float4 uOrb3;
+uniform float4 uOrb4;
+uniform float3 uOrbC0;
+uniform float3 uOrbC1;
+uniform float3 uOrbC2;
+uniform float3 uOrbC3;
+uniform float3 uOrbC4;
+
+float safeLen(float2 v) {
+    float m = dot(v, v);
+    return (m > 1e-8) ? sqrt(max(m, 1e-8)) : 0.0;
+}
+
+float2 safeNorm(float2 v, float2 fallback) {
+    float m = dot(v, v);
+    return (m > 1e-8) ? (v / sqrt(max(m, 1e-8))) : fallback;
+}
 
 float sdRoundedBox4(float2 p, float2 b, float4 r) {
     float rx = (p.x > 0.0) ? ((p.y > 0.0) ? r.z : r.y) : ((p.y > 0.0) ? r.w : r.x);
     float2 q = abs(p) - b + rx;
-    return min(max(q.x, q.y), 0.0) + length(max(q, 0.0)) - rx;
+    return min(max(q.x, q.y), 0.0) + safeLen(max(q, 0.0)) - rx;
+}
+
+float safePow(float x, float p) {
+    float c = clamp(x, 0.0, 1.0);
+    return (c > 1e-4) ? pow(max(c, 1e-4), p) : 0.0;
+}
+
+// Each background blob is treated as a single huge spherical light source relative to the card axis
+// (halfSize.x, fragCoord.y) so only the border(s) facing the blob illuminate based on light angle & distance.
+float4 accumOrbLight(
+    float2 fragCoord,
+    float2 refCenter,
+    float2 n,
+    float rad,
+    float4 orbPosW,
+    float3 orbRgb
+) {
+    float2 toPixel = orbPosW.xy - fragCoord;
+    float d2 = dot(toPixel, toPixel);
+    float zDepth = rad * 0.42;
+    float d3 = sqrt(max(d2 + zDepth * zDepth, 1e-4));
+    float distNorm = d3 / max(rad, 1.0);
+
+    // Distance attenuation based on huge blob scale: bright near/inside the blob, fading smoothly outward.
+    float farFade = 1.0 - smoothstep(2.0, 3.8, distNorm);
+    float prox = orbPosW.z * farFade / (1.0 + 1.15 * distNorm * distNorm);
+
+    // Directional vector from the island reference axis to the whole blob center so giant blobs
+    // passing horizontally only light the incoming left/right edge without lighting top & bottom.
+    float2 toBlob = orbPosW.xy - refCenter;
+    float blobDepth = rad * 0.25;
+    float blobDist = sqrt(max(dot(toBlob, toBlob) + blobDepth * blobDepth, 1e-4));
+    float2 lightVec = toBlob / max(blobDist, 1.0);
+
+    float dn = dot(n, lightVec);
+    // Smooth C1-continuous wrapped cosine falloff past 90 deg (-0.35..+1.0) eliminates sudden drops
+    // between lit borders and unlit borders across curved corners.
+    float wrap = clamp((dn + 0.35) / 1.35, 0.0, 1.0);
+    float smoothWrap = wrap * wrap * (3.0 - 2.0 * wrap);
+    float facing = safePow(smoothWrap, 1.55);
+
+    float contrib = prox * (0.035 + 1.38 * facing);
+    return float4(orbRgb * contrib, contrib);
 }
 
 half4 main(float2 fragCoord) {
     float2 halfSize = max(uSize * 0.5, float2(1.0, 1.0));
     float2 p = fragCoord - halfSize;
 
-    float topPad = uSliceMask.x * 48.0;
-    float botPad = uSliceMask.y * 48.0;
+    float bevelPx = max(uFlags.y, 2.0);
+    float hairlinePx = max(uFlags.z, 1.0);
+    // Keep virtual slice seam padding well beyond bevelPx at all screen densities (prevents row seam bleed).
+    float slicePad = max(bevelPx * 2.2, 96.0);
+    float topPad = uSliceMask.x * slicePad;
+    float botPad = uSliceMask.y * slicePad;
     float2 boxHalf = float2(halfSize.x, halfSize.y + 0.5 * (topPad + botPad));
     float2 boxP = float2(p.x, p.y + 0.5 * (topPad - botPad));
 
     float d = sdRoundedBox4(boxP, boxHalf, uRadii);
     float distIn = max(-d, 0.0);
-    float bevelPx = max(uFlags.y, 2.0);
 
-    float nx = sdRoundedBox4(boxP + float2(1.5, 0.0), boxHalf, uRadii) - d;
-    float ny = sdRoundedBox4(boxP + float2(0.0, 1.5), boxHalf, uRadii) - d;
-    float2 n = float2(nx, ny);
-    n = (length(n) > 1e-4) ? normalize(n) : float2(0.0, -1.0);
+    // Exact analytical gradient of sdRoundedBox4 eliminates finite-difference tangent seams on corners.
+    float rxCorner = (boxP.x > 0.0) ? ((boxP.y > 0.0) ? uRadii.z : uRadii.y) : ((boxP.y > 0.0) ? uRadii.w : uRadii.x);
+    float2 sgnP = float2((boxP.x >= 0.0) ? 1.0 : -1.0, (boxP.y >= 0.0) ? 1.0 : -1.0);
+    float2 qGrad = abs(boxP) - boxHalf + rxCorner;
+    float2 rawG = (qGrad.x > 0.0 && qGrad.y > 0.0)
+        ? qGrad
+        : ((qGrad.x > qGrad.y) ? float2(1.0, 0.0) : float2(0.0, 1.0));
+    float2 n = sgnP * safeNorm(rawG, float2(0.0, 1.0));
 
-    float2 rawLight = float2(-uTilt.x * 0.60, -uTilt.y * 0.50 - 0.85);
-    float2 lightDir = rawLight / max(length(rawLight), 1e-4);
-    float specAlign = pow(clamp(abs(dot(n, lightDir)), 0.0, 1.0), 2.2);
+    float2 orbFallDir = safeNorm(uTilt, float2(0.0, 1.0));
+    float2 leadDir = -orbFallDir;
+    float2 leftOfLead = float2(leadDir.y, -leadDir.x);
 
-    float hairlinePx = max(uFlags.z, 1.0);
-    float edgeStroke = 1.0 - smoothstep(0.0, hairlinePx * 1.25, distIn);
-    float fresnelBand = pow(1.0 - smoothstep(0.0, bevelPx, distIn), 2.3);
-    float crease = smoothstep(hairlinePx * 4.2, hairlinePx * 1.5, distIn) *
-                   smoothstep(0.0, hairlinePx * 1.2, distIn);
-
-    float isDark = uFlags.x;
-    float rimScale = (uFlags.w > 0.5) ? 0.72 : 1.0;
-    float whiteAlpha = ((isDark > 0.5)
-        ? (edgeStroke * (0.28 + 0.52 * specAlign) + fresnelBand * (0.10 + 0.22 * specAlign))
-        : (edgeStroke * (0.48 + 0.44 * specAlign) + fresnelBand * (0.14 + 0.22 * specAlign))) * rimScale;
-
+    float isNested = uFlags.w;
+    float isBorderless = uFlags2.x;
+    float2 lightDir = safeNorm(leadDir * 0.88 + leftOfLead * 0.47, float2(0.0, -1.0));
     float yNorm = clamp(fragCoord.y / max(uSize.y, 1.0), 0.0, 1.0);
     float topOpen = 1.0 - uSliceMask.x;
-    float topSheen = topOpen * (1.0 - smoothstep(0.0, 0.26, yNorm)) * ((isDark > 0.5) ? 0.05 : 0.14) * rimScale;
 
-    float shadowAlpha = crease * ((isDark > 0.5) ? 0.14 : 0.08) * rimScale;
+    if (isBorderless > 0.5) {
+        float rimScale = (isNested > 0.5) ? 0.72 : 1.0;
+
+        if (uFlags2.z > 0.5) {
+            if (distIn > bevelPx || d > 1.0) return half4(0.0);
+
+            // Outer AA feather eliminates 1px edge aliasing flashes on rounded corners.
+            float edgeAA = 1.0 - smoothstep(-0.35, 0.75, d);
+            // Laser-crisp outer crystal lip + tight optical bevel (uniform around corners & borders, 100% orb-driven).
+            float lip = exp(-distIn / max(hairlinePx * 0.72, 0.60));
+            float crispBevel = safePow(1.0 - smoothstep(0.0, bevelPx, distIn), 3.0);
+
+            float rad = max(uFlags2.y, 64.0);
+            float2 refCenter = float2(halfSize.x, fragCoord.y);
+
+            float4 acc = accumOrbLight(fragCoord, refCenter, n, rad, uOrb0, uOrbC0)
+                       + accumOrbLight(fragCoord, refCenter, n, rad, uOrb1, uOrbC1)
+                       + accumOrbLight(fragCoord, refCenter, n, rad, uOrb2, uOrbC2)
+                       + accumOrbLight(fragCoord, refCenter, n, rad, uOrb3, uOrbC3)
+                       + accumOrbLight(fragCoord, refCenter, n, rad, uOrb4, uOrbC4);
+
+            float orbEnergy = clamp(acc.w * 1.95, 0.0, 3.6);
+            if (orbEnergy <= 1e-4) return half4(0.0);
+
+            float3 avgOrb = (acc.w > 1e-4) ? clamp(acc.rgb / max(acc.w, 1e-4), 0.0, 1.0) : float3(1.0);
+            float3 lipColor = mix(float3(1.0), avgOrb, 0.24);
+
+            float lipGain = 0.98 * orbEnergy;
+            float bevelGain = 0.41 * orbEnergy;
+            float lipPart = lip * lipGain;
+            float bevelPart = crispBevel * bevelGain;
+            float rawRim = (lipPart + bevelPart) * rimScale;
+            // Soft highlight roll-off prevents hard clamping plateaus and keeps transitions silky smooth.
+            float smoothRim = rawRim / (1.0 + 0.28 * rawRim);
+            float outAlpha = clamp(smoothRim * edgeAA, 0.0, 1.0);
+            if (outAlpha <= 1e-4) return half4(0.0);
+
+            float dispersionPhase = clamp(0.5 + 0.5 * (n.x - n.y), 0.0, 1.0);
+            float3 prismTint = mix(
+                clamp(avgOrb * float3(0.84, 0.96, 1.12) + float3(0.06, 0.10, 0.18), 0.0, 1.0),
+                clamp(avgOrb * float3(1.08, 0.90, 1.10) + float3(0.14, 0.08, 0.14), 0.0, 1.0),
+                dispersionPhase
+            );
+            float bevelShare = clamp(bevelPart / max(lipPart + bevelPart, 1e-4), 0.0, 1.0);
+            float3 outRgb = mix(lipColor, mix(lipColor, prismTint, 0.42), bevelShare);
+            return half4(half3(outRgb) * half(outAlpha), half(outAlpha));
+        }
+
+        // Static fallback only when no BackgroundEngine orb source is available.
+        float glossCurve = 1.0 - smoothstep(0.0, 0.22, yNorm);
+        float topGloss = topOpen * (glossCurve * glossCurve) * 0.042 * rimScale;
+        if (distIn > bevelPx) {
+            if (topGloss <= 1e-4) return half4(0.0);
+            return half4(half3(1.0) * half(topGloss), half(topGloss));
+        }
+        float lip = exp(-distIn / max(hairlinePx * 0.65, 0.55));
+        float crispBevel = safePow(1.0 - smoothstep(0.0, bevelPx, distIn), 3.6);
+        float smoothCorner = clamp(2.0 * abs(n.x * n.y), 0.0, 1.0);
+        float cornerLipBoost = mix(0.86, 1.20, smoothCorner);
+        float sideBias = clamp(dot(n, lightDir), 0.0, 1.0);
+        float backBias = clamp(-dot(n, lightDir), 0.0, 1.0);
+        float backGlint = safePow(backBias, 2.2);
+        float facing = mix(0.14, 1.0, 0.30 * safePow(sideBias, 1.5) + 0.70 * safePow(sideBias, 2.8));
+        float rimAlpha = (lip * (0.50 * facing + 0.22 * backGlint) * cornerLipBoost
+                        + crispBevel * (0.15 * facing + 0.065 * backGlint)) * rimScale;
+        float outAlpha = clamp(rimAlpha + topGloss, 0.0, 1.0);
+        if (outAlpha <= 1e-4) return half4(0.0);
+        float3 prismWhite = mix(float3(0.92, 0.97, 1.0), float3(1.0), clamp(facing * 1.4, 0.0, 1.0));
+        float3 outRgb = mix(float3(1.0), prismWhite, clamp(rimAlpha / max(outAlpha, 1e-4), 0.0, 1.0));
+        return half4(half3(outRgb) * half(outAlpha), half(outAlpha));
+    }
+
+    float specAlign = safePow(clamp(abs(dot(n, lightDir)), 0.0, 1.0), 2.2);
+    float edgeStroke = 1.0 - smoothstep(0.0, hairlinePx * 1.25, distIn);
+    float fresnelBand = safePow(1.0 - smoothstep(0.0, bevelPx, distIn), 2.3);
+    float crease = (1.0 - smoothstep(hairlinePx * 1.5, hairlinePx * 4.2, distIn)) *
+                   smoothstep(0.0, hairlinePx * 1.2, distIn);
+
+    float rimScaleStd = (isNested > 0.5) ? 0.72 : 1.0;
+    float whiteAlpha = (edgeStroke * (0.28 + 0.52 * specAlign) + fresnelBand * (0.10 + 0.22 * specAlign)) * rimScaleStd;
+    float topSheen = topOpen * (1.0 - smoothstep(0.0, 0.26, yNorm)) * 0.05 * rimScaleStd;
+
+    float shadowAlpha = crease * 0.14 * rimScaleStd;
     float lightAlpha = clamp(whiteAlpha + topSheen, 0.0, 1.0);
     float outAlpha = clamp(max(lightAlpha, shadowAlpha), 0.0, 1.0);
+    if (outAlpha <= 1e-4) return half4(0.0);
 
     half3 litColor = mix(half3(0.0), half3(1.0), half(clamp(lightAlpha / max(outAlpha, 1e-4), 0.0, 1.0)));
     return half4(litColor * half(outAlpha), half(outAlpha));
@@ -154,6 +304,10 @@ internal object TransparentGlassCapability {
 internal class TransparentGlassCapShader {
     private val shader = runCatching { RuntimeShader(TRANSPARENT_GLASS_CAP_AGSL) }.getOrNull()
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private companion object {
+        val ORB_POS_UNIFORMS = arrayOf("uOrb0", "uOrb1", "uOrb2", "uOrb3", "uOrb4")
+        val ORB_COL_UNIFORMS = arrayOf("uOrbC0", "uOrbC1", "uOrbC2", "uOrbC3", "uOrbC4")
+    }
 
     val isAvailable: Boolean
         get() = shader != null
@@ -165,21 +319,57 @@ internal class TransparentGlassCapShader {
         tiltX: Float,
         tiltY: Float,
         nested: Boolean,
-        isDark: Boolean
+        isDark: Boolean,
+        borderless: Boolean = false,
+        orbReactive: Boolean = false,
+        engine: BackgroundEngine? = null,
+        orbColors: List<Color> = emptyList(),
+        cardOriginX: Float = 0f,
+        cardOriginY: Float = 0f
     ) {
         val activeShader = shader ?: return
         val w = drawScope.size.width
         val h = drawScope.size.height
         if (w <= 0f || h <= 0f) return
 
-        val bevelPx = with(drawScope) { 18.dp.toPx() }.coerceAtMost(min(w, h) * 0.45f)
-        val hairlinePx = with(drawScope) { 1.25.dp.toPx() }
+        val bevelPx = with(drawScope) { (if (borderless) 5.5.dp else 18.dp).toPx() }.coerceAtMost(min(w, h) * 0.45f)
+        val hairlinePx = with(drawScope) { (if (borderless) 1.05.dp else 1.25.dp).toPx() }
+        val useOrbs = borderless && orbReactive && engine != null && engine.screenWidth > 0f && orbColors.isNotEmpty()
 
         activeShader.setFloatUniform("uSize", w, h)
         activeShader.setFloatUniform("uRadii", radii.topLeft, radii.topRight, radii.bottomRight, radii.bottomLeft)
         activeShader.setFloatUniform("uSliceMask", sliceMask.maskTop, sliceMask.maskBottom)
         activeShader.setFloatUniform("uTilt", tiltX, tiltY)
         activeShader.setFloatUniform("uFlags", if (isDark) 1f else 0f, bevelPx, hairlinePx, if (nested) 1f else 0f)
+        activeShader.setFloatUniform(
+            "uFlags2",
+            if (borderless) 1f else 0f,
+            if (useOrbs) engine!!.orbRadiusPx else 400f,
+            if (useOrbs) 1f else 0f,
+            0f
+        )
+
+        if (useOrbs) {
+            val eng = engine!!
+            val xy = eng.orbCentersXY
+            val ws = eng.orbWeights
+            val count = orbColors.size
+            for (idx in 0 until 5) {
+                val lx = xy[idx * 2] - cardOriginX
+                val ly = xy[idx * 2 + 1] - cardOriginY
+                val argb = orbColors[idx % count].toArgb()
+                val r = android.graphics.Color.red(argb) / 255f
+                val g = android.graphics.Color.green(argb) / 255f
+                val b = android.graphics.Color.blue(argb) / 255f
+                activeShader.setFloatUniform(ORB_POS_UNIFORMS[idx], lx, ly, ws[idx], 0f)
+                activeShader.setFloatUniform(ORB_COL_UNIFORMS[idx], r, g, b)
+            }
+        } else {
+            for (idx in 0 until 5) {
+                activeShader.setFloatUniform(ORB_POS_UNIFORMS[idx], 0f, 0f, 0f, 0f)
+                activeShader.setFloatUniform(ORB_COL_UNIFORMS[idx], 1f, 1f, 1f)
+            }
+        }
 
         paint.shader = activeShader
         drawScope.drawContext.canvas.nativeCanvas.drawRect(0f, 0f, w, h, paint)

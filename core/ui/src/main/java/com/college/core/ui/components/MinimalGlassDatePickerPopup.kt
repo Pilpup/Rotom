@@ -1,6 +1,5 @@
 package com.college.core.ui.components
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -190,10 +189,9 @@ fun MinimalGlassDatePickerPopup(
     ) {
         val anchorWidthDp = with(density) { anchorWidthPx.toDp() }
         GlassSurface(
-            shape = RoundedCornerShape(22.dp),
+            shape = RoundedCornerShape(28.dp),
             frosted = true,
             backdropBlur = true,
-            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.20f)),
             modifier = Modifier.width(if (anchorWidthDp > 0.dp) anchorWidthDp else 300.dp)
         ) {
             Column(

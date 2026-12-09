@@ -33,7 +33,7 @@ fun SemesterEndedIsland(
     imageHeight: Dp = 148.dp
 ) {
     GlassSurface(
-        shape = RoundedCornerShape(22.dp),
+        shape = RoundedCornerShape(28.dp),
         modifier = modifier
             .fillMaxWidth()
             .defaultMinSize(minHeight = minHeight)

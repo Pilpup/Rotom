@@ -124,8 +124,8 @@ async def test_adaptive_threshold_tight_vs_wide(db_session, make_student):
 
     # Tight refs: pairwise cos ~1 -> gate clamps at the adaptive ceiling.
     _set_refs(tight, [{"vec": (_base() + 0.001 * np.random.default_rng(i).standard_normal(512)).tolist()} for i in range(5)])
-    # Wide refs: pairwise cos ~0.62 -> gate between floor (0.50) and ceiling (0.58).
-    _set_refs(wide, _spread_refs(seed=7, base_weight=0.62))
+    # Wide refs: pairwise cos ~0.58 -> gate strictly between floor (0.50) and ceiling (0.54).
+    _set_refs(wide, _spread_refs(seed=7, base_weight=0.58))
 
     t_tight = fe.adaptive_threshold(tight)
     t_wide = fe.adaptive_threshold(wide)
@@ -251,3 +251,138 @@ async def test_expired_enrollment_is_purged(db_session, make_student):
     row = await fe.load_enrollment(db_session, sid)
     row.expires_at = datetime.now(timezone.utc) - timedelta(days=1)
     assert await fe.load_enrollment(db_session, sid) is None
+
+
+@pytest.mark.anyio
+async def test_sface_128d_uses_calibrated_bounds_and_adaptation_gate(db_session, make_student):
+    sid = await make_student()
+    from app.models.attendance import FaceEnrollment
+
+    row = FaceEnrollment(student_id=sid)
+    db_session.add(row)
+    # Near-identical 128-d refs clamp to SFace ceiling (0.44), not ArcFace ceiling (0.58).
+    _set_refs(
+        row,
+        [{"vec": (_base(128) + 0.001 * np.random.default_rng(i).standard_normal(128)).tolist()} for i in range(5)],
+    )
+    t_sface = fe.adaptive_threshold(row)
+    assert fe.SFACE_VERIFY_SIMILARITY <= t_sface <= fe.SFACE_VERIFY_SIMILARITY + fe.SFACE_ADAPTIVE_MAX_UPLIFT
+    assert t_sface < fe.VERIFY_SIMILARITY
+    assert fe.adaptation_gate(t_sface, vec_dim=128) == fe.SFACE_ADAPT_STRONG_SIMILARITY
+
+
+@pytest.mark.anyio
+async def test_snapshot_bypasses_1to1_on_head_width_mismatch(db_session, make_student):
+    sid = await make_student()
+    from app.models.attendance import FaceEnrollment
+
+    row = FaceEnrollment(student_id=sid)
+    db_session.add(row)
+    _set_refs(row, [{"vec": _base(128).tolist()} for _ in range(5)])
+    row.centroid = _base(128).tolist()
+    await db_session.commit()
+
+    # Same dim -> active 1:1 profile returned (with centroid).
+    profile_128 = fe.snapshot_verification_profile(row, expected_dim=128)
+    assert profile_128 is not None
+    assert profile_128[2] is not None
+
+    # Head swapped to ArcFace 512-d -> must bypass stale 1:1 so harvest() can reset.
+    assert fe.snapshot_verification_profile(row, expected_dim=512) is None
+
+
+@pytest.mark.anyio
+async def test_harvest_rejects_degraded_metadata_and_evicts_outliers_first(db_session, make_student):
+    sid = await make_student()
+    # Degraded frames (CLAHE rescue, blurry, tiny face, extreme yaw, underexposed) must not enroll.
+    assert await fe.harvest(db_session, sid, _vec(1, identity=0.9), meta={"face_px": 15000.0, "was_rescued": True, "blur": 80.0, "yaw": 0.05, "exposure": 120.0}) is None
+    assert await fe.harvest(db_session, sid, _vec(2, identity=0.9), meta={"face_px": 15000.0, "was_rescued": False, "blur": 5.0, "yaw": 0.05, "exposure": 120.0}) is None
+    assert await fe.harvest(db_session, sid, _vec(3, identity=0.9), meta={"face_px": 1500.0, "was_rescued": False, "blur": 80.0, "yaw": 0.05, "exposure": 120.0}) is None
+    assert await fe.harvest(db_session, sid, _vec(4, identity=0.9), meta={"face_px": 15000.0, "was_rescued": False, "blur": 80.0, "yaw": 0.70, "exposure": 120.0}) is None
+    assert await fe.harvest(db_session, sid, _vec(5, identity=0.9), meta={"face_px": 15000.0, "was_rescued": False, "blur": 80.0, "yaw": 0.05, "exposure": 10.0}) is None
+    assert await fe.load_enrollment(db_session, sid) is None
+
+    # Crispness/frontality ranking prefers crisp frames over slightly larger blurry ones.
+    sharp_q = fe._capture_quality_score(16000.0, 120.0, 0.05)
+    blurry_big_q = fe._capture_quality_score(24000.0, 20.0, 0.25)
+    assert sharp_q > blurry_big_q
+
+    # Seed 4 clean healthy captures + 1 isolated bad ref directly in DB, then harvest 1 clean capture:
+    # the isolated outlier (mean_sim < OUTLIER_MIN_SIMILARITY) must be evicted and centroid re-anchored.
+    from app.models.attendance import FaceEnrollment
+
+    row = FaceEnrollment(student_id=sid)
+    db_session.add(row)
+    healthy = [{"vec": _vec(10 + i, identity=0.95).flatten().tolist(), "day": "2026-01-01", "quality": 20000.0, "blur": 50.0, "yaw": 0.05, "exposure": 120.0, "created_at": "2026-01-01T00:00:00+00:00"} for i in range(4)]
+    outlier_vec = _vec(999, identity=0.0).flatten().tolist()
+    outlier = {"vec": outlier_vec, "day": "2026-01-01", "quality": 99999.0, "blur": 50.0, "yaw": 0.05, "exposure": 120.0, "created_at": "2026-01-01T00:00:00+00:00"}
+    _set_refs(row, healthy + [outlier])
+    row.centroid = outlier_vec
+    await db_session.commit()
+
+    clean_new = _vec(20, identity=0.95)
+    remark = await fe.harvest(db_session, sid, clean_new, meta={"face_px": 15000.0, "blur": 60.0, "yaw": 0.02, "exposure": 120.0})
+    assert remark is not None
+    updated = await fe.load_enrollment(db_session, sid)
+    assert all(ref["vec"] != outlier_vec for ref in updated.embeddings)
+    # Centroid is re-anchored away from the evicted outlier.
+    assert fe._cos(updated.centroid, outlier_vec) < 0.50
+
+
+def test_clahe_rescue_keeps_natural_image_for_embedding():
+    import cv2 as _cv2
+    from app.services.face_engine import FaceMatchingEngine
+
+    # Dim textured frame (mean ~32 >= 18) where detector only fires after CLAHE rescue.
+    rng = np.random.default_rng(11)
+    img = (rng.integers(24, 42, size=(48, 48, 3))).astype(np.uint8)
+    png_bytes = _cv2.imencode(".png", img)[1].tobytes()
+    fake_face = np.array([[2, 2, 28, 28, 8, 6, 20, 6, 14, 14, 8, 22, 20, 22, 0.9]], dtype=np.float32)
+
+    seen = {}
+
+    class _FakeDetector:
+        def __init__(self):
+            self.calls = 0
+
+        def setInputSize(self, size):
+            pass
+
+        def detect(self, image):
+            self.calls += 1
+            return None, (None if self.calls == 1 else fake_face)
+
+    class _FakeRecognizer:
+        def alignCrop(self, image, face):
+            seen["mean"] = float(np.mean(image))
+            return image[0:16, 0:16]
+
+        def feature(self, aligned):
+            return np.ones((1, 128), dtype=np.float32)
+
+    engine = FaceMatchingEngine(detector_path="/nonexistent", recognizer_path="/nonexistent")
+    engine.detector = _FakeDetector()
+    engine.recognizer = _FakeRecognizer()
+
+    capture = engine.extract_capture(png_bytes)
+    assert capture.has_face is True
+    assert capture.was_rescued is True
+    assert "exposure-rescued" in capture.remark
+    assert seen["mean"] == pytest.approx(float(np.mean(img)), abs=1.0)
+
+
+@pytest.mark.anyio
+async def test_verify_1to1_uses_centroid_alongside_exemplars(db_session, make_student):
+    sid = await make_student()
+    from app.models.attendance import FaceEnrollment
+
+    row = FaceEnrollment(student_id=sid)
+    db_session.add(row)
+    other = _vec(77, identity=0.0).flatten().tolist()
+    _set_refs(row, [{"vec": other} for _ in range(5)])
+    row.centroid = _base().tolist()
+    await db_session.commit()
+
+    matched, best, _ = await fe.verify_1to1(db_session, sid, _base().reshape(1, -1))
+    assert matched is True
+    assert best == pytest.approx(1.0, abs=1e-4)

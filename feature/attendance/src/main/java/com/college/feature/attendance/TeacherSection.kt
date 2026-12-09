@@ -263,7 +263,7 @@ internal fun TeacherSection(
             ) {
                 GlassSurface(
                     modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(22.dp)
+                    shape = RoundedCornerShape(28.dp)
                 ) {
                     Row(
                         modifier = Modifier
@@ -290,7 +290,7 @@ internal fun TeacherSection(
 
                 GlassSurface(
                     modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(22.dp)
+                    shape = RoundedCornerShape(28.dp)
                 ) {
                     Row(
                         modifier = Modifier
@@ -327,9 +327,9 @@ internal fun TeacherSection(
             ) {
                 item(key = "audit_roster_header") {
                     GlassSurface(
-                        shape = connectedCardSliceShape(0, totalSlices, 22.dp),
+                        shape = connectedCardSliceShape(0, totalSlices, 28.dp),
                         sliceEdge = connectedSliceEdge(0, totalSlices),
-                        sliceCornerRadius = 22.dp,
+                        sliceCornerRadius = 28.dp,
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Row(
@@ -385,9 +385,9 @@ internal fun TeacherSection(
                     val sliceIndex = index + 1
 
                     GlassSurface(
-                        shape = connectedCardSliceShape(sliceIndex, totalSlices, 22.dp),
+                        shape = connectedCardSliceShape(sliceIndex, totalSlices, 28.dp),
                         sliceEdge = connectedSliceEdge(sliceIndex, totalSlices),
-                        sliceCornerRadius = 22.dp,
+                        sliceCornerRadius = 28.dp,
                         onClick = if (isUnverified) ({
                             view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
                             onVerifyStudent(rec)
@@ -636,7 +636,7 @@ internal fun TeacherSection(
                 enabled = !isCancelling,
                 fillMaxWidth = true,
                 minHeight = 52.dp,
-                shape = RoundedCornerShape(22.dp),
+                shape = RoundedCornerShape(28.dp),
                 glowColor = profileAccentColor(),
                 glowActive = true
             ) {
@@ -812,7 +812,7 @@ private fun ManualAttendanceChecklistView(
         ) {
             GlassSurface(
                 modifier = Modifier.weight(1f),
-                shape = RoundedCornerShape(22.dp)
+                shape = RoundedCornerShape(28.dp)
             ) {
                 Row(
                     modifier = Modifier
@@ -839,7 +839,7 @@ private fun ManualAttendanceChecklistView(
 
             GlassSurface(
                 modifier = Modifier.weight(1f),
-                shape = RoundedCornerShape(22.dp)
+                shape = RoundedCornerShape(28.dp)
             ) {
                 Row(
                     modifier = Modifier
@@ -868,7 +868,7 @@ private fun ManualAttendanceChecklistView(
         if (!errorMessage.isNullOrBlank()) {
             GlassSurface(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(22.dp)
+                shape = RoundedCornerShape(28.dp)
             ) {
                 Row(
                     modifier = Modifier
@@ -923,9 +923,9 @@ private fun ManualAttendanceChecklistView(
                             .onGloballyPositioned { headerWidthPx = it.size.width }
                     ) {
                         GlassSurface(
-                            shape = connectedCardSliceShape(0, totalSlices, 22.dp),
+                            shape = connectedCardSliceShape(0, totalSlices, 28.dp),
                             sliceEdge = connectedSliceEdge(0, totalSlices),
-                            sliceCornerRadius = 22.dp,
+                            sliceCornerRadius = 28.dp,
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Row(
@@ -1017,9 +1017,9 @@ private fun ManualAttendanceChecklistView(
                     val sliceIndex = index + 1
 
                     GlassSurface(
-                        shape = connectedCardSliceShape(sliceIndex, totalSlices, 22.dp),
+                        shape = connectedCardSliceShape(sliceIndex, totalSlices, 28.dp),
                         sliceEdge = connectedSliceEdge(sliceIndex, totalSlices),
-                        sliceCornerRadius = 22.dp,
+                        sliceCornerRadius = 28.dp,
                         onClick = {
                             view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                             onToggleStudent(student.studentId)
@@ -1088,7 +1088,7 @@ private fun ManualAttendanceChecklistView(
                 enabled = roster.isNotEmpty() && !isSaving,
                 fillMaxWidth = true,
                 minHeight = 52.dp,
-                shape = RoundedCornerShape(22.dp),
+                shape = RoundedCornerShape(28.dp),
                 glowColor = profileAccentColor(),
                 glowActive = roster.isNotEmpty() && !isSaving
             ) {

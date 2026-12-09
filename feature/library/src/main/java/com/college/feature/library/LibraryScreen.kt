@@ -35,6 +35,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -62,6 +63,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -92,7 +94,9 @@ import com.college.core.ui.components.AppCardGroup
 import com.college.core.ui.components.GlassDivider
 import com.college.core.ui.components.GlassGlowButton
 import com.college.core.ui.components.GlassSurface
+import com.college.core.ui.components.LocalFrostedBackdropController
 import com.college.core.ui.components.OneUiPressSpring
+import com.college.core.ui.components.recordFrostedScrollBackdrop
 import com.college.core.ui.components.glassButtonTransition
 import com.college.core.ui.components.profileAccentColor
 import com.college.core.ui.components.rememberLatchedPressedState
@@ -246,10 +250,9 @@ fun LibraryScreen(
                         )
                     ) {
                         GlassSurface(
-                            shape = RoundedCornerShape(22.dp),
+                            shape = RoundedCornerShape(28.dp),
                             frosted = true,
                             backdropBlur = true,
-                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.20f)),
                             modifier = Modifier.width(210.dp)
                         ) {
                             Column(modifier = Modifier.fillMaxWidth()) {
@@ -293,9 +296,11 @@ fun LibraryScreen(
 
         @Composable
         fun LibraryBodyColumn(topSpacerHeight: Dp) {
+            val frostedCtrl = LocalFrostedBackdropController.current
             Column(
                 modifier = Modifier
                     .fillMaxSize()
+                    .recordFrostedScrollBackdrop(frostedCtrl)
                     .padding(horizontal = 16.dp)
                     .imePadding()
             ) {
@@ -364,7 +369,7 @@ fun LibraryScreen(
                 // Segmented pill tab switcher
                 if (tabsEnabled.size > 1) {
                     GlassSurface(
-                        shape = RoundedCornerShape(22.dp),
+                        shape = RoundedCornerShape(28.dp),
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(top = 6.dp, bottom = 6.dp)
@@ -521,8 +526,17 @@ private fun CatalogueTabContent(
     viewModel: LibraryViewModel
 ) {
     val books = viewModel.filteredBooks
+    val frostedCtrl = LocalFrostedBackdropController.current
+    val catalogueListState = rememberLazyListState()
+    LaunchedEffect(catalogueListState, frostedCtrl) {
+        if (frostedCtrl == null) return@LaunchedEffect
+        snapshotFlow { catalogueListState.firstVisibleItemIndex to catalogueListState.firstVisibleItemScrollOffset }.collect {
+            frostedCtrl.notifyScrollChanged()
+        }
+    }
 
     LazyColumn(
+        state = catalogueListState,
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(top = 18.dp, bottom = 84.dp)
     ) {
@@ -532,7 +546,7 @@ private fun CatalogueTabContent(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(vertical = 24.dp),
-                    shape = RoundedCornerShape(22.dp)
+                    shape = RoundedCornerShape(28.dp)
                 ) {
                     Box(
                         modifier = Modifier.padding(32.dp),
@@ -625,7 +639,7 @@ private fun StaffInventoryTabContent(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(vertical = 24.dp),
-                    shape = RoundedCornerShape(22.dp)
+                    shape = RoundedCornerShape(28.dp)
                 ) {
                     Box(
                         modifier = Modifier.padding(32.dp),
@@ -722,7 +736,7 @@ private fun DevMaintenanceTabContent(viewModel: LibraryViewModel) {
                         onClick = { viewModel.seedSampleData() },
                         fillMaxWidth = true,
                         minHeight = 44.dp,
-                        shape = RoundedCornerShape(22.dp),
+                        shape = RoundedCornerShape(28.dp),
                         glowColor = profileAccentColor(),
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                         modifier = Modifier.weight(1f)
@@ -738,7 +752,7 @@ private fun DevMaintenanceTabContent(viewModel: LibraryViewModel) {
                         onClick = { viewModel.clearCatalogueCache() },
                         fillMaxWidth = true,
                         minHeight = 44.dp,
-                        shape = RoundedCornerShape(22.dp),
+                        shape = RoundedCornerShape(28.dp),
                         glowColor = AppTheme.colors.dangerRed,
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                         modifier = Modifier.weight(1f)
@@ -854,9 +868,9 @@ private fun BookSliceItem(
     )
 
     GlassSurface(
-        shape = connectedCardSliceShape(index, totalCount, 22.dp),
+        shape = connectedCardSliceShape(index, totalCount, 28.dp),
         sliceEdge = connectedSliceEdge(index, totalCount),
-        sliceCornerRadius = 22.dp,
+        sliceCornerRadius = 28.dp,
         interactionSource = rowInteraction,
         onClick = {
             view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
@@ -1346,10 +1360,9 @@ private fun AddEditBookDialog(
             contentAlignment = Alignment.Center
         ) {
             GlassSurface(
-                shape = RoundedCornerShape(22.dp),
+                shape = RoundedCornerShape(28.dp),
                 frosted = true,
                 backdropBlur = true,
-                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.20f)),
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 24.dp)
@@ -1381,7 +1394,7 @@ private fun AddEditBookDialog(
                         // Barcode scanner trigger at top of intake dialog
                         if (!isEdit) {
                             GlassSurface(
-                                shape = RoundedCornerShape(22.dp),
+                                shape = RoundedCornerShape(28.dp),
                                 nested = true,
                                 onClick = { showBarcodeScanner = true },
                                 border = BorderStroke(1.dp, accent.copy(alpha = 0.55f)),
@@ -1609,7 +1622,7 @@ private fun AddEditBookDialog(
                             },
                             enabled = inputsValid,
                             minHeight = 44.dp,
-                            shape = RoundedCornerShape(22.dp),
+                            shape = RoundedCornerShape(28.dp),
                             glowColor = accent,
                             glowActive = inputsValid,
                             contentPadding = PaddingValues(horizontal = 24.dp, vertical = 10.dp)

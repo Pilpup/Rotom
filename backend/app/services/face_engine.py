@@ -115,13 +115,22 @@ class FaceCapture:
     blur: float = 0.0
     yaw: float = 0.0
     exposure: float = 0.0
+    was_rescued: bool = False
 
     def metadata(self) -> dict:
+        if self.face_px <= 0.0:
+            # Synthetic test / fallback captures do not run YuNet crop quality measurement;
+            # omit unmeasured blur/yaw/exposure placeholders so enrollment filters only inspect real metrics.
+            return {
+                "face_px": 0.0,
+                "was_rescued": bool(self.was_rescued),
+            }
         return {
             "face_px": float(self.face_px),
             "blur": float(self.blur),
             "yaw": float(self.yaw),
             "exposure": float(self.exposure),
+            "was_rescued": bool(self.was_rescued),
         }
 
 
@@ -322,13 +331,16 @@ class FaceMatchingEngine:
                     # Exposure rescue (one bounded attempt): a strongly backlit or dim
                     # frame can sit below the detector's score threshold as a dark
                     # silhouette while a face is genuinely present. Lift local contrast
-                    # once (CLAHE) and re-run the SAME detector.
+                    # once (CLAHE) to locate landmarks, but keep the natural un-stretched
+                    # image available so ArcFace/SFace embeds real skin contrast rather
+                    # than CLAHE artifacts whenever the crop is bright enough to read.
+                    orig_img = img
+                    rescued_img = None
                     was_rescued = False
                     if faces is None or len(faces) == 0:
-                        rescued_img = _rescue_dark_image(img)
+                        rescued_img = _rescue_dark_image(orig_img)
                         faces = run_detection(rescued_img)
                         if faces is not None and len(faces) > 0:
-                            img = rescued_img
                             was_rescued = True
                             logger.info("[FaceEngine] Exposure rescue: face recovered after CLAHE on zero-detection frame")
 
@@ -341,7 +353,10 @@ class FaceMatchingEngine:
 
                 # Align crop (~0.13 ms) under tiny align lock; ORT ArcFace runs lock-free.
                 with self._align_lock:
-                    aligned_face = self.recognizer.alignCrop(img, primary_face)
+                    aligned_face = self.recognizer.alignCrop(orig_img, primary_face)
+                    if was_rescued and rescued_img is not None and float(np.mean(cv2.cvtColor(aligned_face, cv2.COLOR_BGR2GRAY))) < 18.0:
+                        # Near-pitch-black crop has too little dynamic range; keep CLAHE crop.
+                        aligned_face = self.recognizer.alignCrop(rescued_img, primary_face)
                     if self.ort_arcface_session is None:
                         feature = self.recognizer.feature(aligned_face)
                     else:
@@ -366,6 +381,7 @@ class FaceMatchingEngine:
                     blur=float(cv2.Laplacian(gray, cv2.CV_64F).var()),
                     yaw=float(yaw_proxy),
                     exposure=float(np.mean(gray)),
+                    was_rescued=was_rescued,
                 )
             else:
                 gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)

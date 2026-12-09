@@ -45,6 +45,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -66,6 +67,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -98,6 +100,7 @@ import com.college.core.ui.components.AppSearchPill
 import com.college.core.ui.components.GlassDropdownField
 import com.college.core.ui.components.GlassGlowButton
 import com.college.core.ui.components.GlassSurface
+import com.college.core.ui.components.LocalFrostedBackdropController
 import com.college.core.ui.components.OneUiPressSpring
 import com.college.core.ui.components.appTextFieldColors
 import com.college.core.ui.components.connectedCardSliceShape
@@ -105,6 +108,7 @@ import com.college.core.ui.components.connectedSliceEdge
 import com.college.core.ui.components.glassStatusAccent
 import com.college.core.ui.components.oneUiSpringClickable
 import com.college.core.ui.components.profileAccentColor
+import com.college.core.ui.components.recordFrostedScrollBackdrop
 import com.college.core.ui.components.rememberLatchedPressedState
 import com.college.core.ui.components.verticalEdgeFade
 import com.college.core.ui.theme.AppTheme
@@ -547,7 +551,7 @@ private fun TeacherStudentClassPicker(
                 enabled = canProceed,
                 fillMaxWidth = true,
                 minHeight = 52.dp,
-                shape = RoundedCornerShape(22.dp),
+                shape = RoundedCornerShape(28.dp),
                 glowColor = accent,
                 glowActive = canProceed,
                 modifier = Modifier.weight(1f)
@@ -825,7 +829,7 @@ internal fun SavedListCardContent(
     val subtitle = formatSavedListSubtitle(listItem)
 
     GlassSurface(
-        shape = RoundedCornerShape(22.dp),
+        shape = RoundedCornerShape(28.dp),
         border = if (isMergeTarget) BorderStroke(1.5.dp, accent.copy(alpha = 0.85f)) else null,
         onClick = if (interactive) onClick else null,
         modifier = modifier.fillMaxWidth()
@@ -889,10 +893,9 @@ private fun StudentListNameDialog(
         com.college.core.ui.components.DialogDimEffect(0.28f)
 
         GlassSurface(
-            shape = RoundedCornerShape(26.dp),
+            shape = RoundedCornerShape(28.dp),
             frosted = true,
             backdropBlur = true,
-            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.20f)),
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 24.dp)
@@ -994,11 +997,21 @@ private fun TeacherStudentChecklistView(
     }
     val isSortActive = sortOption != TeacherStudentSortOption.ROLL_ASC
     val skeletonPulse = if (isLoading && students.isEmpty()) rememberStudentSkeletonPulse() else 0f
+    val frostedCtrl = LocalFrostedBackdropController.current
+    val checklistListState = rememberLazyListState()
+    LaunchedEffect(checklistListState, frostedCtrl) {
+        if (frostedCtrl == null) return@LaunchedEffect
+        snapshotFlow { checklistListState.firstVisibleItemIndex to checklistListState.firstVisibleItemScrollOffset }.collect {
+            frostedCtrl.notifyScrollChanged()
+        }
+    }
 
     Box(modifier = Modifier.fillMaxSize()) {
         LazyColumn(
+            state = checklistListState,
             modifier = Modifier
                 .fillMaxSize()
+                .recordFrostedScrollBackdrop(frostedCtrl)
                 .verticalEdgeFade(topEdgeHeight = 16.dp, bottomEdgeHeight = 56.dp),
             contentPadding = PaddingValues(top = 8.dp, bottom = 84.dp)
         ) {
@@ -1080,7 +1093,7 @@ private fun TeacherStudentChecklistView(
             } else if (!errorMessage.isNullOrBlank() && students.isEmpty()) {
                 item(key = "checklist_error") {
                     GlassSurface(
-                        shape = RoundedCornerShape(22.dp),
+                        shape = RoundedCornerShape(28.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(
@@ -1112,7 +1125,7 @@ private fun TeacherStudentChecklistView(
             } else if (orderedStudents.isEmpty()) {
                 item(key = "checklist_empty") {
                     GlassSurface(
-                        shape = RoundedCornerShape(22.dp),
+                        shape = RoundedCornerShape(28.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Box(
@@ -1150,9 +1163,9 @@ private fun TeacherStudentChecklistView(
                         }
 
                         GlassSurface(
-                            shape = connectedCardSliceShape(index, orderedStudents.size, 22.dp),
+                            shape = connectedCardSliceShape(index, orderedStudents.size, 28.dp),
                             sliceEdge = connectedSliceEdge(index, orderedStudents.size),
-                            sliceCornerRadius = 22.dp,
+                            sliceCornerRadius = 28.dp,
                             onClick = {
                                 view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                                 onToggleStudentTick(student.studentId)
@@ -1227,9 +1240,9 @@ private fun TeacherStudentChecklistView(
                         }
                     } else {
                         GlassSurface(
-                            shape = connectedCardSliceShape(index, orderedStudents.size, 22.dp),
+                            shape = connectedCardSliceShape(index, orderedStudents.size, 28.dp),
                             sliceEdge = connectedSliceEdge(index, orderedStudents.size),
-                            sliceCornerRadius = 22.dp,
+                            sliceCornerRadius = 28.dp,
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Column(modifier = Modifier.fillMaxWidth()) {
@@ -1386,11 +1399,21 @@ private fun TeacherStudentRosterList(
 
     val isSortActive = sortOption != TeacherStudentSortOption.ROLL_ASC
     val skeletonPulse = if (isLoading && students.isEmpty()) rememberStudentSkeletonPulse() else 0f
+    val frostedCtrl = LocalFrostedBackdropController.current
+    val rosterListState = rememberLazyListState()
+    LaunchedEffect(rosterListState, frostedCtrl) {
+        if (frostedCtrl == null) return@LaunchedEffect
+        snapshotFlow { rosterListState.firstVisibleItemIndex to rosterListState.firstVisibleItemScrollOffset }.collect {
+            frostedCtrl.notifyScrollChanged()
+        }
+    }
 
     Box(modifier = Modifier.fillMaxSize()) {
         LazyColumn(
+            state = rosterListState,
             modifier = Modifier
                 .fillMaxSize()
+                .recordFrostedScrollBackdrop(frostedCtrl)
                 .verticalEdgeFade(topEdgeHeight = 16.dp, bottomEdgeHeight = 56.dp),
             contentPadding = PaddingValues(top = 8.dp, bottom = 84.dp)
         ) {
@@ -1423,7 +1446,7 @@ private fun TeacherStudentRosterList(
             } else if (!errorMessage.isNullOrBlank() && students.isEmpty()) {
                 item(key = "students_error") {
                     GlassSurface(
-                        shape = RoundedCornerShape(22.dp),
+                        shape = RoundedCornerShape(28.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(
@@ -1455,7 +1478,7 @@ private fun TeacherStudentRosterList(
             } else if (filteredSorted.isEmpty()) {
                 item(key = "students_empty") {
                     GlassSurface(
-                        shape = RoundedCornerShape(22.dp),
+                        shape = RoundedCornerShape(28.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Box(
@@ -1493,9 +1516,9 @@ private fun TeacherStudentRosterList(
                     )
 
                     GlassSurface(
-                        shape = connectedCardSliceShape(index, filteredSorted.size, 22.dp),
+                        shape = connectedCardSliceShape(index, filteredSorted.size, 28.dp),
                         sliceEdge = connectedSliceEdge(index, filteredSorted.size),
-                        sliceCornerRadius = 22.dp,
+                        sliceCornerRadius = 28.dp,
                         interactionSource = rowInteraction,
                         onClick = {
                             view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
@@ -1654,9 +1677,9 @@ private fun TeacherStudentSkeletonRow(
         else -> 0.56f
     }
     GlassSurface(
-        shape = connectedCardSliceShape(index, totalCount, 22.dp),
+        shape = connectedCardSliceShape(index, totalCount, 28.dp),
         sliceEdge = connectedSliceEdge(index, totalCount),
-        sliceCornerRadius = 22.dp,
+        sliceCornerRadius = 28.dp,
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
@@ -1736,10 +1759,9 @@ private fun TeacherStudentSortDialog(
         com.college.core.ui.components.DialogDimEffect(0.28f)
 
         GlassSurface(
-            shape = RoundedCornerShape(26.dp),
+            shape = RoundedCornerShape(28.dp),
             frosted = true,
             backdropBlur = true,
-            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.20f)),
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 20.dp)
@@ -1761,9 +1783,9 @@ private fun TeacherStudentSortDialog(
                     options.forEachIndexed { index, opt ->
                         val isActive = opt == selectedOption
                         GlassSurface(
-                            shape = connectedCardSliceShape(index, options.size, 22.dp),
+                            shape = connectedCardSliceShape(index, options.size, 28.dp),
                             sliceEdge = connectedSliceEdge(index, options.size),
-                            sliceCornerRadius = 22.dp,
+                            sliceCornerRadius = 28.dp,
                             nested = true,
                             onClick = { onSelect(opt) },
                             modifier = Modifier.fillMaxWidth()

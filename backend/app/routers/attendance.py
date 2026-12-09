@@ -1813,7 +1813,10 @@ async def submit_student_neighbors(
         # Single FaceEnrollment load per check-in + strict pre-inference release
         # of the DB pool connection so queued inference never holds asyncpg slots.
         enrollment_row = await face_enrollment.load_enrollment(db, user_id)
-        enrollment_profile = face_enrollment.snapshot_verification_profile(enrollment_row)
+        enrollment_profile = face_enrollment.snapshot_verification_profile(
+            enrollment_row,
+            expected_dim=face_registry.engine.embed_dim,
+        )
         await db.commit()
 
         clean_b64 = (payload.face_image_base64 or "").strip()
@@ -1845,12 +1848,15 @@ async def submit_student_neighbors(
 
         if enrollment_profile is not None:
             # Closed-set 1:1 path runs strictly on snapshotted vectors (no extra DB query).
-            ref_vecs, student_threshold = enrollment_profile
+            ref_vecs, student_threshold, centroid_vec = enrollment_profile
             matched, best_sim, student_threshold = face_enrollment.verify_1to1_vectors(
-                ref_vecs, student_threshold, live_embedding
+                ref_vecs, student_threshold, live_embedding, centroid=centroid_vec
             )
             if matched:
-                adapt_gate = face_enrollment.adaptation_gate(student_threshold)
+                adapt_gate = face_enrollment.adaptation_gate(
+                    student_threshold,
+                    vec_dim=face_registry.engine.embed_dim,
+                )
                 if best_sim >= adapt_gate:
                     await face_enrollment.harvest(
                         db, user_id, live_embedding, meta=capture_meta, row=enrollment_row
@@ -1863,10 +1869,25 @@ async def submit_student_neighbors(
                     passed=True,
                 )
             else:
+                m_blur = float(capture_meta.get("blur", 0.0) or 0.0)
+                m_yaw = float(capture_meta.get("yaw", 0.0) or 0.0)
+                m_exp = float(capture_meta.get("exposure", 0.0) or 0.0)
+                m_rescued = bool(capture_meta.get("was_rescued", False))
+                diag = (
+                    f"sim {best_sim:.3f}, gate {student_threshold:.3f} | "
+                    f"{face_registry.engine.head}/{face_registry.engine.embed_dim}d "
+                    f"blur={m_blur:.0f} yaw={m_yaw:.2f} exp={m_exp:.0f} rescued={m_rescued}"
+                )
+                logger.warning(
+                    "[Face1to1Mismatch] session=%s student=%s %s",
+                    session_uuid,
+                    user_id,
+                    diag,
+                )
                 await _record_proxy_violation(
                     db=db, session_id=session_uuid, device_id=student_key,
                     status="IDENTITY_MISMATCH_REVIEW", verification_method="FACE_1TO1_MISMATCH",
-                    remarks=f"1:1 face mismatch vs enrolled reference (sim {best_sim:.3f}, gate {student_threshold:.3f}) — held for teacher review",
+                    remarks=f"1:1 face mismatch vs enrolled reference ({diag}) — held for teacher review",
                     student_id=user_id, reported_neighbors=normalized_neighbors,
                 )
                 await _commit_proxy_violation(db)
@@ -1874,7 +1895,7 @@ async def submit_student_neighbors(
                     is_duplicate=False,
                     has_human_face=True,
                     similarity_score=best_sim,
-                    remarks=f"1:1 IDENTITY MISMATCH vs enrolled reference (sim {best_sim:.3f}, gate {student_threshold:.3f}) — held for teacher review",
+                    remarks=f"1:1 IDENTITY MISMATCH vs enrolled reference ({diag}) — held for teacher review",
                     passed=False,
                 )
         else:
@@ -2887,10 +2908,59 @@ async def override_attendance_record(
     # passing game_score (the schema whitelist at RecordOverrideRequest bounds
     # what can be stamped). Counters are recomputed from durable rows (the
     # helper flushes) so the dashboard reflects the override immediately.
+    # Self-heal poisoned or drifted templates when an instructor manually verifies
+    # an IDENTITY_MISMATCH_REVIEW student in person: clearing the stored refs puts
+    # the student back onto open-set duplicate-checked re-enrollment without ever
+    # ingesting a potentially suspect/low-quality flagged photo vector.
+    if (
+        record_obj.pre_override_status == "IDENTITY_MISMATCH_REVIEW"
+        and payload.status == "VERIFIED"
+        and record_obj.student_id is not None
+    ):
+        if await face_enrollment.reset_enrollment(db, record_obj.student_id):
+            logger.info(
+                "[FaceEnrollment] Reset poisoned/stale enrollment for student=%s after instructor verified record=%s",
+                record_obj.student_id,
+                record_obj.id,
+            )
+
     await _recompute_session_counters(session_obj, db)
     await db.commit()
     await db.refresh(record_obj)
     return record_obj
+
+
+# Explicitly reset a student's passive face enrollment so clean check-ins rebuild it
+@router.post("/students/{student_id}/face-enrollment/reset")
+async def reset_student_face_enrollment(
+    student_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_teacher),
+):
+    college = await get_college_for_user(db, current_user)
+    target = (
+        await db.execute(select(User).where(User.id == student_id))
+    ).scalars().first()
+    if target is None:
+        raise HTTPException(status_code=404, detail="Student not found")
+    if target.college_id is not None and target.college_id != college.id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Student belongs to another college",
+        )
+    cleared = await face_enrollment.reset_enrollment(db, student_id)
+    await db.commit()
+    if cleared:
+        logger.info(
+            "[FaceEnrollment] Manual enrollment reset for student=%s by user=%s",
+            student_id,
+            current_user.id,
+        )
+    return {
+        "status": "reset" if cleared else "none",
+        "student_id": str(student_id),
+        "cleared": cleared,
+    }
 
 
 # Verify human face presence in diagnostic image

@@ -282,7 +282,7 @@ internal fun TakeAttendanceSelectionView(
         if (cloudStatusMessage != null || isCloudSyncing) {
             GlassSurface(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(22.dp)
+                shape = RoundedCornerShape(28.dp)
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
@@ -348,7 +348,7 @@ internal fun TakeAttendanceSelectionView(
                 enabled = canStart,
                 fillMaxWidth = true,
                 minHeight = 52.dp,
-                shape = RoundedCornerShape(22.dp),
+                shape = RoundedCornerShape(28.dp),
                 glowColor = profileAccentColor(),
                 glowActive = canStart,
                 modifier = Modifier.weight(1f)

@@ -485,7 +485,7 @@ fun LeaveApplicationForm(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         GlassSurface(
-            shape = RoundedCornerShape(22.dp),
+            shape = RoundedCornerShape(28.dp),
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(
@@ -566,7 +566,7 @@ fun LeaveApplicationForm(
 
                 // --- Applicant reason (required) ---------------------------------
                 GlassSurface(
-                    shape = RoundedCornerShape(22.dp),
+                    shape = RoundedCornerShape(28.dp),
                     border = if (reasonError != null) {
                         BorderStroke(1.dp, AppTheme.colors.dangerRed.copy(alpha = 0.7f))
                     } else null,
@@ -750,7 +750,7 @@ fun LeaveApplicationForm(
                         enabled = canSubmit,
                         fillMaxWidth = true,
                         minHeight = 46.dp,
-                        shape = RoundedCornerShape(22.dp),
+                        shape = RoundedCornerShape(28.dp),
                         glowColor = if (isSubmitting) AppTheme.colors.accentOrange else profileAccentColor(),
                         glowActive = canSubmit || isSubmitting,
                         modifier = Modifier.weight(1f)
@@ -901,9 +901,8 @@ internal fun LeaveAttachmentActionRow(
                 contentAlignment = Alignment.Center
             ) {
                 GlassSurface(
-                    shape = RoundedCornerShape(20.dp),
+                    shape = RoundedCornerShape(26.dp),
                     frosted = true,
-                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.2f)),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Image(
@@ -1282,7 +1281,7 @@ internal fun LeaveHistoryCardContent(
     }
 
     GlassSurface(
-        shape = RoundedCornerShape(22.dp),
+        shape = RoundedCornerShape(28.dp),
         onClick = if (interactive) {
             { detailsExpanded = !detailsExpanded }
         } else null,
@@ -1502,7 +1501,7 @@ internal fun LeaveStatusBadge(status: String) {
 @Composable
 private fun LeaveSkeletonCard(alpha: Float) {
     GlassSurface(
-        shape = RoundedCornerShape(22.dp),
+        shape = RoundedCornerShape(28.dp),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1708,10 +1707,9 @@ fun LeaveReviewDialog(
             contentAlignment = Alignment.Center
         ) {
             GlassSurface(
-                shape = RoundedCornerShape(22.dp),
+                shape = RoundedCornerShape(28.dp),
                 frosted = true,
                 backdropBlur = true,
-                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.20f)),
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp)
@@ -1724,7 +1722,7 @@ fun LeaveReviewDialog(
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(if (isDark) Color(0xFF0A0E1A).copy(alpha = 0.24f) else Color.Black.copy(alpha = 0.22f))
-                        .padding(22.dp),
+                        .padding(28.dp),
                     verticalArrangement = Arrangement.spacedBy(16.dp)
                 ) {
                 // Formal recipient salutation (clean white lettering throughout)
@@ -1822,7 +1820,7 @@ fun LeaveReviewDialog(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(top = 4.dp),
-                            shape = RoundedCornerShape(22.dp),
+                            shape = RoundedCornerShape(28.dp),
                             label = { Text("Reason") },
                             minLines = 2,
                             maxLines = 4,
@@ -1849,7 +1847,7 @@ fun LeaveReviewDialog(
                             modifier = Modifier
                                 .defaultMinSize(minWidth = 76.dp)
                                 .height(44.dp)
-                                .clip(RoundedCornerShape(22.dp))
+                                .clip(RoundedCornerShape(28.dp))
                                 .clickable(enabled = !isReviewing) {
                                     showRejectFeedback = !showRejectFeedback
                                 }
@@ -1882,7 +1880,7 @@ fun LeaveReviewDialog(
                             enabled = if (showRejectFeedback) canConfirmReject else !isReviewing,
                             minWidth = 116.dp,
                             minHeight = 44.dp,
-                            shape = RoundedCornerShape(22.dp),
+                            shape = RoundedCornerShape(28.dp),
                             glowColor = if (showRejectFeedback) colors.dangerRed else accent,
                             glowActive = if (showRejectFeedback) (canConfirmReject || isReviewing) else true,
                             contentPadding = PaddingValues(horizontal = 24.dp, vertical = 10.dp)

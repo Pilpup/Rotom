@@ -39,7 +39,9 @@ import com.college.core.model.SessionState
 import com.college.core.network.SessionManager
 import com.college.core.ui.components.AnimatedProfileBackground
 import com.college.core.ui.components.BackgroundEngine
+import com.college.core.ui.components.FrostedBackdropController
 import com.college.core.ui.components.LocalBackgroundEngine
+import com.college.core.ui.components.LocalFrostedBackdropController
 import com.college.core.ui.components.LocalProfilePalette
 import com.college.core.ui.theme.AppTheme
 import com.college.core.ui.theme.CollegeAppTheme
@@ -263,9 +265,11 @@ class MainActivity : ComponentActivity() {
                 val palette = (sessionState as? SessionState.Authenticated)?.user?.profilePalette
                     ?: DefaultProfilePalette
                 val backgroundEngine = remember { BackgroundEngine() }
+                val frostedBackdropController = remember { FrostedBackdropController() }
                 CompositionLocalProvider(
                     LocalProfilePalette provides palette,
-                    LocalBackgroundEngine provides backgroundEngine
+                    LocalBackgroundEngine provides backgroundEngine,
+                    LocalFrostedBackdropController provides frostedBackdropController
                 ) {
                     Box(modifier = Modifier.fillMaxSize()) {
                         AnimatedProfileBackground(

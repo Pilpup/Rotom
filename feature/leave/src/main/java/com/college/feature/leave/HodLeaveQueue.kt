@@ -167,7 +167,7 @@ fun HodLeaveRequestsView(
                 val ok = message.contains("approved", true) || message.contains("rejected", true)
                 val tone = if (ok) AppTheme.colors.successGreen else AppTheme.colors.dangerRed
                 GlassSurface(
-                    shape = RoundedCornerShape(22.dp),
+                    shape = RoundedCornerShape(28.dp),
                     border = BorderStroke(1.dp, tone.copy(alpha = 0.45f)),
                     modifier = Modifier
                         .fillMaxWidth()
@@ -191,7 +191,7 @@ fun HodLeaveRequestsView(
         } else if (visibleApplications.isEmpty()) {
             item(key = "hod_leave_empty") {
                 GlassSurface(
-                    shape = RoundedCornerShape(22.dp),
+                    shape = RoundedCornerShape(28.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(
@@ -245,9 +245,9 @@ fun HodLeaveRequestsView(
 @Composable
 private fun HodLeaveSkeletonRow(index: Int, totalCount: Int, pulse: Float) {
     GlassSurface(
-        shape = connectedCardSliceShape(index, totalCount, 22.dp),
+        shape = connectedCardSliceShape(index, totalCount, 28.dp),
         sliceEdge = connectedSliceEdge(index, totalCount),
-        sliceCornerRadius = 22.dp,
+        sliceCornerRadius = 28.dp,
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
@@ -287,9 +287,9 @@ private fun DepartmentLeavePreviewRow(
     }
 
     GlassSurface(
-        shape = connectedCardSliceShape(index, totalCount, 22.dp),
+        shape = connectedCardSliceShape(index, totalCount, 28.dp),
         sliceEdge = connectedSliceEdge(index, totalCount),
-        sliceCornerRadius = 22.dp,
+        sliceCornerRadius = 28.dp,
         onClick = onClick,
         modifier = Modifier.fillMaxWidth()
     ) {

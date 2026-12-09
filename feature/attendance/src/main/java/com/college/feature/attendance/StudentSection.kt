@@ -570,7 +570,7 @@ internal fun StudentSection(
                                 )
                             }
 
-                            val rulesShape = RoundedCornerShape(22.dp)
+                            val rulesShape = RoundedCornerShape(28.dp)
                             GlassSurface(
                                 shape = rulesShape,
                                 modifier = Modifier
