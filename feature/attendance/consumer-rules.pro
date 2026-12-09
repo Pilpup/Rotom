@@ -7,3 +7,8 @@
 
 # Keep CameraX analyzer interfaces and callbacks intact
 -keep class androidx.camera.core.** { *; }
+
+# Keep bundled ML Kit Vision & Face Detection entrypoints and Task wrappers
+-keep class com.google.mlkit.vision.face.** { *; }
+-keep class com.google.mlkit.vision.common.** { *; }
+-dontwarn com.google.mlkit.**

@@ -57,6 +57,8 @@ import com.college.core.ui.components.verticalEdgeFade
 import com.college.feature.attendance.network.AttendanceRecordItem
 import com.college.feature.attendance.network.AttendanceSessionResponse
 import com.college.feature.attendance.network.CourseResponse
+import com.college.feature.attendance.network.FlaggedMismatchItem
+import com.college.feature.attendance.network.FlaggedPairItem
 import com.college.feature.attendance.network.RosterStudentItem
 import com.college.feature.attendance.network.SavedStudentList
 import com.college.feature.attendance.network.StudentHeatmapResponse
@@ -153,6 +155,8 @@ internal fun TeacherSection(
     isSessionActive: Boolean,
     remainingSeconds: Int,
     finalizedRecords: List<AttendanceRecordItem>,
+    flaggedPairs: List<FlaggedPairItem> = emptyList(),
+    flaggedMismatches: List<FlaggedMismatchItem> = emptyList(),
     isCloudSyncing: Boolean,
     isCancelling: Boolean = false,
     cloudStatusMessage: String?,
@@ -219,6 +223,16 @@ internal fun TeacherSection(
     val scrollState = rememberScrollState()
     val scope = rememberCoroutineScope()
     val view = LocalView.current
+    var activeFaceEvidence by remember { mutableStateOf<FaceEvidence?>(null) }
+
+    activeFaceEvidence?.let { ev ->
+        FaceEvidenceDialog(
+            evidence = ev,
+            allRecords = finalizedRecords,
+            onVerifyStudent = onVerifyStudent,
+            onDismiss = { activeFaceEvidence = null }
+        )
+    }
 
     LaunchedEffect(finalizedRecords.isNotEmpty()) {
         if (finalizedRecords.isNotEmpty()) {
@@ -373,6 +387,26 @@ internal fun TeacherSection(
                 ) { index, rec ->
                     val status = getRecordAuditStatus(rec)
                     val isUnverified = status == "Unverified"
+                    val faceEvidence: FaceEvidence? = remember(rec, flaggedPairs, flaggedMismatches) {
+                        resolveRecordFaceEvidence(rec, flaggedPairs, flaggedMismatches)
+                    }
+                    val hasFaceEvidence = faceEvidence != null
+                    val isFaceDuplicate = faceEvidence is FaceEvidence.DuplicatePair
+                    val rowOnClick: (() -> Unit)? = when {
+                        faceEvidence != null -> {
+                            {
+                                view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                activeFaceEvidence = faceEvidence
+                            }
+                        }
+                        isUnverified -> {
+                            {
+                                view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                                onVerifyStudent(rec)
+                            }
+                        }
+                        else -> null
+                    }
                     val statusColor = when (status) {
                         "Present" -> AppTheme.colors.successGreen
                         "Absent" -> AppTheme.colors.dangerRed
@@ -388,11 +422,8 @@ internal fun TeacherSection(
                         shape = connectedCardSliceShape(sliceIndex, totalSlices, 28.dp),
                         sliceEdge = connectedSliceEdge(sliceIndex, totalSlices),
                         sliceCornerRadius = 28.dp,
-                        onClick = if (isUnverified) ({
-                            view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-                            onVerifyStudent(rec)
-                        }) else null,
-                        enabled = isUnverified,
+                        onClick = rowOnClick,
+                        enabled = hasFaceEvidence || isUnverified,
                         modifier = Modifier
                             .fillMaxWidth()
                             .animateItemPlacement()
@@ -436,6 +467,10 @@ internal fun TeacherSection(
                                     color = AppTheme.colors.textPrimary,
                                     modifier = Modifier.weight(1f)
                                 )
+
+                                if (hasFaceEvidence) {
+                                    MinimalFaceFlagChip(isDuplicate = isFaceDuplicate)
+                                }
                             }
                         }
                     }
@@ -672,6 +707,8 @@ internal fun TeacherSection(
         SessionDetailScreen(
             session = selectedSessionForDetails,
             isLoadingDetails = isLoadingSessionDetails,
+            flaggedPairs = flaggedPairs,
+            flaggedMismatches = flaggedMismatches,
             onExportAttendance = onExportAttendance
         )
     } else {

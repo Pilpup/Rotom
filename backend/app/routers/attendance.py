@@ -1805,7 +1805,7 @@ async def submit_student_neighbors(
     challenge_score = payload.game_score
 
     face_check_result = None
-    if payload.face_image_base64 or raw_face_bytes:
+    if payload.face_image_base64 or payload.face_image_backup_base64 or raw_face_bytes:
         raw_roll = user_roll or student_key
         cluster_peers = set(normalized_close)
         cluster_peers.update(normalized_neighbors)
@@ -1819,23 +1819,39 @@ async def submit_student_neighbors(
         )
         await db.commit()
 
-        clean_b64 = (payload.face_image_base64 or "").strip()
-        if "," in clean_b64:
-            clean_b64 = clean_b64.split(",", 1)[1].strip()
-        try:
-            decode_bytes = raw_face_bytes if raw_face_bytes is not None else base64.b64decode(clean_b64)
-        except Exception as decode_err:
-            decode_bytes = None
-            has_face, live_embedding, face_remark = False, None, f"Failed to decode face image: {decode_err}"
-            capture_meta = {}
-        else:
-            capture = await asyncio.to_thread(
-                face_registry.engine.extract_capture, decode_bytes
+        async def _extract_capture_input(raw_bytes_arg, b64_arg):
+            clean = (b64_arg or "").strip()
+            if "," in clean:
+                clean = clean.split(",", 1)[1].strip()
+            try:
+                img_bytes = raw_bytes_arg if raw_bytes_arg is not None else base64.b64decode(clean)
+            except Exception as decode_err:
+                return None, False, None, f"Failed to decode face image: {decode_err}", {}
+            cap = await asyncio.to_thread(face_registry.engine.extract_capture, img_bytes)
+            return img_bytes, cap.has_face, cap.embedding, cap.remark, cap.metadata()
+
+        backup_evaluated = False
+        if raw_face_bytes is not None or payload.face_image_base64:
+            decode_bytes, has_face, live_embedding, face_remark, capture_meta = await _extract_capture_input(
+                raw_face_bytes, payload.face_image_base64
             )
-            has_face = capture.has_face
-            live_embedding = capture.embedding
-            face_remark = capture.remark
-            capture_meta = capture.metadata()
+        else:
+            backup_evaluated = True
+            decode_bytes, has_face, live_embedding, face_remark, capture_meta = await _extract_capture_input(
+                None, payload.face_image_backup_base64
+            )
+
+        # Lazy rescue for NO_FACE_DETECTED: only decode backup if primary failed face detection
+        if (not has_face or live_embedding is None) and payload.face_image_backup_base64 and not backup_evaluated:
+            backup_evaluated = True
+            b_bytes, b_has_face, b_emb, b_remark, b_meta = await _extract_capture_input(
+                None, payload.face_image_backup_base64
+            )
+            if b_has_face and b_emb is not None:
+                decode_bytes, has_face, live_embedding, face_remark, capture_meta = (
+                    b_bytes, b_has_face, b_emb, b_remark, b_meta
+                )
+
         if not has_face or live_embedding is None:
             await _record_proxy_violation(
                 db=db, session_id=session_uuid, device_id=student_key,
@@ -1852,6 +1868,24 @@ async def submit_student_neighbors(
             matched, best_sim, student_threshold = face_enrollment.verify_1to1_vectors(
                 ref_vecs, student_threshold, live_embedding, centroid=centroid_vec
             )
+            used_backup_rescue = False
+            # Lazy rescue on 1:1 mismatch: evaluate diverse backup shot in the same HTTP request
+            if not matched and payload.face_image_backup_base64 and not backup_evaluated:
+                backup_evaluated = True
+                b_bytes, b_has_face, b_emb, _, b_meta = await _extract_capture_input(
+                    None, payload.face_image_backup_base64
+                )
+                if b_has_face and b_emb is not None:
+                    b_matched, b_sim, _ = face_enrollment.verify_1to1_vectors(
+                        ref_vecs, student_threshold, b_emb, centroid=centroid_vec
+                    )
+                    if b_matched or b_sim > best_sim:
+                        matched = b_matched
+                        best_sim = b_sim
+                        live_embedding = b_emb
+                        capture_meta = b_meta
+                        decode_bytes = b_bytes
+                        used_backup_rescue = b_matched
             if matched:
                 adapt_gate = face_enrollment.adaptation_gate(
                     student_threshold,
@@ -1861,11 +1895,12 @@ async def submit_student_neighbors(
                     await face_enrollment.harvest(
                         db, user_id, live_embedding, meta=capture_meta, row=enrollment_row
                     )
+                rescue_note = " via backup frame" if used_backup_rescue else ""
                 face_check_result = FaceCheckResult(
                     is_duplicate=False,
                     has_human_face=True,
                     similarity_score=best_sim,
-                    remarks=f"1:1 FACE VERIFIED against enrolled reference (similarity: {best_sim:.3f}, gate: {student_threshold:.3f})",
+                    remarks=f"1:1 FACE VERIFIED{rescue_note} against enrolled reference (similarity: {best_sim:.3f}, gate: {student_threshold:.3f})",
                     passed=True,
                 )
             else:
@@ -1883,6 +1918,15 @@ async def submit_student_neighbors(
                     session_uuid,
                     user_id,
                     diag,
+                )
+                face_registry.record_mismatch(
+                    session_id=str(session_uuid),
+                    student_key=student_key,
+                    roll_number=raw_roll,
+                    raw_bytes=decode_bytes,
+                    similarity_score=best_sim,
+                    threshold=student_threshold,
+                    remarks=diag,
                 )
                 await _record_proxy_violation(
                     db=db, session_id=session_uuid, device_id=student_key,
@@ -2856,10 +2900,12 @@ async def get_flagged_faces(
         )
 
     flagged = face_registry.get_flagged_pairs(str(session_obj.id))
+    mismatches = face_registry.get_flagged_mismatches(str(session_obj.id))
     return {
         "session_id": str(session_obj.id),
-        "count": len(flagged),
+        "count": len(flagged) + len(mismatches),
         "flagged_pairs": flagged,
+        "flagged_mismatches": mismatches,
     }
 
 

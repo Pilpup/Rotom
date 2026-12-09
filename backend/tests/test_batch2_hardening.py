@@ -93,6 +93,7 @@ def test_face_engine_landmarks_rlock_and_json_image_b_b64():
     assert res_b.is_duplicate
     pairs = reg.get_flagged_pairs("live-sess")
     assert len(pairs) == 1
+    assert pairs[0]["image_a_b64"] == b64_a
     assert pairs[0]["image_b_b64"] == b64_b
 
 

@@ -29,26 +29,36 @@ object FaceImageProcessor {
         return try {
             val width = originalBitmap.width
             val height = originalBitmap.height
-            val squareDimension = min(width, height)
-            val cropX = (width - squareDimension) / 2
-            val cropY = (height - squareDimension) / 2
+
+            val rawCrop = candidate.normalizedFaceRect?.let { normFace ->
+                val (uW, uH) = FaceCaptureGeometry.uprightSize(width, height, candidate.rotationDegrees)
+                val uprightCrop = FaceCaptureGeometry.computeFaceCenteredUprightCrop(normFace, uW, uH)
+                FaceCaptureGeometry.uprightRectToRaw(uprightCrop, width, height, candidate.rotationDegrees)
+            }
+
+            val (cropX, cropY, cropW, cropH) = if (rawCrop != null && rawCrop.width >= 32 && rawCrop.height >= 32) {
+                intArrayOf(rawCrop.left, rawCrop.top, rawCrop.width, rawCrop.height)
+            } else {
+                val squareDimension = min(width, height)
+                intArrayOf((width - squareDimension) / 2, (height - squareDimension) / 2, squareDimension, squareDimension)
+            }
 
             // Single composite matrix: crops, rotates, and downscales in one operation
             val matrix = Matrix().apply {
                 if (candidate.rotationDegrees != 0) {
                     postRotate(candidate.rotationDegrees.toFloat())
                 }
-                val scale = TARGET_DIMENSION.toFloat() / squareDimension.toFloat()
+                val scale = TARGET_DIMENSION.toFloat() / min(cropW, cropH).toFloat()
                 postScale(scale, scale)
             }
 
-            // Directly produces the 224x224 target bitmap, eliminating intermediate allocations
+            // Directly produces the 320x320 target bitmap, eliminating intermediate allocations
             processedBitmap = Bitmap.createBitmap(
                 originalBitmap,
                 cropX,
                 cropY,
-                squareDimension,
-                squareDimension,
+                cropW,
+                cropH,
                 matrix,
                 true
             )

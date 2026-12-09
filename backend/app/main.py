@@ -545,5 +545,12 @@ app.include_router(leave.router, prefix=settings.API_V1_STR)
 # Health check probe for container platforms and load balancers
 @app.get("/health", tags=["System"])
 async def health_check():
-    return {"status": "ok", "env": settings.APP_ENV}
+    from app.services.face_engine import face_registry
+
+    return {
+        "status": "ok",
+        "env": settings.APP_ENV,
+        "face_head": face_registry.engine.head,
+        "face_dim": face_registry.engine.embed_dim,
+    }
 

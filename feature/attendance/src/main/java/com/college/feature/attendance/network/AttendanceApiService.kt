@@ -96,6 +96,11 @@ interface AttendanceApiService {
         @Path("sessionId") sessionId: String
     ): Response<AttendanceSessionResponse>
 
+    @GET("api/v1/attendance/sessions/{sessionId}/flagged-faces")
+    suspend fun getFlaggedFaces(
+        @Path("sessionId") sessionId: String
+    ): Response<FlaggedFacesResponse>
+
     @PATCH("api/v1/attendance/records/{recordId}/override")
     suspend fun overrideRecord(
         @Path("recordId") recordId: String,

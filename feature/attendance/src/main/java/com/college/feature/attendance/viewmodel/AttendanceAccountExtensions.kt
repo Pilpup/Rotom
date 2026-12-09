@@ -419,6 +419,11 @@ internal fun AttendanceViewModel.fetchSessionDetails(session: AttendanceSessionR
     detailFetchJob?.cancel()
     detailFetchJob = null
     selectedSessionForDetails = session
+    flaggedPairs = emptyList()
+    flaggedMismatches = emptyList()
+    if (SessionManager.default.isLoggedIn) {
+        fetchFlaggedFacesForSession(session.id)
+    }
     if (session.records != null || !SessionManager.default.isLoggedIn) {
         isLoadingSessionDetails = false
         return

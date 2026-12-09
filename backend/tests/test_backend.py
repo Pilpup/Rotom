@@ -2530,6 +2530,9 @@ async def test_oversized_body_is_rejected_with_413():
         # Control: small bodies pass through unimpeded
         res = await client.get("/health")
         assert res.status_code == 200
+        health_body = res.json()
+        assert health_body["face_head"] in ("arcface", "sface")
+        assert health_body["face_dim"] in (128, 512)
 
         big = b"x" * (7_000_000)
         res = await client.post(

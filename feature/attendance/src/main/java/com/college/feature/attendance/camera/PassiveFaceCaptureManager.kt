@@ -32,6 +32,8 @@ class PassiveFaceCaptureManager(
     private var cameraExecutor: ExecutorService? = null
     private var imageAnalysis: ImageAnalysis? = null
     private var previewUseCase: Preview? = null
+    private var boundCamera: androidx.camera.core.Camera? = null
+    private var lastMeteringTarget: MeteringTarget? = null
 
     private var analyzer: BestFrameAnalyzer? = null
 
@@ -39,6 +41,30 @@ class PassiveFaceCaptureManager(
     private var capturePaused = false
 
     val isRunning: Boolean get() = isCapturing.get()
+
+    private fun triggerMetering(
+        camera: androidx.camera.core.Camera,
+        analysisUseCase: ImageAnalysis?,
+        x: Float,
+        y: Float,
+        fromFace: Boolean,
+        nowMs: Long = System.currentTimeMillis()
+    ) {
+        try {
+            val factory = if (analysisUseCase != null) {
+                SurfaceOrientedMeteringPointFactory(1f, 1f, analysisUseCase)
+            } else {
+                SurfaceOrientedMeteringPointFactory(1f, 1f)
+            }
+            val point = factory.createPoint(x.coerceIn(0.05f, 0.95f), y.coerceIn(0.05f, 0.95f))
+            val action = FocusMeteringAction.Builder(
+                point,
+                FocusMeteringAction.FLAG_AE or FocusMeteringAction.FLAG_AF
+            ).build()
+            camera.cameraControl.startFocusAndMetering(action)
+            lastMeteringTarget = MeteringTarget(x, y, nowMs, fromFace)
+        } catch (_: Exception) {}
+    }
 
     fun setPaused(paused: Boolean) {
         capturePaused = paused
@@ -106,9 +132,28 @@ class PassiveFaceCaptureManager(
                     .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_YUV_420_888)
                     .build()
 
+                val mainExecutor = ContextCompat.getMainExecutor(context)
                 val frameAnalyzer = BestFrameAnalyzer(
                     sampleIntervalMillis = 400L,
-                    onBestScoreUpdated = onScoreUpdate
+                    onBestScoreUpdated = onScoreUpdate,
+                    onFaceObserved = { faceX, faceY, brightness ->
+                        mainExecutor.execute {
+                            val cam = boundCamera
+                            val activeAnalysis = imageAnalysis
+                            val nowMs = System.currentTimeMillis()
+                            if (isCapturing.get() && cam != null &&
+                                FaceCaptureGeometry.shouldRefocusOnFace(
+                                    faceCenterX = faceX,
+                                    faceCenterY = faceY,
+                                    faceBrightness = brightness,
+                                    nowMs = nowMs,
+                                    lastTarget = lastMeteringTarget
+                                )
+                            ) {
+                                triggerMetering(cam, activeAnalysis, faceX, faceY, fromFace = true, nowMs = nowMs)
+                            }
+                        }
+                    }
                 )
                 analyzer = frameAnalyzer
 
@@ -128,17 +173,10 @@ class PassiveFaceCaptureManager(
                 } else {
                     provider.bindToLifecycle(lifecycleOwner, cameraSelector, imageAnalysis)
                 }
+                boundCamera = camera
 
-                // Prioritize auto-exposure and auto-focus on the central face region
-                try {
-                    val factory = SurfaceOrientedMeteringPointFactory(1f, 1f)
-                    val centerPoint = factory.createPoint(0.5f, 0.5f)
-                    val action = FocusMeteringAction.Builder(
-                        centerPoint,
-                        FocusMeteringAction.FLAG_AE or FocusMeteringAction.FLAG_AF
-                    ).build()
-                    camera.cameraControl.startFocusAndMetering(action)
-                } catch (_: Exception) {}
+                // Initial center AE/AF lock; shifts onto actual detected face once ML Kit locates it
+                triggerMetering(camera, imageAnalysis, 0.5f, 0.5f, fromFace = false)
             } catch (e: Exception) {
 //                 Log.e(TAG, "Camera start error: ${e.message}", e)
                 stopCamera()
@@ -147,15 +185,18 @@ class PassiveFaceCaptureManager(
     }
 
     data class FaceCaptureResult(val bytes: ByteArray, val base64: String)
+    data class FaceCapturePair(val primary: FaceCaptureResult, val backup: FaceCaptureResult? = null)
 
-    // R11 (review §2.3): main-thread half of the challenge-end extraction.
-    // CameraX's unbindAll is main-thread bound and stopCamera()'s analyzer
-    // reset recycles the stored bitmap, so the camera is stopped HERE — after
-    // detaching the candidate via takeBestCandidate() so its bitmap survives —
-    // and only the expensive encode is deferred to encodeCandidateResult() on
-    // a worker thread. Never call the two halves out of order: the encode half
-    // exists precisely because the bitmap ownership transfer must precede
-    // teardown.
+    fun stopCameraAndTakeCandidates(): List<BestFrameCandidate> {
+        if (!isCapturing.get()) {
+            return emptyList()
+        }
+        val taken = analyzer?.takeBestCandidates().orEmpty()
+        stopCamera()
+        return taken
+    }
+
+    // Legacy single-candidate entrypoint retained for callers expecting one candidate.
     fun stopCameraAndTakeCandidate(): BestFrameCandidate? {
         if (!isCapturing.get()) {
             return null
@@ -165,11 +206,6 @@ class PassiveFaceCaptureManager(
         return taken
     }
 
-    // R11 (review §2.3): off-main half — encodes the detached candidate (its
-    // bitmap is owned exclusively by the caller at this point, nobody else may
-    // recycle it) into raw JPEG bytes + Base64. Runs on Dispatchers.Default
-    // from the caller; the source bitmap is recycled in both outcomes, exactly
-    // as the pre-split stopAndExtractResult → stopCamera → reset used to do.
     fun encodeCandidateResult(candidate: BestFrameCandidate): FaceCaptureResult? {
         val bytes = try {
             FaceImageProcessor.processCandidateToBytes(candidate)
@@ -183,6 +219,25 @@ class PassiveFaceCaptureManager(
         return FaceCaptureResult(bytes, b64)
     }
 
+    fun encodeCandidatesResult(candidates: List<BestFrameCandidate>): FaceCapturePair? {
+        if (candidates.isEmpty()) return null
+        val encoded = mutableListOf<FaceCaptureResult>()
+        try {
+            for (c in candidates) {
+                encodeCandidateResult(c)?.let { encoded.add(it) }
+            }
+        } finally {
+            for (c in candidates) {
+                if (!c.bitmap.isRecycled) {
+                    c.bitmap.recycle()
+                }
+            }
+        }
+        val primary = encoded.firstOrNull() ?: return null
+        val backup = encoded.getOrNull(1)
+        return FaceCapturePair(primary = primary, backup = backup)
+    }
+
     // Stops camera analysis without extracting candidate
     fun stopCamera() {
         if (!isCapturing.getAndSet(false)) {
@@ -191,16 +246,33 @@ class PassiveFaceCaptureManager(
         }
 
         capturePaused = false
-        analyzer?.setPaused(true)
+        val activeAnalyzer = analyzer
+        val activeExecutor = cameraExecutor
+        analyzer = null
+        cameraExecutor = null
+        boundCamera = null
+        lastMeteringTarget = null
+
+        activeAnalyzer?.setPaused(true)
+        activeAnalyzer?.reset()
 
         try {
             cameraProvider?.unbindAll()
-            cameraExecutor?.shutdown()
-            cameraExecutor = null
         } catch (_: Exception) {}
 
-        analyzer?.reset()
-        analyzer = null
+        // Queue detector close on the single-thread executor before shutdown so any in-flight
+        // ML Kit Tasks.await(...) finishes cleanly on that thread before native close().
+        if (activeExecutor != null) {
+            try {
+                activeExecutor.execute { activeAnalyzer?.release() }
+                activeExecutor.shutdown()
+            } catch (_: Exception) {
+                activeAnalyzer?.release()
+            }
+        } else {
+            activeAnalyzer?.release()
+        }
+
         imageAnalysis = null
         previewUseCase = null
     }

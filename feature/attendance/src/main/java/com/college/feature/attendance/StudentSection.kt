@@ -247,7 +247,7 @@ internal fun StudentSection(
     serverTimeOffsetMs: Long = 0L,
     onChimpScore: ((Int) -> Unit)? = null,
     onChimpChallengeActive: ((Boolean) -> Unit)? = null,
-    onFaceCaptured: (String, ByteArray?) -> Unit = { _, _ -> },
+    onFaceCaptured: (String, ByteArray?, String?) -> Unit = { _, _, _ -> },
     onStartScanning: () -> Unit,
     onStopScanning: () -> Unit,
     onNext: () -> Unit = {},
@@ -260,7 +260,7 @@ internal fun StudentSection(
     val gameScope = rememberCoroutineScope()
     var gameCaptureWindowStarted by remember { mutableStateOf(false) }
     var gameCaptureWindowEnded by remember { mutableStateOf(false) }
-    var pendingCaptureEncode by remember { mutableStateOf<Deferred<PassiveFaceCaptureManager.FaceCaptureResult?>?>(null) }
+    var pendingCaptureEncode by remember { mutableStateOf<Deferred<PassiveFaceCaptureManager.FaceCapturePair?>?>(null) }
 
     fun startGameCameraIfActive() {
         val hasCamera = ContextCompat.checkSelfPermission(
@@ -279,14 +279,16 @@ internal fun StudentSection(
     fun endGameCameraAndEncodeOnce() {
         if (gameCaptureWindowEnded) return
         gameCaptureWindowEnded = true
-        val lockedCandidate = faceCaptureManager.stopCameraAndTakeCandidate()
-        if (lockedCandidate != null) {
+        val lockedCandidates = faceCaptureManager.stopCameraAndTakeCandidates()
+        if (lockedCandidates.isNotEmpty()) {
             val job = gameScope.async(Dispatchers.Default) {
-                faceCaptureManager.encodeCandidateResult(lockedCandidate)
+                faceCaptureManager.encodeCandidatesResult(lockedCandidates)
             }
             job.invokeOnCompletion {
-                if (!lockedCandidate.bitmap.isRecycled) {
-                    lockedCandidate.bitmap.recycle()
+                for (c in lockedCandidates) {
+                    if (!c.bitmap.isRecycled) {
+                        c.bitmap.recycle()
+                    }
                 }
             }
             pendingCaptureEncode = job
@@ -481,12 +483,12 @@ internal fun StudentSection(
                         endGameCameraAndEncodeOnce()
                         val encodeDeferred = pendingCaptureEncode
                         gameScope.launch {
-                            val faceResult = encodeDeferred?.await()
+                            val facePair = encodeDeferred?.await()
                             withContext(Dispatchers.Main) {
                                 // Drop challenge active guard AFTER camera capture + encode complete
                                 onChimpChallengeActive?.invoke(false)
-                                if (faceResult != null) {
-                                    onFaceCaptured(faceResult.base64, faceResult.bytes)
+                                if (facePair != null) {
+                                    onFaceCaptured(facePair.primary.base64, facePair.primary.bytes, facePair.backup?.base64)
                                 }
                                 onNext()
                             }

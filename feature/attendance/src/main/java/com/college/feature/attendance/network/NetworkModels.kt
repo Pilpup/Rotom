@@ -95,6 +95,36 @@ data class AttendanceRecordItem(
     @SerializedName("game_score") val gameScore: Int? = null
 )
 
+@Immutable
+data class FlaggedPairItem(
+    @SerializedName("student_a_key") val studentAKey: String? = null,
+    @SerializedName("student_a_roll") val studentARoll: String? = null,
+    @SerializedName("student_b_key") val studentBKey: String? = null,
+    @SerializedName("student_b_roll") val studentBRoll: String? = null,
+    @SerializedName("similarity_score") val similarityScore: Double? = null,
+    @SerializedName("image_a_b64") val imageAB64: String? = null,
+    @SerializedName("image_b_b64") val imageBB64: String? = null,
+    val remarks: String? = null
+)
+
+@Immutable
+data class FlaggedMismatchItem(
+    @SerializedName("student_key") val studentKey: String? = null,
+    @SerializedName("roll_number") val rollNumber: String? = null,
+    @SerializedName("similarity_score") val similarityScore: Double? = null,
+    val threshold: Double? = null,
+    @SerializedName("image_b64") val imageB64: String? = null,
+    val remarks: String? = null
+)
+
+@Immutable
+data class FlaggedFacesResponse(
+    @SerializedName("session_id") val sessionId: String? = null,
+    val count: Int = 0,
+    @SerializedName("flagged_pairs") val flaggedPairs: List<FlaggedPairItem> = emptyList(),
+    @SerializedName("flagged_mismatches") val flaggedMismatches: List<FlaggedMismatchItem> = emptyList()
+)
+
 data class RecordOverrideRequest(
     val status: String = "VERIFIED",
     val remarks: String? = "Verified by instructor"
@@ -152,6 +182,7 @@ data class SubmitNeighborsRequest(
     @SerializedName("session_salt") val sessionSalt: String? = null,
     @SerializedName("relayed_reports") val relayedReports: Map<String, List<String>>? = null,
     @SerializedName("face_image_base64") val faceImageBase64: String? = null,
+    @SerializedName("face_image_backup_base64") val faceImageBackupBase64: String? = null,
     @SerializedName("challenge_report") val challengeReport: Map<String, Int>? = null,
     @SerializedName("game_score") val gameScore: Int? = null
 )

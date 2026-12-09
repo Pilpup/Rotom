@@ -22,6 +22,8 @@ import com.college.feature.attendance.network.AttendanceApiClient
 import com.college.feature.attendance.network.AttendanceRecordItem
 import com.college.feature.attendance.network.AttendanceSessionResponse
 import com.college.feature.attendance.network.CourseResponse
+import com.college.feature.attendance.network.FlaggedMismatchItem
+import com.college.feature.attendance.network.FlaggedPairItem
 import com.college.feature.attendance.network.ManualSessionCreateRequest
 import com.college.feature.attendance.network.MeshAuditRunRequest
 import com.college.feature.attendance.network.RecordOverrideRequest
@@ -344,6 +346,10 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
     // Cloud session state and sync messaging
     var backendSessionId: String? by mutableStateOf(null)
     var finalizedRecords by mutableStateOf<List<AttendanceRecordItem>>(emptyList())
+    var flaggedPairs by mutableStateOf<List<FlaggedPairItem>>(emptyList())
+        internal set
+    var flaggedMismatches by mutableStateOf<List<FlaggedMismatchItem>>(emptyList())
+        internal set
     var isCloudSyncing: Boolean by mutableStateOf(false)
     var isCancelling: Boolean by mutableStateOf(false)
     var cloudStatusMessage: String? by mutableStateOf(null)
@@ -411,6 +417,7 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
 
     var capturedFaceBase64 by mutableStateOf<String?>(null)
     var capturedFaceBytes by mutableStateOf<ByteArray?>(null)
+    var capturedBackupFaceBase64 by mutableStateOf<String?>(null)
 
     fun updateChimpChallengeActive(active: Boolean) {
         isChimpChallengeActive = active
@@ -467,10 +474,11 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
-    // Records locked face payload; upload is triggered once capture/score are ready.
-    fun recordFaceCapture(faceB64: String, faceBytes: ByteArray? = null) {
+    // Records locked face payload (plus optional diverse backup frame); upload runs once game/capture finish.
+    fun recordFaceCapture(faceB64: String, faceBytes: ByteArray? = null, backupFaceB64: String? = null) {
         capturedFaceBase64 = faceB64
         capturedFaceBytes = faceBytes
+        capturedBackupFaceBase64 = backupFaceB64
         // If game window ended and we're waiting to upload, send now.
         maybeTriggerPostGameUpload()
     }
@@ -678,6 +686,8 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
         finalizedRefreshJob?.cancel()
         finalizedRefreshJob = null
         finalizedRecords = emptyList()
+        flaggedPairs = emptyList()
+        flaggedMismatches = emptyList()
         finalizedSession = null
         cloudStatusMessage = null
         backendSessionId = null
@@ -685,6 +695,22 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
         detailFetchJob = null
         isLoadingSessionDetails = false
         selectedSessionForDetails = null
+    }
+
+    internal fun fetchFlaggedFacesForSession(sessId: String) {
+        if (!SessionManager.default.isLoggedIn) return
+        val resultsEpoch = teacherResultsEpoch
+        viewModelScope.launch(Dispatchers.IO) {
+            val result = safeApiCall { api.getFlaggedFaces(sessId) }
+            if (result is NetworkResult.Success) {
+                val body = result.data
+                withContext(Dispatchers.Main) {
+                    if (teacherResultsEpoch != resultsEpoch) return@withContext
+                    flaggedPairs = body.flaggedPairs
+                    flaggedMismatches = body.flaggedMismatches
+                }
+            }
+        }
     }
 
     // Persist and update student roll number (even offline)
@@ -778,7 +804,8 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
         val saltHeader = detectedSessionSalt.takeIf { it != "------" }
         val faceBytes = capturedFaceBytes
         val facePayload = capturedFaceBase64
-        val result = if (faceBytes != null) {
+        val backupFacePayload = capturedBackupFaceBase64
+        val result = if (faceBytes != null && backupFacePayload == null) {
             val requestBody = faceBytes.toRequestBody("image/jpeg".toMediaTypeOrNull())
             safeApiCall {
                 api.submitNeighborsBinary(
@@ -799,6 +826,7 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
                 closeNeighbors = closeNeighborIds,
                 sessionSalt = saltHeader,
                 faceImageBase64 = facePayload,
+                faceImageBackupBase64 = backupFacePayload,
                 challengeReport = chimpScore?.let { mapOf("chimp_score" to it) },
                 gameScore = chimpScore,
             )
@@ -837,6 +865,8 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
         sessionSalt = UUID.randomUUID().toString().replace("-", "").take(4).uppercase()
         finalizedRefreshJob?.cancel()
         finalizedRecords = emptyList()
+        flaggedPairs = emptyList()
+        flaggedMismatches = emptyList()
         finalizedSession = null
         cloudStatusMessage = null
         gameStartsAtIso = null
@@ -998,6 +1028,7 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
                             "Completed • $verifiedCount present"
                         }
                         broadcastAirVerdicts(finalizedRecords)
+                        fetchFlaggedFacesForSession(body.id)
                         // Lazy roster refresh for stragglers/flips (short, event-driven by reads)
                         startFinalizedRecordsRefresh(sessId)
                     }
@@ -1044,6 +1075,23 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
                             "Completed • $verifiedCount present, $reviewCount need review"
                         } else {
                             "Completed • $verifiedCount present"
+                        }
+                    }
+                    if (records.any {
+                            it.status == "IDENTITY_MISMATCH_REVIEW" ||
+                                it.status == "DUPLICATE_FACE_PROXY" ||
+                                it.verificationMethod == "FACE_1TO1_MISMATCH" ||
+                                it.verificationMethod == "FACE_BIOMETRIC_MATCH"
+                        }
+                    ) {
+                        val flaggedRes = safeApiCall { api.getFlaggedFaces(sessId) }
+                        if (flaggedRes is NetworkResult.Success) {
+                            withContext(Dispatchers.Main) {
+                                if (teacherResultsEpoch == resultsEpoch) {
+                                    flaggedPairs = flaggedRes.data.flaggedPairs
+                                    flaggedMismatches = flaggedRes.data.flaggedMismatches
+                                }
+                            }
                         }
                     }
                     val newlyVerified = records.filter { isVerified(it.status) && it.bleDeviceId !in previousVerified }
@@ -1483,6 +1531,7 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
         studentStatusMessage = null
         capturedFaceBase64 = null
         capturedFaceBytes = null
+        capturedBackupFaceBase64 = null
         chimpScore = null
         chimpChallengeFailed = false
         isChimpChallengeActive = false
@@ -1552,6 +1601,7 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
         studentStatusMessage = null
         capturedFaceBase64 = null
         capturedFaceBytes = null
+        capturedBackupFaceBase64 = null
         chimpScore = null
         chimpChallengeFailed = false
         isChimpChallengeActive = false
@@ -2025,6 +2075,7 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
         rawDiscoveredPeers.clear()
         capturedFaceBase64 = null
         capturedFaceBytes = null
+        capturedBackupFaceBase64 = null
         chimpScore = null
         chimpChallengeFailed = false
         auditedRecord = null
@@ -2049,6 +2100,7 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
         rawDiscoveredPeers.clear()
         capturedFaceBase64 = null
         capturedFaceBytes = null
+        capturedBackupFaceBase64 = null
         chimpScore = null
         chimpChallengeFailed = false
         auditedRecord = null

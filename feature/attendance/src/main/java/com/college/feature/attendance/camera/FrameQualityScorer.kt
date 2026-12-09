@@ -14,32 +14,27 @@ data class FrameQuality(
 object FrameQualityScorer {
 
     private const val MIN_FACE_BRIGHTNESS = 12.0
+    private const val MIN_ROI_FACE_BRIGHTNESS = 22.0
     private const val MAX_FACE_BRIGHTNESS = 240.0
     private const val MAX_BACKLIGHT_RATIO = 3.0
     private const val DEFAULT_SAMPLE_STEP = 4
+    private const val ROI_SAMPLE_STEP = 2
 
-    // Evaluates a raw Y-plane buffer directly without allocating bitmaps or RGB conversions
-    fun scoreBuffer(
+    private data class ExposureProbe(
+        val acceptable: Boolean,
+        val earlyCenterMean: Double,
+        val earlyPerimeterMean: Double,
+        val rejectionReason: String? = null
+    )
+
+    private fun runEarlyExposureProbe(
         buffer: ByteBuffer,
         width: Int,
         height: Int,
         rowStride: Int,
-        pixelStride: Int = 1,
-        sampleStep: Int = DEFAULT_SAMPLE_STEP
-    ): FrameQuality {
+        pixelStride: Int
+    ): ExposureProbe {
         val limit = buffer.limit()
-        if (width < 8 || height < 8 || rowStride <= 0 || pixelStride <= 0 || sampleStep <= 0 || limit <= 0) {
-            return FrameQuality(
-                isAcceptable = false,
-                sharpnessScore = 0.0,
-                meanBrightness = 0.0,
-                rejectionReason = "Frame dimensions too small"
-            )
-        }
-
-        buffer.rewind()
-
-        // Fast early exposure probe (49 points) comparing perimeter to center
         val probeStepX = width / 8
         val probeStepY = height / 8
         var perimeterSum = 0L
@@ -66,16 +61,110 @@ object FrameQualityScorer {
         }
 
         if (centerCount == 0 || perimeterCount == 0) {
-            return FrameQuality(
-                isAcceptable = false,
-                sharpnessScore = 0.0,
-                meanBrightness = 0.0,
-                rejectionReason = "Empty sample buffer"
-            )
+            return ExposureProbe(false, 0.0, 0.0, "Empty sample buffer")
         }
 
         val earlyCenterMean = centerSum.toDouble() / centerCount
         val earlyPerimeterMean = perimeterSum.toDouble() / perimeterCount
+        return ExposureProbe(true, earlyCenterMean, earlyPerimeterMean)
+    }
+
+    /**
+     * Sub-millisecond pre-gate executed before ML Kit face detection to skip
+     * pitch-dark or completely washed-out frames without waking the neural detector.
+     */
+    fun probeFastExposure(
+        buffer: ByteBuffer,
+        width: Int,
+        height: Int,
+        rowStride: Int,
+        pixelStride: Int = 1
+    ): Boolean {
+        val limit = buffer.limit()
+        if (width < 8 || height < 8 || rowStride <= 0 || pixelStride <= 0 || limit <= 0) {
+            return false
+        }
+        buffer.rewind()
+        val probe = runEarlyExposureProbe(buffer, width, height, rowStride, pixelStride)
+        if (!probe.acceptable) return false
+        val center = probe.earlyCenterMean
+        val perimeter = probe.earlyPerimeterMean
+        val overallAvg = (center + perimeter) * 0.5
+        return overallAvg >= 12.0 && center <= 248.0
+    }
+
+    /**
+     * Evaluates exposure and Laplacian sharpness strictly inside a detected face's raw Y-plane ROI.
+     */
+    fun scoreFaceRoi(
+        buffer: ByteBuffer,
+        width: Int,
+        height: Int,
+        rowStride: Int,
+        pixelStride: Int = 1,
+        roi: PixelRect,
+        sampleStep: Int = ROI_SAMPLE_STEP
+    ): FrameQuality {
+        val limit = buffer.limit()
+        if (width < 8 || height < 8 || rowStride <= 0 || pixelStride <= 0 || sampleStep <= 0 || limit <= 0) {
+            return FrameQuality(false, 0.0, 0.0, "Frame dimensions too small")
+        }
+        buffer.rewind()
+        val probe = runEarlyExposureProbe(buffer, width, height, rowStride, pixelStride)
+        val earlyPerimeterMean = if (probe.acceptable) probe.earlyPerimeterMean else 0.0
+
+        val minRoiX = roi.left.coerceIn(1, (width - 2).coerceAtLeast(1))
+        val maxRoiX = roi.right.coerceIn(minRoiX, (width - 1).coerceAtLeast(minRoiX))
+        val minRoiY = roi.top.coerceIn(1, (height - 2).coerceAtLeast(1))
+        val maxRoiY = roi.bottom.coerceIn(minRoiY, (height - 1).coerceAtLeast(minRoiY))
+
+        return evaluateRoiLaplacian(
+            buffer = buffer,
+            limit = limit,
+            rowStride = rowStride,
+            pixelStride = pixelStride,
+            minRoiX = minRoiX,
+            maxRoiX = maxRoiX,
+            minRoiY = minRoiY,
+            maxRoiY = maxRoiY,
+            sampleStep = sampleStep,
+            minBrightness = MIN_ROI_FACE_BRIGHTNESS,
+            earlyPerimeterMean = earlyPerimeterMean
+        )
+    }
+
+    // Evaluates a raw Y-plane buffer directly without allocating bitmaps or RGB conversions
+    fun scoreBuffer(
+        buffer: ByteBuffer,
+        width: Int,
+        height: Int,
+        rowStride: Int,
+        pixelStride: Int = 1,
+        sampleStep: Int = DEFAULT_SAMPLE_STEP
+    ): FrameQuality {
+        val limit = buffer.limit()
+        if (width < 8 || height < 8 || rowStride <= 0 || pixelStride <= 0 || sampleStep <= 0 || limit <= 0) {
+            return FrameQuality(
+                isAcceptable = false,
+                sharpnessScore = 0.0,
+                meanBrightness = 0.0,
+                rejectionReason = "Frame dimensions too small"
+            )
+        }
+
+        buffer.rewind()
+        val probe = runEarlyExposureProbe(buffer, width, height, rowStride, pixelStride)
+        if (!probe.acceptable) {
+            return FrameQuality(
+                isAcceptable = false,
+                sharpnessScore = 0.0,
+                meanBrightness = 0.0,
+                rejectionReason = probe.rejectionReason
+            )
+        }
+
+        val earlyCenterMean = probe.earlyCenterMean
+        val earlyPerimeterMean = probe.earlyPerimeterMean
 
         if (earlyCenterMean < MIN_FACE_BRIGHTNESS / 2.0) {
             return FrameQuality(
@@ -102,13 +191,40 @@ object FrameQualityScorer {
             )
         }
 
-        // Center ROI bounds where face resides (matches downstream square crop), clamped inside valid 5-point stencil coordinates
+        // Center ROI bounds where face resides (fallback path), clamped inside valid 5-point stencil coordinates
         val minRoiX = (width * 0.25).toInt().coerceAtLeast(sampleStep).coerceAtLeast(1)
         val maxRoiX = (width * 0.75).toInt().coerceAtMost(width - sampleStep).coerceAtMost(width - 1)
         val minRoiY = (height * 0.20).toInt().coerceAtLeast(sampleStep).coerceAtLeast(1)
         val maxRoiY = (height * 0.80).toInt().coerceAtMost(height - sampleStep).coerceAtMost(height - 1)
 
-        // Single-pass center ROI evaluation: measures face luminance and edge sharpness
+        return evaluateRoiLaplacian(
+            buffer = buffer,
+            limit = limit,
+            rowStride = rowStride,
+            pixelStride = pixelStride,
+            minRoiX = minRoiX,
+            maxRoiX = maxRoiX,
+            minRoiY = minRoiY,
+            maxRoiY = maxRoiY,
+            sampleStep = sampleStep,
+            minBrightness = MIN_FACE_BRIGHTNESS,
+            earlyPerimeterMean = earlyPerimeterMean
+        )
+    }
+
+    private fun evaluateRoiLaplacian(
+        buffer: ByteBuffer,
+        limit: Int,
+        rowStride: Int,
+        pixelStride: Int,
+        minRoiX: Int,
+        maxRoiX: Int,
+        minRoiY: Int,
+        maxRoiY: Int,
+        sampleStep: Int,
+        minBrightness: Double,
+        earlyPerimeterMean: Double
+    ): FrameQuality {
         var brightnessSum = 0L
         var laplacianSum = 0L
         var laplacianSqSum = 0L
@@ -134,10 +250,8 @@ object FrameQualityScorer {
                 val left = buffer.get(leftIdx).toInt() and 0xFF
                 val right = buffer.get(rightIdx).toInt() and 0xFF
 
-                // Center pixel IS the sampled luminance
                 brightnessSum += center
 
-                // 2D 5-point discrete Laplacian convolution stencil
                 val laplacian = (up + down + left + right) - (center shl 2)
                 laplacianSum += laplacian
                 laplacianSqSum += laplacian.toLong() * laplacian
@@ -159,8 +273,7 @@ object FrameQualityScorer {
 
         val faceBrightness = brightnessSum.toDouble() / sampleCount
 
-        // Enforce face region exposure thresholds
-        if (faceBrightness < MIN_FACE_BRIGHTNESS) {
+        if (faceBrightness < minBrightness) {
             return FrameQuality(
                 isAcceptable = false,
                 sharpnessScore = 0.0,
@@ -178,7 +291,6 @@ object FrameQualityScorer {
             )
         }
 
-        // Reject silhouetted frames where background overpowers face
         if (earlyPerimeterMean > 140.0 && (earlyPerimeterMean / faceBrightness.coerceAtLeast(1.0)) > MAX_BACKLIGHT_RATIO) {
             return FrameQuality(
                 isAcceptable = false,
@@ -188,7 +300,6 @@ object FrameQualityScorer {
             )
         }
 
-        // Calculate statistical variance of Laplacian responses strictly within face ROI
         val meanLap = laplacianSum.toDouble() / sampleCount
         val variance = (laplacianSqSum.toDouble() / sampleCount) - (meanLap * meanLap)
         val sharpness = if (variance > 0.0) variance else 0.0

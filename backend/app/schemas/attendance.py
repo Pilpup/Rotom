@@ -296,6 +296,10 @@ class SubmitNeighborsRequest(BaseModel):
         default=None,
         description="Base64-encoded cropped front-camera face image captured during check-in"
     )
+    face_image_backup_base64: Optional[str] = Field(
+        default=None,
+        description="Optional temporally diverse backup face image lazily evaluated only if primary fails detection or 1:1 match"
+    )
     challenge_report: Optional[dict] = Field(
         default=None,
         description="Client-computed challenge report (e.g. chimp_score). Used for challenge integrity checks."

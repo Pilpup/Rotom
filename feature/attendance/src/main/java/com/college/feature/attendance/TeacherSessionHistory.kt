@@ -54,6 +54,8 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.college.feature.attendance.network.AttendanceSessionResponse
+import com.college.feature.attendance.network.FlaggedMismatchItem
+import com.college.feature.attendance.network.FlaggedPairItem
 import com.college.core.ui.components.AppSearchPill
 import com.college.core.ui.components.DialogDimEffect
 import java.text.SimpleDateFormat
@@ -621,12 +623,23 @@ internal fun OlderSessionsView(
 internal fun SessionDetailScreen(
     session: AttendanceSessionResponse,
     isLoadingDetails: Boolean = false,
+    flaggedPairs: List<FlaggedPairItem> = emptyList(),
+    flaggedMismatches: List<FlaggedMismatchItem> = emptyList(),
     onExportAttendance: () -> Unit
 ) {
     val details = remember(session) { getSessionAcademicDetails(session) }
     val isRosterLoading = isLoadingDetails && session.records == null
     val rosterSkeletonPulse = if (isRosterLoading) rememberSkeletonPulse() else 0f
     val records = session.records ?: emptyList()
+    var activeFaceEvidence by remember(session.id) { mutableStateOf<FaceEvidence?>(null) }
+
+    activeFaceEvidence?.let { ev ->
+        FaceEvidenceDialog(
+            evidence = ev,
+            allRecords = records,
+            onDismiss = { activeFaceEvidence = null }
+        )
+    }
     val sortedRecords = remember(records) {
         records.sortedWith { r1, r2 ->
             compareRollNumbers(getDisplayRollNo(r1), getDisplayRollNo(r2))
@@ -745,10 +758,20 @@ internal fun SessionDetailScreen(
                 items = sortedRecords,
                 key = { _, rec -> rec.id ?: rec.bleDeviceId }
             ) { index, rec ->
+                val faceEvidence: FaceEvidence? = remember(rec, flaggedPairs, flaggedMismatches) {
+                    resolveRecordFaceEvidence(rec, flaggedPairs, flaggedMismatches)
+                }
+                val hasFaceEvidence = faceEvidence != null
+                val isFaceDuplicate = faceEvidence is FaceEvidence.DuplicatePair
+                val rowOnClick: (() -> Unit)? = if (faceEvidence != null) {
+                    { activeFaceEvidence = faceEvidence }
+                } else null
                 GlassSurface(
                     shape = connectedCardSliceShape(index, sortedRecords.size, 28.dp),
                     sliceEdge = connectedSliceEdge(index, sortedRecords.size),
                     sliceCornerRadius = 28.dp,
+                    onClick = rowOnClick,
+                    enabled = hasFaceEvidence,
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(modifier = Modifier.fillMaxWidth()) {
@@ -809,6 +832,10 @@ internal fun SessionDetailScreen(
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f)
                             )
+
+                            if (hasFaceEvidence) {
+                                MinimalFaceFlagChip(isDuplicate = isFaceDuplicate)
+                            }
                         }
                     }
                 }

@@ -637,7 +637,7 @@ async def lock_session(session_id: uuid.UUID | str, db: AsyncSession) -> bool:
             session_obj.ended_at = _utcnow()
             await db.commit()
             try:
-                face_registry.clear_session(sid)
+                face_registry.clear_session_embeddings(sid)
             except Exception:
                 pass
             await unregister_session_schedule(sid)

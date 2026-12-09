@@ -495,6 +495,8 @@ class SessionFaceRegistry:
         self._registry: dict[str, dict[str, dict]] = {}
         # session_id -> list of duplicate match dictionaries for instructor review
         self._flagged_pairs: dict[str, list[dict]] = {}
+        # session_id -> list of 1:1 mismatch evidence dictionaries for instructor review
+        self._flagged_mismatches: dict[str, list[dict]] = {}
         self._session_timestamps: dict[str, float] = {}
         # session_id -> list of student keys in matrix row order
         self._session_keys: dict[str, list[str]] = {}
@@ -707,8 +709,13 @@ class SessionFaceRegistry:
         is_duplicate = (matched_key is not None)
 
         if is_duplicate:
-            # Encodes raw image to Base64 only when flagged for instructor review
+            # Encodes raw images to Base64 only when flagged for instructor review
             image_b64 = base64.b64encode(raw_bytes).decode("utf-8") if raw_bytes else None
+            matched_entry = session_store.get(matched_key, {})
+            matched_raw = matched_entry.get("image_bytes")
+            image_a_b64 = matched_entry.get("image_b64") or (
+                base64.b64encode(matched_raw).decode("utf-8") if matched_raw else None
+            )
             flagged_list = self._flagged_pairs.setdefault(session_id, [])
             if len(flagged_list) < MAX_FLAGGED_PAIRS_PER_SESSION:
                 flag_entry = {
@@ -717,7 +724,7 @@ class SessionFaceRegistry:
                     "student_b_key": student_key,
                     "student_b_roll": roll_number,
                     "similarity_score": round(max_similarity, 3),
-                    "image_a_b64": session_store.get(matched_key, {}).get("image_b64"),
+                    "image_a_b64": image_a_b64,
                     "image_b_b64": image_b64,
                 }
                 flagged_list.append(flag_entry)
@@ -759,13 +766,15 @@ class SessionFaceRegistry:
                 embedding=embedding,
             )
 
-        # Non-flagged student: store only the embedding vector in RAM and discard raw image
+        # Non-flagged student: keep raw JPEG bytes ONLY in volatile active-session RAM so a
+        # subsequent duplicate collision can surface both student faces; cleared on lock.
         session_store[student_key] = {
             "embedding": embedding,
             "roll": roll_number,
             "cluster_peers": target_cluster or set(),
             "flagged": False,
             "image_b64": None,
+            "image_bytes": raw_bytes,
         }
 
         # Update matrix with verified student embedding
@@ -787,19 +796,65 @@ class SessionFaceRegistry:
             embedding=embedding,
         )
 
+    # Records an ephemeral 1:1 mismatch capture in RAM for instructor visual verification
+    def record_mismatch(
+        self,
+        session_id: str,
+        student_key: str,
+        roll_number: Optional[str],
+        raw_bytes: Optional[bytes],
+        similarity_score: float,
+        threshold: float,
+        remarks: str = "",
+    ) -> None:
+        image_b64 = base64.b64encode(raw_bytes).decode("utf-8") if raw_bytes else None
+        entry = {
+            "student_key": student_key,
+            "roll_number": roll_number,
+            "similarity_score": round(float(similarity_score), 3),
+            "threshold": round(float(threshold), 3),
+            "image_b64": image_b64,
+            "remarks": remarks,
+        }
+        with self._registry_lock:
+            self._prune_stale_sessions_locked()
+            self._session_timestamps[session_id] = time.time()
+            mismatch_list = self._flagged_mismatches.setdefault(session_id, [])
+            for i, existing in enumerate(mismatch_list):
+                if (existing.get("student_key") or "").upper() == student_key.upper():
+                    mismatch_list[i] = entry
+                    return
+            if len(mismatch_list) < MAX_FLAGGED_PAIRS_PER_SESSION:
+                mismatch_list.append(entry)
+
     # Returns flagged duplicate pairs for the session
     def get_flagged_pairs(self, session_id: str) -> list[dict]:
         with self._registry_lock:
             return list(self._flagged_pairs.get(session_id, []))
 
-    def _clear_session_locked(self, session_id: str) -> None:
+    # Returns ephemeral 1:1 mismatch captures for instructor review
+    def get_flagged_mismatches(self, session_id: str) -> list[dict]:
+        with self._registry_lock:
+            return list(self._flagged_mismatches.get(session_id, []))
+
+    def _clear_active_embeddings_locked(self, session_id: str) -> None:
         self._registry.pop(session_id, None)
-        self._flagged_pairs.pop(session_id, None)
-        self._session_timestamps.pop(session_id, None)
         self._session_keys.pop(session_id, None)
         self._session_matrices.pop(session_id, None)
         self._session_matrix_bufs.pop(session_id, None)
         self._session_clusters.pop(session_id, None)
+
+    def _clear_session_locked(self, session_id: str) -> None:
+        self._clear_active_embeddings_locked(session_id)
+        self._flagged_pairs.pop(session_id, None)
+        self._flagged_mismatches.pop(session_id, None)
+        self._session_timestamps.pop(session_id, None)
+
+    # Purges active embeddings/unflagged RAM buffers at session lock while preserving flagged review
+    # thumbnails until SESSION_TTL_SECONDS so the instructor can visually review Audit Results.
+    def clear_session_embeddings(self, session_id: str) -> None:
+        with self._registry_lock:
+            self._clear_active_embeddings_locked(session_id)
 
     # Purges all ephemeral session face data from memory
     def clear_session(self, session_id: str) -> None:
@@ -811,6 +866,7 @@ class SessionFaceRegistry:
         with self._registry_lock:
             self._registry.clear()
             self._flagged_pairs.clear()
+            self._flagged_mismatches.clear()
             self._session_timestamps.clear()
             self._session_keys.clear()
             self._session_matrices.clear()

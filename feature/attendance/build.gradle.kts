@@ -49,6 +49,9 @@ dependencies {
     implementation("androidx.camera:camera-lifecycle:1.4.0")
     implementation("androidx.camera:camera-view:1.4.0")
 
+    // Bundled on-device face detection (offline static model, zero Play Services download)
+    implementation("com.google.mlkit:face-detection:16.1.7")
+
     // Network stack for this feature's own Retrofit service. Mirrors :core:network
     // (whose artifacts are implementation-scoped, not exported) so feature code
     // compiles without leaking module internals.
