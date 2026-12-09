@@ -35,7 +35,15 @@ class PassiveFaceCaptureManager(
 
     private var analyzer: BestFrameAnalyzer? = null
 
+    @Volatile
+    private var capturePaused = false
+
     val isRunning: Boolean get() = isCapturing.get()
+
+    fun setPaused(paused: Boolean) {
+        capturePaused = paused
+        analyzer?.setPaused(paused)
+    }
 
     // Starts sampling without a preview
     fun startCapture(onScoreUpdate: ((Double) -> Unit)?) {
@@ -106,7 +114,7 @@ class PassiveFaceCaptureManager(
 
                 cameraExecutor = Executors.newSingleThreadExecutor()
                 frameAnalyzer.reset()
-                frameAnalyzer.setPaused(false)
+                frameAnalyzer.setPaused(capturePaused)
                 imageAnalysis?.setAnalyzer(cameraExecutor!!, frameAnalyzer)
 
                 provider.unbindAll()
@@ -163,8 +171,13 @@ class PassiveFaceCaptureManager(
     // from the caller; the source bitmap is recycled in both outcomes, exactly
     // as the pre-split stopAndExtractResult → stopCamera → reset used to do.
     fun encodeCandidateResult(candidate: BestFrameCandidate): FaceCaptureResult? {
-        val bytes = FaceImageProcessor.processCandidateToBytes(candidate)
-        candidate.bitmap.recycle()
+        val bytes = try {
+            FaceImageProcessor.processCandidateToBytes(candidate)
+        } finally {
+            if (!candidate.bitmap.isRecycled) {
+                candidate.bitmap.recycle()
+            }
+        }
         if (bytes == null) return null
         val b64 = android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
         return FaceCaptureResult(bytes, b64)
@@ -173,9 +186,11 @@ class PassiveFaceCaptureManager(
     // Stops camera analysis without extracting candidate
     fun stopCamera() {
         if (!isCapturing.getAndSet(false)) {
+            capturePaused = false
             return
         }
 
+        capturePaused = false
         analyzer?.setPaused(true)
 
         try {

@@ -411,6 +411,9 @@ fun ChimpGridGame(
     // 60s server schedule: round 1 starts at gameStartsAt (server-aligned). Join-in-progress supported.
     gameStartsAtMs: Long? = null,
     serverTimeOffsetMs: Long = 0L,
+    onCaptureStart: () -> Unit = {},
+    onCapturePaused: (Boolean) -> Unit = {},
+    onCaptureEnd: () -> Unit = {},
     onFinished: (score: Int) -> Unit = {},
 ) {
     val serverNowMs: () -> Long = { System.currentTimeMillis() + serverTimeOffsetMs }
@@ -438,6 +441,14 @@ fun ChimpGridGame(
     var viewEndAtMs by remember { mutableLongStateOf(0L) }
     var roundEndAtMs by remember { mutableLongStateOf(0L) }
     var timerFraction by remember { mutableFloatStateOf(0f) }
+    var captureStarted by remember(seed, gameStartsAtMs) { mutableStateOf(false) }
+    var captureEnded by remember(seed, gameStartsAtMs) { mutableStateOf(false) }
+
+    LaunchedEffect(captureStarted, captureEnded, roundOver, running) {
+        if (captureStarted && !captureEnded) {
+            onCapturePaused(roundOver || !running)
+        }
+    }
 
     fun newRound(r: Int, roundStart: Long) {
         round = r
@@ -475,10 +486,18 @@ fun ChimpGridGame(
                 delay(100)
             }
             preStartLeftMs = 0L
+            if (!captureStarted && !captureEnded && serverNowMs() < gameEnd) {
+                captureStarted = true
+                onCaptureStart()
+            }
             var currentR = 0
             while (running) {
                 val now = serverNowMs()
                 if (now >= gameEnd) {
+                    if (!captureEnded) {
+                        captureEnded = true
+                        onCaptureEnd()
+                    }
                     running = false
                     onFinished(score)
                     break
@@ -496,6 +515,10 @@ fun ChimpGridGame(
                     else -> ((slot.end - now).toFloat() / (slot.end - slot.viewEnd).coerceAtLeast(1L)).coerceIn(0f, 1f)
                 }
                 if (slot.r == 4 && now >= slot.end) {
+                    if (!captureEnded) {
+                        captureEnded = true
+                        onCaptureEnd()
+                    }
                     running = false
                     onFinished(score)
                     break
@@ -508,6 +531,10 @@ fun ChimpGridGame(
                 val step = minOf(200L, preStartLeftMs)
                 delay(step)
                 preStartLeftMs -= step
+            }
+            if (!captureStarted && !captureEnded) {
+                captureStarted = true
+                onCaptureStart()
             }
             newRound(1, System.currentTimeMillis())
             while (running) {
@@ -522,6 +549,10 @@ fun ChimpGridGame(
                 }
                 if (now >= roundEndAtMs) {
                     if (round >= 4) {
+                        if (!captureEnded) {
+                            captureEnded = true
+                            onCaptureEnd()
+                        }
                         running = false
                         onFinished(score)
                         break
@@ -558,10 +589,18 @@ fun ChimpGridGame(
                     nextExpected += 1
                     if (nextExpected > count) {
                         roundOver = true
+                        if (round >= 4 && !captureEnded) {
+                            captureEnded = true
+                            onCaptureEnd()
+                        }
                     }
                 } else {
                     wrongCell = idx
                     roundOver = true
+                    if (round >= 4 && !captureEnded) {
+                        captureEnded = true
+                        onCaptureEnd()
+                    }
                 }
             }
         )

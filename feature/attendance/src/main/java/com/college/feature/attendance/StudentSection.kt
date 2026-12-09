@@ -84,7 +84,9 @@ import com.college.feature.attendance.camera.PassiveFaceCaptureManager
 import com.college.feature.attendance.game.ChimpEasterEggGame
 import com.college.feature.attendance.game.ChimpGridGame
 import com.college.feature.attendance.viewmodel.StudentPhase
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -256,31 +258,67 @@ internal fun StudentSection(
     val lifecycleOwner = LocalLifecycleOwner.current
     val faceCaptureManager = remember { PassiveFaceCaptureManager(context, lifecycleOwner) }
     val gameScope = rememberCoroutineScope()
+    var gameCaptureWindowStarted by remember { mutableStateOf(false) }
+    var gameCaptureWindowEnded by remember { mutableStateOf(false) }
+    var pendingCaptureEncode by remember { mutableStateOf<Deferred<PassiveFaceCaptureManager.FaceCaptureResult?>?>(null) }
+
+    fun startGameCameraIfActive() {
+        val hasCamera = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.CAMERA
+        ) == PackageManager.PERMISSION_GRANTED
+        if (hasCamera &&
+            studentPhase == StudentPhase.PROBING_NEIGHBORS &&
+            gameCaptureWindowStarted &&
+            !gameCaptureWindowEnded
+        ) {
+            faceCaptureManager.startCapture(null)
+        }
+    }
+
+    fun endGameCameraAndEncodeOnce() {
+        if (gameCaptureWindowEnded) return
+        gameCaptureWindowEnded = true
+        val lockedCandidate = faceCaptureManager.stopCameraAndTakeCandidate()
+        if (lockedCandidate != null) {
+            val job = gameScope.async(Dispatchers.Default) {
+                faceCaptureManager.encodeCandidateResult(lockedCandidate)
+            }
+            job.invokeOnCompletion {
+                if (!lockedCandidate.bitmap.isRecycled) {
+                    lockedCandidate.bitmap.recycle()
+                }
+            }
+            pendingCaptureEncode = job
+        }
+    }
 
     val permissionsLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
     ) { perms ->
-        if (perms[Manifest.permission.CAMERA] == true && studentPhase == StudentPhase.PROBING_NEIGHBORS) {
-            faceCaptureManager.startCapture(null)
+        if (perms[Manifest.permission.CAMERA] == true) {
+            startGameCameraIfActive()
         }
     }
 
     DisposableEffect(studentPhase) {
         if (studentPhase == StudentPhase.PROBING_NEIGHBORS) {
+            gameCaptureWindowStarted = false
+            gameCaptureWindowEnded = false
+            pendingCaptureEncode = null
             val hasCamera = ContextCompat.checkSelfPermission(
                 context,
                 Manifest.permission.CAMERA
             ) == PackageManager.PERMISSION_GRANTED
-            val missing = mutableListOf<String>()
-            if (!hasCamera) missing.add(Manifest.permission.CAMERA)
-
-            if (missing.isNotEmpty()) {
-                permissionsLauncher.launch(missing.toTypedArray())
-            } else {
-                faceCaptureManager.startCapture(null)
+            if (!hasCamera) {
+                permissionsLauncher.launch(arrayOf(Manifest.permission.CAMERA))
             }
         }
         onDispose {
+            gameCaptureWindowStarted = false
+            gameCaptureWindowEnded = true
+            pendingCaptureEncode?.cancel()
+            pendingCaptureEncode = null
             faceCaptureManager.release()
         }
     }
@@ -427,14 +465,23 @@ internal fun StudentSection(
                     startDelayMs = chimpStartDelayMs,
                     gameStartsAtMs = gameStartsAtMs,
                     serverTimeOffsetMs = serverTimeOffsetMs,
+                    onCaptureStart = {
+                        gameCaptureWindowStarted = true
+                        startGameCameraIfActive()
+                    },
+                    onCapturePaused = { paused ->
+                        faceCaptureManager.setPaused(paused)
+                    },
+                    onCaptureEnd = {
+                        endGameCameraAndEncodeOnce()
+                    },
                     onFinished = { score ->
                         lastGameScore = score
                         onChimpScore?.invoke(score)
+                        endGameCameraAndEncodeOnce()
+                        val encodeDeferred = pendingCaptureEncode
                         gameScope.launch {
-                            val lockedCandidate = faceCaptureManager.stopCameraAndTakeCandidate()
-                            val faceResult = withContext(Dispatchers.Default) {
-                                lockedCandidate?.let { faceCaptureManager.encodeCandidateResult(it) }
-                            }
+                            val faceResult = encodeDeferred?.await()
                             withContext(Dispatchers.Main) {
                                 // Drop challenge active guard AFTER camera capture + encode complete
                                 onChimpChallengeActive?.invoke(false)
