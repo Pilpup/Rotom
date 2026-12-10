@@ -44,13 +44,10 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollDispatcher
@@ -437,60 +434,11 @@ fun CollapsingHeaderScaffold(
 }
 
 /**
- * Applies a pure alpha-destination mask along both top and bottom edges of a scroll viewport so
- * scrolled items dissolve smoothly instead of clipping sharply against edge boundaries.
+ * Retained no-op modifier for binary/source compatibility across scroll containers.
+ * Root edge vignettes in [MainActivity] already provide top/bottom ambient occlusion
+ * without allocating a full-viewport [CompositingStrategy.Offscreen] FBO per list.
  */
 fun Modifier.verticalEdgeFade(
     topEdgeHeight: Dp = 18.dp,
     bottomEdgeHeight: Dp = 44.dp
 ): Modifier = this
-    .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
-    .drawWithCache {
-        val topPx = topEdgeHeight.toPx().coerceAtMost(size.height * 0.45f)
-        val topBrush = if (topPx > 0.5f) {
-            Brush.verticalGradient(
-                0.0f to Color.Transparent,
-                0.45f to Color.Black.copy(alpha = 0.45f),
-                0.82f to Color.Black.copy(alpha = 0.90f),
-                1.0f to Color.Black,
-                startY = 0f,
-                endY = topPx
-            )
-        } else null
-        val topSize = Size(size.width, topPx)
-
-        val bottomPx = bottomEdgeHeight.toPx().coerceAtMost(size.height * 0.45f)
-        val bottomStartY = size.height - bottomPx
-        val bottomBrush = if (bottomPx > 0.5f) {
-            Brush.verticalGradient(
-                0.0f to Color.Black,
-                0.32f to Color.Black.copy(alpha = 0.72f),
-                0.68f to Color.Black.copy(alpha = 0.24f),
-                1.0f to Color.Transparent,
-                startY = bottomStartY,
-                endY = size.height
-            )
-        } else null
-        val bottomTopLeft = Offset(0f, bottomStartY)
-        val bottomSize = Size(size.width, bottomPx)
-
-        onDrawWithContent {
-            drawContent()
-            if (topBrush != null) {
-                drawRect(
-                    brush = topBrush,
-                    topLeft = Offset.Zero,
-                    size = topSize,
-                    blendMode = BlendMode.DstIn
-                )
-            }
-            if (bottomBrush != null) {
-                drawRect(
-                    brush = bottomBrush,
-                    topLeft = bottomTopLeft,
-                    size = bottomSize,
-                    blendMode = BlendMode.DstIn
-                )
-            }
-        }
-    }

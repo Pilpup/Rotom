@@ -699,73 +699,12 @@ fun AppSearchPill(
     }
 
     if (glass) {
-        val isDark = AppTheme.colors.isDark
-        val frostedCtrl = LocalFrostedBackdropController.current
-        val engine = LocalBackgroundEngine.current
-        val view = LocalView.current
-        val pillWinLoc = remember { IntArray(2) }
-        val pillOrigin = remember { object { var x = 0f; var y = 0f } }
-        val blurRenderer = remember(frostedCtrl) {
-            if (frostedCtrl != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                FrostedPillBlurRenderer()
-            } else {
-                null
-            }
-        }
-        val usesLiveBlur = blurRenderer != null &&
-            frostedCtrl != null &&
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
-
-        if (usesLiveBlur && frostedCtrl != null && blurRenderer != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            DisposableEffect(frostedCtrl) {
-                frostedCtrl.acquire()
-                onDispose { frostedCtrl.release() }
-            }
-            val pillOverlayColor = if (isDark) Color(0xFF0A0E1B).copy(alpha = 0.28f) else Color(0xFFF7F9FC).copy(alpha = 0.36f)
-            GlassSurface(
-                modifier = pillModifier.onPlaced { coords ->
-                    view.getLocationOnScreen(pillWinLoc)
-                    val pos = coords.positionInWindow()
-                    pillOrigin.x = pillWinLoc[0] + pos.x
-                    pillOrigin.y = pillWinLoc[1] + pos.y
-                },
-                shape = RoundedCornerShape(24.dp),
-                filmGrain = false
-            ) {
-                Box(
-                    modifier = Modifier
-                        .matchParentSize()
-                        .drawBehind {
-                            engine?.blurPulseTick
-                            val sig = frostedCtrl.scrollSignal
-                            blurRenderer.draw(
-                                drawScope = this,
-                                controller = frostedCtrl,
-                                screenX = pillOrigin.x,
-                                screenY = pillOrigin.y,
-                                scrollSignal = sig,
-                                blurRadius = 18.dp
-                            )
-                            drawRect(color = pillOverlayColor)
-                            // Film grain stays 50% stronger than normal islands (0.53 * 1.5 ≈ 0.80),
-                            // drawn over the blurred frost so it reads crisply.
-                            drawRect(brush = GlassStaticAssets.bgNoiseBrush, alpha = 0.80f)
-                        }
-                )
-                Content()
-            }
-        } else {
-            GlassSurface(
-                modifier = pillModifier,
-                shape = RoundedCornerShape(24.dp),
-                nested = true,
-                frosted = true,
-                backdropBlur = true,
-                filmGrain = true,
-                filmGrainAlpha = 0.80f
-            ) {
-                Content()
-            }
+        GlassSurface(
+            modifier = pillModifier,
+            shape = RoundedCornerShape(24.dp),
+            filmGrain = false
+        ) {
+            Content()
         }
     } else {
         Surface(

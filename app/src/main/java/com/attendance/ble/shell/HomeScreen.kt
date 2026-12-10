@@ -69,13 +69,11 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalView
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
@@ -104,14 +102,12 @@ import com.college.core.ui.components.AppDivider
 import com.college.core.ui.components.AppProfileCard
 import com.college.core.ui.components.AppSearchPill
 import com.college.core.ui.components.GlassSurface
-import com.college.core.ui.components.LocalFrostedBackdropController
 import com.college.core.ui.components.profileAccentColor
 import com.college.core.ui.components.OneUiPressSpring
 import com.college.core.ui.components.clearAvatarCache
 import com.college.core.ui.components.clearGlassCache
 import com.college.core.ui.components.connectedCardSliceShape
 import com.college.core.ui.components.connectedSliceEdge
-import com.college.core.ui.components.recordFrostedScrollBackdrop
 import com.college.core.ui.components.rememberLatchedPressedState
 import com.college.core.ui.components.ProfilePhotoPreviewDialog
 import com.college.core.ui.components.PokemonTrainerCard
@@ -144,7 +140,6 @@ fun HomeScreen(
     var showDevActingDialog by remember { mutableStateOf(false) }
     var showPhotoPreview by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
-    val backdropBlurred = showAccountDialog || showPhotoPreview || showDevActingDialog || showServerUrlDialog
 
     // R8 (review §3.3): the unmasked account is collected state now — the old
     // direct getter re-parsed Gson JSON from prefs on every recomposition and
@@ -225,31 +220,16 @@ fun HomeScreen(
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
-            .then(
-                if (backdropBlurred && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    Modifier.blur(20.dp)
-                } else {
-                    Modifier
-                }
-            )
             .systemBarsPadding()
     ) {
         val screenHeight = maxHeight
         val viewingAreaHeight = (screenHeight * 0.28f).coerceIn(180.dp, 250.dp)
-        val frostedCtrl = LocalFrostedBackdropController.current
         val homeScrollState = rememberScrollState()
-        LaunchedEffect(homeScrollState, frostedCtrl) {
-            if (frostedCtrl == null) return@LaunchedEffect
-            snapshotFlow { homeScrollState.value }.collect {
-                frostedCtrl.notifyScrollChanged()
-            }
-        }
 
         // Main content column shifted down for one-handed reach without scrolling
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .recordFrostedScrollBackdrop(frostedCtrl)
                 .padding(horizontal = 16.dp)
                 .verticalScroll(homeScrollState),
             verticalArrangement = Arrangement.spacedBy(14.dp)

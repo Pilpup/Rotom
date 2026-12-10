@@ -1,15 +1,7 @@
 package com.college.core.ui.components
 
-import android.app.Activity
-import android.content.Context
-import android.content.ContextWrapper
-import android.graphics.Bitmap
-import android.graphics.Rect as AndroidRect
 import android.os.Build
-import android.os.Handler
-import android.os.Looper
 import android.os.SystemClock
-import android.view.PixelCopy
 import androidx.compose.animation.AnimatedContentTransitionScope
 import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.animateColorAsState
@@ -23,7 +15,6 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -49,32 +40,14 @@ import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
-import androidx.compose.ui.draw.BlurredEdgeTreatment
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.onPlaced
-import androidx.compose.ui.layout.positionInRoot
-import androidx.compose.ui.layout.positionInWindow
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalView
-import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.asImageBitmap
-import kotlin.math.roundToInt
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
@@ -82,14 +55,22 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.college.core.ui.theme.AppTheme
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 // Connected row position inside LazyColumn card islands so outer borders skip internal dividers.
 enum class GlassSliceEdge {
@@ -99,11 +80,10 @@ enum class GlassSliceEdge {
     BOTTOM
 }
 
-// Enables borderless Apple Liquid Glass (zero perimeter outline stroke; pure interior
-// transparency + directional bevel glints) across the app by default.
+// Enables borderless Apple Liquid Glass (ultra-soft specular bevel glints without hard frames).
 val LocalBorderlessGlass = staticCompositionLocalOf { true }
 
-// Enables background orb-directed border light reflection/transmission on glass surfaces.
+// Retained for API compatibility with theme/callers.
 val LocalOrbReactiveGlass = staticCompositionLocalOf { true }
 
 private class GlassCardOrigin(
@@ -154,46 +134,42 @@ private class SliceRimPathCache {
         sliceEdge: GlassSliceEdge,
         w: Float,
         h: Float,
-        strokeWidthPx: Float,
         cornerRadiusPx: Float
     ): Path {
-        if (w == lastW && h == lastH && sliceEdge == lastEdge &&
-            strokeWidthPx == lastStroke && cornerRadiusPx == lastRadius
-        ) {
+        if (w == lastW && h == lastH && sliceEdge == lastEdge && cornerRadiusPx == lastRadius) {
             return path
         }
         lastW = w
         lastH = h
         lastEdge = sliceEdge
-        lastStroke = strokeWidthPx
+        lastStroke = 0f
         lastRadius = cornerRadiusPx
-        val inset = strokeWidthPx * 0.5f
         val r = cornerRadiusPx.coerceAtMost(minOf(w, h) * 0.5f)
         path.reset()
         when (sliceEdge) {
             GlassSliceEdge.TOP -> {
-                path.moveTo(inset, h)
-                path.lineTo(inset, inset + r)
+                path.moveTo(0f, h)
+                path.lineTo(0f, r)
                 if (r > 0f) {
-                    path.arcTo(Rect(inset, inset, inset + 2f * r, inset + 2f * r), 180f, 90f, false)
+                    path.arcTo(Rect(0f, 0f, 2f * r, 2f * r), 180f, 90f, false)
                 }
-                path.lineTo(w - inset - r, inset)
+                path.lineTo(w - r, 0f)
                 if (r > 0f) {
-                    path.arcTo(Rect(w - inset - 2f * r, inset, w - inset, inset + 2f * r), 270f, 90f, false)
+                    path.arcTo(Rect(w - 2f * r, 0f, w, 2f * r), 270f, 90f, false)
                 }
-                path.lineTo(w - inset, h)
+                path.lineTo(w, h)
             }
             GlassSliceEdge.BOTTOM -> {
-                path.moveTo(inset, 0f)
-                path.lineTo(inset, h - inset - r)
+                path.moveTo(0f, 0f)
+                path.lineTo(0f, h - r)
                 if (r > 0f) {
-                    path.arcTo(Rect(inset, h - inset - 2f * r, inset + 2f * r, h - inset), 180f, -90f, false)
+                    path.arcTo(Rect(0f, h - 2f * r, 2f * r, h), 180f, -90f, false)
                 }
-                path.lineTo(w - inset - r, h - inset)
+                path.lineTo(w - r, h)
                 if (r > 0f) {
-                    path.arcTo(Rect(w - inset - 2f * r, h - inset - 2f * r, w - inset, h - inset), 90f, -90f, false)
+                    path.arcTo(Rect(w - 2f * r, h - 2f * r, w, h), 90f, -90f, false)
                 }
-                path.lineTo(w - inset, 0f)
+                path.lineTo(w, 0f)
             }
             else -> Unit
         }
@@ -201,33 +177,33 @@ private class SliceRimPathCache {
     }
 }
 
-private fun DrawScope.drawSliceRim(
+private fun DrawScope.drawSliceBevelStroke(
     sliceEdge: GlassSliceEdge,
     brush: Brush,
-    strokeWidthPx: Float,
+    alpha: Float,
+    style: Stroke,
     cornerRadiusPx: Float,
     cache: SliceRimPathCache
 ) {
     val w = size.width
     val h = size.height
-    val inset = strokeWidthPx * 0.5f
-    val style = Stroke(width = strokeWidthPx)
-
     when (sliceEdge) {
         GlassSliceEdge.STANDALONE -> Unit
         GlassSliceEdge.MIDDLE -> {
-            drawLine(brush, Offset(inset, 0f), Offset(inset, h), strokeWidth = strokeWidthPx)
-            drawLine(brush, Offset(w - inset, 0f), Offset(w - inset, h), strokeWidth = strokeWidthPx)
+            drawLine(brush, Offset(0f, 0f), Offset(0f, h), strokeWidth = style.width, alpha = alpha)
+            drawLine(brush, Offset(w, 0f), Offset(w, h), strokeWidth = style.width, alpha = alpha)
         }
         GlassSliceEdge.TOP,
         GlassSliceEdge.BOTTOM -> {
-            val path = cache.getPath(sliceEdge, w, h, strokeWidthPx, cornerRadiusPx)
-            drawPath(path, brush = brush, style = style)
+            val path = cache.getPath(sliceEdge, w, h, cornerRadiusPx)
+            drawPath(path, brush = brush, alpha = alpha, style = style)
         }
     }
 }
 
-// 100% transparent Liquid Glass surface drawn over the live root BackgroundEngine mesh.
+// Cached Crystal Liquid Glass surface over the live root BackgroundEngine mesh.
+// Reproduces curved optical glass depth (5.2dp feathered bevel + corner catchlights + slice-continuous
+// side fade) with pure Compose drawWithCache geometry so HWUI caches every card with zero shader/blur work.
 @Composable
 fun GlassSurface(
     modifier: Modifier = Modifier,
@@ -250,103 +226,77 @@ fun GlassSurface(
     val colors = AppTheme.colors
     val engine = LocalBackgroundEngine.current
     val palette = LocalProfilePalette.current
-    val layoutDirection = LocalLayoutDirection.current
     val useMesh = engine != null
-    val orbColorsRgb = remember(palette, colors) {
-        GlassRenderCache.getOrBuild(palette, colors, includeCpuMeshes = false).orbColorsRgb
+    val layoutDirection = LocalLayoutDirection.current
+
+    val paletteAssets = remember(palette, colors) {
+        GlassRenderCache.getOrBuild(palette, colors, includeCpuMeshes = false)
     }
     val cardOrigin = remember { GlassCardOrigin() }
-
-    val capShader = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-        TransparentGlassCapability.isSupported &&
-        TransparentGlassCapShader.isAvailable
-    ) {
-        TransparentGlassCapShader
-    } else {
-        null
+    val rimWarmColor = remember(colors.isDark, paletteAssets) {
+        if (colors.isDark) lerp(Color.White, paletteAssets.nodeColors[0], 0.22f) else Color.White
     }
-    val usesShaderCap = capShader != null &&
-        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-        !(nested && shape === CircleShape)
+    val rimBotColor = remember(colors.isDark, paletteAssets) {
+        if (colors.isDark) lerp(Color.White, paletteAssets.nodeColors[1], 0.24f) else Color.White
+    }
+    val rimMidColor = remember(rimWarmColor, rimBotColor) {
+        lerp(rimWarmColor, rimBotColor, 0.5f)
+    }
 
-    val rimBrush = GlassStaticAssets.rimBrush(colors.isDark, nested)
-    val topGlossBrush = GlassStaticAssets.topGlossBrush(colors.isDark, nested)
+    val rimScale = if (nested) 0.72f else 1f
+    val wallAlpha = (if (colors.isDark) 0.13f else 0.30f) * rimScale
+    val topPeak = (if (colors.isDark) 0.76f else 0.90f) * rimScale
+    val botPeak = (if (colors.isDark) 0.60f else 0.74f) * rimScale
 
-    // Floating dialogs/menus keep a dark/frosted veil for legibility; standard islands stay 100% clear.
+    val sliceContinuousRimBrush = remember(sliceEdge, rimWarmColor, rimMidColor, rimBotColor, wallAlpha, topPeak, botPeak) {
+        when (sliceEdge) {
+            GlassSliceEdge.STANDALONE -> Brush.verticalGradient(
+                0.00f to rimWarmColor.copy(alpha = topPeak),
+                0.24f to rimMidColor.copy(alpha = topPeak * 0.36f),
+                0.50f to rimMidColor.copy(alpha = wallAlpha),
+                0.76f to rimBotColor.copy(alpha = botPeak * 0.36f),
+                1.00f to rimBotColor.copy(alpha = botPeak)
+            )
+            GlassSliceEdge.TOP -> Brush.verticalGradient(
+                0.00f to rimWarmColor.copy(alpha = topPeak),
+                0.48f to rimMidColor.copy(alpha = topPeak * 0.34f),
+                1.00f to rimMidColor.copy(alpha = wallAlpha)
+            )
+            GlassSliceEdge.MIDDLE -> SolidColor(rimMidColor.copy(alpha = wallAlpha))
+            GlassSliceEdge.BOTTOM -> Brush.verticalGradient(
+                0.00f to rimMidColor.copy(alpha = wallAlpha),
+                0.52f to rimBotColor.copy(alpha = botPeak * 0.34f),
+                1.00f to rimBotColor.copy(alpha = botPeak)
+            )
+        }
+    }
+
+    // Clear glass islands stay 100% transparent so root mesh & grain shine through unobstructed;
+    // frosted dialogs/menus keep a rich translucent panel veil for legibility.
     val frostedTint = remember(colors.isDark, nested, frosted, backdropBlur, useMesh) {
-        if (backdropBlur) {
-            Color.Transparent
-        } else if (!frosted && useMesh) {
-            Color.Transparent
-        } else if (colors.isDark) {
-            val base = when {
-                frosted -> Color(0xFF0B0F1A)
-                nested -> Color(0xFF1A2033)
-                else -> Color(0xFF080A12)
+        when {
+            backdropBlur -> if (colors.isDark) {
+                Color(0xFF0A0E1A).copy(alpha = 0.88f)
+            } else {
+                Color(0xFFF7F9FC).copy(alpha = 0.92f)
             }
-            base.copy(alpha = if (frosted) 0.78f else if (nested) 0.72f else 0.62f)
-        } else {
-            val base = if (frosted) Color(0xFFF7F9FC) else Color.White
-            base.copy(alpha = if (frosted) 0.86f else if (nested) 0.82f else 0.72f)
+            frosted -> if (colors.isDark) {
+                Color(0xFF0B0F1A).copy(alpha = 0.78f)
+            } else {
+                Color(0xFFF7F9FC).copy(alpha = 0.86f)
+            }
+            useMesh -> Color.Transparent
+            colors.isDark -> (if (nested) Color(0xFF1A2033) else Color(0xFF080A12))
+                .copy(alpha = if (nested) 0.72f else 0.62f)
+            else -> Color.White.copy(alpha = if (nested) 0.82f else 0.72f)
         }
     }
 
-    val context = LocalContext.current
-    val popupView = LocalView.current
-    var captureSrcRect by remember { mutableStateOf<AndroidRect?>(null) }
-    var capturedBackdrop by remember { mutableStateOf<ImageBitmap?>(null) }
-
-    val backdropScope = if (backdropBlur) rememberCoroutineScope() else null
-
-    if (backdropBlur && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-        LaunchedEffect(captureSrcRect) {
-            val rect = captureSrcRect ?: return@LaunchedEffect
-            // Initial frame captures immediately; re-captures (e.g. during animated dialog resize)
-            // wait until bounds settle so animations never drop frames allocating PixelCopy bitmaps.
-            if (capturedBackdrop != null) {
-                delay(90)
-            }
-            val activity = context.findActivity() ?: return@LaunchedEffect
-            val window = activity.window ?: return@LaunchedEffect
-            val scaleDown = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) 3 else 6
-            val bmpW = (rect.width() / scaleDown).coerceAtLeast(16)
-            val bmpH = (rect.height() / scaleDown).coerceAtLeast(16)
-            val destBitmap = Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888)
-            try {
-                PixelCopy.request(
-                    window,
-                    rect,
-                    destBitmap,
-                    { result ->
-                        if (result == PixelCopy.SUCCESS) {
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                                capturedBackdrop = destBitmap.asImageBitmap()
-                            } else {
-                                backdropScope?.launch {
-                                    val blurred = withContext(Dispatchers.Default) {
-                                        boxBlurBitmap(destBitmap, passes = 2)
-                                    }
-                                    capturedBackdrop = blurred.asImageBitmap()
-                                } ?: destBitmap.recycle()
-                            }
-                        } else {
-                            destBitmap.recycle()
-                        }
-                    },
-                    Handler(Looper.getMainLooper())
-                )
-            } catch (_: Exception) {
-                destBitmap.recycle()
-            }
-        }
-    }
-
-    val standaloneBorder: BorderStroke? = when {
+    val fallbackBorder: BorderStroke? = when {
         border != null -> border
         borderless -> null
-        usesShaderCap -> null
         sliceEdge != GlassSliceEdge.STANDALONE -> null
-        else -> BorderStroke(1.dp, rimBrush)
+        else -> BorderStroke(1.dp, sliceContinuousRimBrush)
     }
 
     val pressInteraction = if (onClick != null) interactionSource ?: remember { MutableInteractionSource() } else null
@@ -362,6 +312,29 @@ fun GlassSurface(
         null
     }
 
+    val unitSpotBrush = if (pressProgressState != null) {
+        if (colors.isDark) GlassStaticAssets.pressSpotDark else GlassStaticAssets.pressSpotLight
+    } else {
+        null
+    }
+    val drawAutoRim = border == null && !(nested && shape === CircleShape)
+    val capShader = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+        TransparentGlassCapability.isSupported &&
+        TransparentGlassCapShader.isAvailable
+    ) {
+        TransparentGlassCapShader
+    } else {
+        null
+    }
+    val usesShaderCap = capShader != null &&
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+        drawAutoRim
+    val sliceRimCache = if (drawAutoRim && !usesShaderCap && sliceEdge != GlassSliceEdge.STANDALONE) {
+        remember { SliceRimPathCache() }
+    } else {
+        null
+    }
+
     Box(
         modifier = modifier
             .then(
@@ -370,33 +343,6 @@ fun GlassSurface(
                         val rootPos = coords.positionInRoot()
                         cardOrigin.x = rootPos.x
                         cardOrigin.y = rootPos.y
-                    }
-                } else {
-                    Modifier
-                }
-            )
-            .then(
-                if (backdropBlur) {
-                    Modifier.onGloballyPositioned { coords ->
-                        val decor = context.findActivity()?.window?.decorView ?: return@onGloballyPositioned
-                        val decorW = decor.width
-                        val decorH = decor.height
-                        if (decorW <= 0 || decorH <= 0 || coords.size.width <= 0 || coords.size.height <= 0) {
-                            return@onGloballyPositioned
-                        }
-                        val popupLoc = IntArray(2)
-                        val decorLoc = IntArray(2)
-                        popupView.getLocationOnScreen(popupLoc)
-                        decor.getLocationOnScreen(decorLoc)
-                        val pos = coords.positionInWindow()
-                        val left = (popupLoc[0] + pos.x.roundToInt() - decorLoc[0]).coerceIn(0, decorW - 1)
-                        val top = (popupLoc[1] + pos.y.roundToInt() - decorLoc[1]).coerceIn(0, decorH - 1)
-                        val right = (left + coords.size.width).coerceIn(left + 1, decorW)
-                        val bottom = (top + coords.size.height).coerceIn(top + 1, decorH)
-                        val nextRect = AndroidRect(left, top, right, bottom)
-                        if (captureSrcRect != nextRect) {
-                            captureSrcRect = nextRect
-                        }
                     }
                 } else {
                     Modifier
@@ -422,7 +368,8 @@ fun GlassSurface(
                 }
             )
             .then(
-                if (filmGrain) {
+                // Root background already renders film grain; only frosted modal overlays add local grain.
+                if (filmGrain && (frosted || backdropBlur)) {
                     Modifier.drawBehind {
                         drawRect(brush = GlassStaticAssets.bgNoiseBrush, alpha = filmGrainAlpha.coerceIn(0f, 1f))
                     }
@@ -430,7 +377,34 @@ fun GlassSurface(
                     Modifier
                 }
             )
-            .then(if (standaloneBorder != null) Modifier.border(standaloneBorder, shape) else Modifier)
+            .then(if (fallbackBorder != null) Modifier.border(fallbackBorder, shape) else Modifier)
+            .then(
+                if (!usesShaderCap && drawAutoRim) {
+                    Modifier.drawWithCache {
+                        val cornerRadiusPx = sliceCornerRadius.toPx()
+                        val rimOutline = if (sliceEdge == GlassSliceEdge.STANDALONE) {
+                            shape.createOutline(size, layoutDirection, this)
+                        } else {
+                            null
+                        }
+                        val bevelScale = if (nested) 0.62f else 1f
+                        val strokeMidBevel = Stroke(width = (5.2f * bevelScale).dp.toPx())
+                        val strokeCrystalLip = Stroke(width = (1.3f * bevelScale).dp.toPx())
+                        onDrawWithContent {
+                            drawContent()
+                            if (rimOutline != null) {
+                                drawOutline(rimOutline, brush = sliceContinuousRimBrush, alpha = 0.16f, style = strokeMidBevel)
+                                drawOutline(rimOutline, brush = sliceContinuousRimBrush, alpha = 0.80f, style = strokeCrystalLip)
+                            } else if (sliceRimCache != null) {
+                                drawSliceBevelStroke(sliceEdge, sliceContinuousRimBrush, 0.16f, strokeMidBevel, cornerRadiusPx, sliceRimCache)
+                                drawSliceBevelStroke(sliceEdge, sliceContinuousRimBrush, 0.80f, strokeCrystalLip, cornerRadiusPx, sliceRimCache)
+                            }
+                        }
+                    }
+                } else {
+                    Modifier
+                }
+            )
             .then(
                 if (pressInteraction != null && onClick != null && enabled) {
                     Modifier.clickable(
@@ -443,35 +417,6 @@ fun GlassSurface(
                 }
             )
     ) {
-        if (backdropBlur) {
-            val tintOverlay = if (colors.isDark) {
-                Color(0xFF0A0E1A).copy(alpha = if (capturedBackdrop != null) 0.32f else 0.62f)
-            } else {
-                Color(0xFFF7F9FC).copy(alpha = if (capturedBackdrop != null) 0.42f else 0.70f)
-            }
-            val backdrop = capturedBackdrop
-            if (backdrop != null) {
-                Image(
-                    bitmap = backdrop,
-                    contentDescription = null,
-                    contentScale = ContentScale.FillBounds,
-                    modifier = Modifier
-                        .matchParentSize()
-                        .then(
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                                Modifier.blur(20.dp, edgeTreatment = BlurredEdgeTreatment.Rectangle)
-                            } else {
-                                Modifier
-                            }
-                        )
-                )
-            }
-            Box(
-                modifier = Modifier
-                    .matchParentSize()
-                    .background(tintOverlay)
-            )
-        }
         if (pressProgressState != null) {
             Box(
                 propagateMinConstraints = true,
@@ -486,90 +431,72 @@ fun GlassSurface(
             content()
         }
 
-        val unitSpotBrush = if (pressProgressState != null) {
-            if (colors.isDark) GlassStaticAssets.pressSpotDark else GlassStaticAssets.pressSpotLight
-        } else {
-            null
-        }
-        val sliceRimCache = if (!usesShaderCap && !borderless && sliceEdge != GlassSliceEdge.STANDALONE && border == null) {
-            remember { SliceRimPathCache() }
-        } else {
-            null
-        }
+        // Isolate live orb-reactive rim & press highlight in its own RenderNode so card text/icons never re-record.
+        if (usesShaderCap || pressProgressState != null) {
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .graphicsLayer()
+                    .drawWithCache {
+                        val cornerRadiusPx = sliceCornerRadius.toPx()
+                        val sliceMask = sliceMaskForEdge(sliceEdge)
+                        val radii = if (usesShaderCap) {
+                            extractGlassCornerRadii(
+                                shape = shape,
+                                widthPx = size.width,
+                                heightPx = size.height,
+                                density = this,
+                                layoutDirection = layoutDirection,
+                                sliceEdge = sliceEdge,
+                                fallbackCornerPx = cornerRadiusPx
+                            )
+                        } else {
+                            null
+                        }
+                        onDrawBehind {
+                            val spotAlpha = pressProgressState?.value?.coerceIn(0f, 1f) ?: 0f
+                            if (spotAlpha > 0.005f && unitSpotBrush != null) {
+                                val spotCenter = latchedPress?.lastPressPos ?: Offset(size.width * 0.5f, size.height * 0.5f)
+                                val radius = (minOf(size.width, size.height) * 0.85f + maxOf(size.width, size.height) * 0.25f) *
+                                    (0.72f + 0.32f * spotAlpha)
+                                if (radius > 1f) {
+                                    withTransform({
+                                        translate(left = spotCenter.x, top = spotCenter.y)
+                                        scale(scaleX = radius, scaleY = radius, pivot = Offset.Zero)
+                                    }) {
+                                        drawCircle(
+                                            brush = unitSpotBrush,
+                                            radius = 1f,
+                                            center = Offset.Zero,
+                                            alpha = spotAlpha
+                                        )
+                                    }
+                                }
+                            }
 
-        // Isolate 33 Hz tilt-specular & press-tint overlay in its own graphicsLayer RenderNode
-        // so card text, icons, dividers, and filmGrain never re-record at 33fps.
-        Box(
-            modifier = Modifier
-                .matchParentSize()
-                .graphicsLayer()
-                .drawBehind {
-                    val spotAlpha = pressProgressState?.value?.coerceIn(0f, 1f) ?: 0f
-                    if (spotAlpha > 0.005f && unitSpotBrush != null) {
-                        val spotCenter = latchedPress?.lastPressPos ?: Offset(size.width * 0.5f, size.height * 0.5f)
-                        val radius = (minOf(size.width, size.height) * 0.85f + maxOf(size.width, size.height) * 0.25f) *
-                            (0.72f + 0.32f * spotAlpha)
-                        if (radius > 1f) {
-                            withTransform({
-                                translate(left = spotCenter.x, top = spotCenter.y)
-                                scale(scaleX = radius, scaleY = radius, pivot = Offset.Zero)
-                            }) {
-                                drawCircle(
-                                    brush = unitSpotBrush,
-                                    radius = 1f,
-                                    center = Offset.Zero,
-                                    alpha = spotAlpha
+                            if (usesShaderCap && capShader != null && radii != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                if (orbReactive && engine != null) {
+                                    engine.flow
+                                    engine.sway
+                                }
+                                capShader.draw(
+                                    drawScope = this,
+                                    radii = radii,
+                                    sliceMask = sliceMask,
+                                    nested = nested,
+                                    isDark = colors.isDark,
+                                    borderless = borderless,
+                                    orbReactive = orbReactive,
+                                    engine = engine,
+                                    orbColorsRgb = paletteAssets.orbColorsRgb,
+                                    cardOriginX = cardOrigin.x,
+                                    cardOriginY = cardOrigin.y
                                 )
                             }
                         }
                     }
-
-                    if (usesShaderCap && capShader != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                        val radii = extractGlassCornerRadii(
-                            shape = shape,
-                            widthPx = size.width,
-                            heightPx = size.height,
-                            density = this,
-                            layoutDirection = layoutDirection,
-                            sliceEdge = sliceEdge,
-                            fallbackCornerPx = sliceCornerRadius.toPx()
-                        )
-                        if (orbReactive && engine != null) {
-                            // Subscribe only this leaf draw node to 33fps orb drift even while phone sits still.
-                            engine.flow
-                            engine.sway
-                        }
-                        capShader.draw(
-                            drawScope = this,
-                            radii = radii,
-                            sliceMask = sliceMaskForEdge(sliceEdge),
-                            tiltX = engine?.gx ?: 0f,
-                            tiltY = engine?.gy ?: 1f,
-                            nested = nested,
-                            isDark = colors.isDark,
-                            borderless = borderless,
-                            orbReactive = orbReactive,
-                            engine = engine,
-                            orbColorsRgb = orbColorsRgb,
-                            cardOriginX = cardOrigin.x,
-                            cardOriginY = cardOrigin.y
-                        )
-                    } else {
-                        if (sliceEdge == GlassSliceEdge.STANDALONE || sliceEdge == GlassSliceEdge.TOP) {
-                            drawRect(brush = topGlossBrush)
-                        }
-                        if (sliceRimCache != null) {
-                            drawSliceRim(
-                                sliceEdge = sliceEdge,
-                                brush = rimBrush,
-                                strokeWidthPx = 1.dp.toPx(),
-                                cornerRadiusPx = sliceCornerRadius.toPx(),
-                                cache = sliceRimCache
-                            )
-                        }
-                    }
-                }
-        )
+            )
+        }
     }
 }
 
@@ -744,57 +671,6 @@ fun Modifier.oneUiSpringClickable(
             enabled = enabled,
             onClick = onClick
         )
-}
-
-private tailrec fun Context.findActivity(): Activity? = when (this) {
-    is Activity -> this
-    is ContextWrapper -> baseContext.findActivity()
-    else -> null
-}
-
-// Lightweight multi-pass 3x3 box blur for pre-Android 12 downsampled popup backdrops.
-private fun boxBlurBitmap(src: Bitmap, passes: Int): Bitmap {
-    val w = src.width
-    val h = src.height
-    if (w < 3 || h < 3) return src
-    var pixels = IntArray(w * h)
-    src.getPixels(pixels, 0, w, 0, 0, w, h)
-    var next = IntArray(w * h)
-    repeat(passes) {
-        for (y in 0 until h) {
-            val yPrev = (y - 1).coerceAtLeast(0) * w
-            val yCur = y * w
-            val yNext = (y + 1).coerceAtMost(h - 1) * w
-            for (x in 0 until w) {
-                val xPrev = (x - 1).coerceAtLeast(0)
-                val xNext = (x + 1).coerceAtMost(w - 1)
-                val c0 = pixels[yPrev + xPrev]
-                val c1 = pixels[yPrev + x]
-                val c2 = pixels[yPrev + xNext]
-                val c3 = pixels[yCur + xPrev]
-                val c4 = pixels[yCur + x]
-                val c5 = pixels[yCur + xNext]
-                val c6 = pixels[yNext + xPrev]
-                val c7 = pixels[yNext + x]
-                val c8 = pixels[yNext + xNext]
-                val r = ((c0 ushr 16) and 0xFF) + ((c1 ushr 16) and 0xFF) + ((c2 ushr 16) and 0xFF) +
-                    ((c3 ushr 16) and 0xFF) + ((c4 ushr 16) and 0xFF) + ((c5 ushr 16) and 0xFF) +
-                    ((c6 ushr 16) and 0xFF) + ((c7 ushr 16) and 0xFF) + ((c8 ushr 16) and 0xFF)
-                val g = ((c0 ushr 8) and 0xFF) + ((c1 ushr 8) and 0xFF) + ((c2 ushr 8) and 0xFF) +
-                    ((c3 ushr 8) and 0xFF) + ((c4 ushr 8) and 0xFF) + ((c5 ushr 8) and 0xFF) +
-                    ((c6 ushr 8) and 0xFF) + ((c7 ushr 8) and 0xFF) + ((c8 ushr 8) and 0xFF)
-                val b = (c0 and 0xFF) + (c1 and 0xFF) + (c2 and 0xFF) +
-                    (c3 and 0xFF) + (c4 and 0xFF) + (c5 and 0xFF) +
-                    (c6 and 0xFF) + (c7 and 0xFF) + (c8 and 0xFF)
-                next[yCur + x] = (0xFF shl 24) or ((r / 9) shl 16) or ((g / 9) shl 8) or (b / 9)
-            }
-        }
-        val tmp = pixels
-        pixels = next
-        next = tmp
-    }
-    src.setPixels(pixels, 0, w, 0, 0, w, h)
-    return src
 }
 
 // Shared morph transition for Crystal glow button labels and loading states.
