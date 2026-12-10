@@ -44,7 +44,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
@@ -445,39 +445,52 @@ fun Modifier.verticalEdgeFade(
     bottomEdgeHeight: Dp = 44.dp
 ): Modifier = this
     .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
-    .drawWithContent {
-        drawContent()
+    .drawWithCache {
         val topPx = topEdgeHeight.toPx().coerceAtMost(size.height * 0.45f)
-        if (topPx > 0.5f) {
-            drawRect(
-                brush = Brush.verticalGradient(
-                    0.0f to Color.Transparent,
-                    0.45f to Color.Black.copy(alpha = 0.45f),
-                    0.82f to Color.Black.copy(alpha = 0.90f),
-                    1.0f to Color.Black,
-                    startY = 0f,
-                    endY = topPx
-                ),
-                topLeft = Offset.Zero,
-                size = Size(size.width, topPx),
-                blendMode = BlendMode.DstIn
+        val topBrush = if (topPx > 0.5f) {
+            Brush.verticalGradient(
+                0.0f to Color.Transparent,
+                0.45f to Color.Black.copy(alpha = 0.45f),
+                0.82f to Color.Black.copy(alpha = 0.90f),
+                1.0f to Color.Black,
+                startY = 0f,
+                endY = topPx
             )
-        }
+        } else null
+        val topSize = Size(size.width, topPx)
+
         val bottomPx = bottomEdgeHeight.toPx().coerceAtMost(size.height * 0.45f)
-        if (bottomPx > 0.5f) {
-            val startY = size.height - bottomPx
-            drawRect(
-                brush = Brush.verticalGradient(
-                    0.0f to Color.Black,
-                    0.32f to Color.Black.copy(alpha = 0.72f),
-                    0.68f to Color.Black.copy(alpha = 0.24f),
-                    1.0f to Color.Transparent,
-                    startY = startY,
-                    endY = size.height
-                ),
-                topLeft = Offset(0f, startY),
-                size = Size(size.width, bottomPx),
-                blendMode = BlendMode.DstIn
+        val bottomStartY = size.height - bottomPx
+        val bottomBrush = if (bottomPx > 0.5f) {
+            Brush.verticalGradient(
+                0.0f to Color.Black,
+                0.32f to Color.Black.copy(alpha = 0.72f),
+                0.68f to Color.Black.copy(alpha = 0.24f),
+                1.0f to Color.Transparent,
+                startY = bottomStartY,
+                endY = size.height
             )
+        } else null
+        val bottomTopLeft = Offset(0f, bottomStartY)
+        val bottomSize = Size(size.width, bottomPx)
+
+        onDrawWithContent {
+            drawContent()
+            if (topBrush != null) {
+                drawRect(
+                    brush = topBrush,
+                    topLeft = Offset.Zero,
+                    size = topSize,
+                    blendMode = BlendMode.DstIn
+                )
+            }
+            if (bottomBrush != null) {
+                drawRect(
+                    brush = bottomBrush,
+                    topLeft = bottomTopLeft,
+                    size = bottomSize,
+                    blendMode = BlendMode.DstIn
+                )
+            }
         }
     }

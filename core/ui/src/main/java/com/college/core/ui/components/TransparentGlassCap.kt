@@ -125,40 +125,40 @@ float safePow(float x, float p) {
 
 // Each background blob is treated as a single huge spherical light source relative to the card axis
 // (halfSize.x, fragCoord.y) so only the border(s) facing the blob illuminate based on light angle & distance.
-float4 accumOrbLight(
+half4 accumOrbLight(
     float2 fragCoord,
     float2 refCenter,
     float2 n,
     float rad,
     float4 orbPosW,
-    float3 orbRgb
+    half3 orbRgb
 ) {
+    if (orbPosW.z <= 1e-4) return half4(0.0);
     float2 toPixel = orbPosW.xy - fragCoord;
     float d2 = dot(toPixel, toPixel);
+    // Distance attenuation fades out to 0 at distNorm == 3.8; skip expensive sqrts & pow beyond radius.
+    float maxDist2 = rad * rad * 14.44;
+    if (d2 >= maxDist2) return half4(0.0);
+
     float zDepth = rad * 0.42;
     float d3 = sqrt(max(d2 + zDepth * zDepth, 1e-4));
     float distNorm = d3 / max(rad, 1.0);
 
-    // Distance attenuation based on huge blob scale: bright near/inside the blob, fading smoothly outward.
     float farFade = 1.0 - smoothstep(2.0, 3.8, distNorm);
     float prox = orbPosW.z * farFade / (1.0 + 1.15 * distNorm * distNorm);
 
-    // Directional vector from the island reference axis to the whole blob center so giant blobs
-    // passing horizontally only light the incoming left/right edge without lighting top & bottom.
     float2 toBlob = orbPosW.xy - refCenter;
     float blobDepth = rad * 0.25;
     float blobDist = sqrt(max(dot(toBlob, toBlob) + blobDepth * blobDepth, 1e-4));
     float2 lightVec = toBlob / max(blobDist, 1.0);
 
     float dn = dot(n, lightVec);
-    // Smooth C1-continuous wrapped cosine falloff past 90 deg (-0.35..+1.0) eliminates sudden drops
-    // between lit borders and unlit borders across curved corners.
     float wrap = clamp((dn + 0.35) / 1.35, 0.0, 1.0);
     float smoothWrap = wrap * wrap * (3.0 - 2.0 * wrap);
     float facing = safePow(smoothWrap, 1.55);
 
-    float contrib = prox * (0.035 + 1.38 * facing);
-    return float4(orbRgb * contrib, contrib);
+    half contrib = half(prox * (0.035 + 1.38 * facing));
+    return half4(orbRgb * contrib, contrib);
 }
 
 half4 main(float2 fragCoord) {
@@ -204,18 +204,26 @@ half4 main(float2 fragCoord) {
 
             // Outer AA feather eliminates 1px edge aliasing flashes on rounded corners.
             float edgeAA = 1.0 - smoothstep(-0.35, 0.75, d);
-            // Laser-crisp outer crystal lip + tight optical bevel (uniform around corners & borders, 100% orb-driven).
-            float lip = exp(-distIn / max(hairlinePx * 0.72, 0.60));
-            float crispBevel = safePow(1.0 - smoothstep(0.0, bevelPx, distIn), 3.0);
+            // C1-continuous corner sensitivity (zero slope at side tangents so corners blend seamlessly without bulging).
+            float cornerMask = smoothstep(3.0, 18.0, rxCorner);
+            float nx2 = n.x * n.x;
+            float ny2 = n.y * n.y;
+            float sin2Sq = clamp(4.0 * nx2 * ny2, 0.0, 1.0);
+            float cornerFactor = cornerMask * sin2Sq * (1.6 - 0.6 * sin2Sq);
+
+            // Laser-crisp outer crystal lip + tight optical bevel, gently enriched at curved corners without thickening.
+            float lipDecay = max(hairlinePx * mix(0.70, 0.84, cornerFactor), 0.60);
+            float lip = exp(-distIn / lipDecay);
+            float crispBevel = safePow(1.0 - smoothstep(0.0, bevelPx, distIn), mix(3.15, 2.55, cornerFactor));
 
             float rad = max(uFlags2.y, 64.0);
             float2 refCenter = float2(halfSize.x, fragCoord.y);
 
-            float4 acc = accumOrbLight(fragCoord, refCenter, n, rad, uOrb0, uOrbC0)
-                       + accumOrbLight(fragCoord, refCenter, n, rad, uOrb1, uOrbC1)
-                       + accumOrbLight(fragCoord, refCenter, n, rad, uOrb2, uOrbC2)
-                       + accumOrbLight(fragCoord, refCenter, n, rad, uOrb3, uOrbC3)
-                       + accumOrbLight(fragCoord, refCenter, n, rad, uOrb4, uOrbC4);
+            half4 acc = accumOrbLight(fragCoord, refCenter, n, rad, uOrb0, half3(uOrbC0))
+                      + accumOrbLight(fragCoord, refCenter, n, rad, uOrb1, half3(uOrbC1))
+                      + accumOrbLight(fragCoord, refCenter, n, rad, uOrb2, half3(uOrbC2))
+                      + accumOrbLight(fragCoord, refCenter, n, rad, uOrb3, half3(uOrbC3))
+                      + accumOrbLight(fragCoord, refCenter, n, rad, uOrb4, half3(uOrbC4));
 
             float orbEnergy = clamp(acc.w * 1.95, 0.0, 3.6);
             if (orbEnergy <= 1e-4) return half4(0.0);
@@ -223,8 +231,8 @@ half4 main(float2 fragCoord) {
             float3 avgOrb = (acc.w > 1e-4) ? clamp(acc.rgb / max(acc.w, 1e-4), 0.0, 1.0) : float3(1.0);
             float3 lipColor = mix(float3(1.0), avgOrb, 0.24);
 
-            float lipGain = 0.98 * orbEnergy;
-            float bevelGain = 0.41 * orbEnergy;
+            float lipGain = mix(0.90, 1.24, cornerFactor) * orbEnergy;
+            float bevelGain = mix(0.36, 0.52, cornerFactor) * orbEnergy;
             float lipPart = lip * lipGain;
             float bevelPart = crispBevel * bevelGain;
             float rawRim = (lipPart + bevelPart) * rimScale;
@@ -292,22 +300,30 @@ internal object TransparentGlassCapability {
     @Volatile
     private var shaderVerified: Boolean? = null
 
+    @Volatile
+    internal var sharedShaderInstance: Any? = null
+
     val isSupported: Boolean
         get() {
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return false
             shaderVerified?.let { return it }
-            return TransparentGlassApi33.probeShader().also { shaderVerified = it }
+            return TransparentGlassApi33.probeAndCacheShader().also { shaderVerified = it }
         }
 }
 
 @RequiresApi(Build.VERSION_CODES.TIRAMISU)
-internal class TransparentGlassCapShader {
-    private val shader = runCatching { RuntimeShader(TRANSPARENT_GLASS_CAP_AGSL) }.getOrNull()
-    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private companion object {
-        val ORB_POS_UNIFORMS = arrayOf("uOrb0", "uOrb1", "uOrb2", "uOrb3", "uOrb4")
-        val ORB_COL_UNIFORMS = arrayOf("uOrbC0", "uOrbC1", "uOrbC2", "uOrbC3", "uOrbC4")
+internal object TransparentGlassCapShader {
+    private val shader: RuntimeShader? by lazy {
+        (TransparentGlassCapability.sharedShaderInstance as? RuntimeShader)
+            ?: runCatching { RuntimeShader(TRANSPARENT_GLASS_CAP_AGSL) }.getOrNull()
+                ?.also { TransparentGlassCapability.sharedShaderInstance = it }
     }
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val ORB_POS_UNIFORMS = arrayOf("uOrb0", "uOrb1", "uOrb2", "uOrb3", "uOrb4")
+    private val ORB_COL_UNIFORMS = arrayOf("uOrbC0", "uOrbC1", "uOrbC2", "uOrbC3", "uOrbC4")
+
+    private var lastOrbColorsRgb: FloatArray? = null
+    private var hadFallbackColors = false
 
     val isAvailable: Boolean
         get() = shader != null
@@ -323,7 +339,7 @@ internal class TransparentGlassCapShader {
         borderless: Boolean = false,
         orbReactive: Boolean = false,
         engine: BackgroundEngine? = null,
-        orbColors: List<Color> = emptyList(),
+        orbColorsRgb: FloatArray? = null,
         cardOriginX: Float = 0f,
         cardOriginY: Float = 0f
     ) {
@@ -334,7 +350,8 @@ internal class TransparentGlassCapShader {
 
         val bevelPx = with(drawScope) { (if (borderless) 5.5.dp else 18.dp).toPx() }.coerceAtMost(min(w, h) * 0.45f)
         val hairlinePx = with(drawScope) { (if (borderless) 1.05.dp else 1.25.dp).toPx() }
-        val useOrbs = borderless && orbReactive && engine != null && engine.screenWidth > 0f && orbColors.isNotEmpty()
+        val useOrbs = borderless && orbReactive && engine != null && engine.screenWidth > 0f &&
+            orbColorsRgb != null && orbColorsRgb.size >= 15
 
         activeShader.setFloatUniform("uSize", w, h)
         activeShader.setFloatUniform("uRadii", radii.topLeft, radii.topRight, radii.bottomRight, radii.bottomLeft)
@@ -353,33 +370,58 @@ internal class TransparentGlassCapShader {
             val eng = engine!!
             val xy = eng.orbCentersXY
             val ws = eng.orbWeights
-            val count = orbColors.size
+            val rgb = orbColorsRgb!!
+            val colorsDirty = lastOrbColorsRgb !== rgb || hadFallbackColors
+            if (colorsDirty) {
+                lastOrbColorsRgb = rgb
+                hadFallbackColors = false
+            }
             for (idx in 0 until 5) {
                 val lx = xy[idx * 2] - cardOriginX
                 val ly = xy[idx * 2 + 1] - cardOriginY
-                val argb = orbColors[idx % count].toArgb()
-                val r = android.graphics.Color.red(argb) / 255f
-                val g = android.graphics.Color.green(argb) / 255f
-                val b = android.graphics.Color.blue(argb) / 255f
                 activeShader.setFloatUniform(ORB_POS_UNIFORMS[idx], lx, ly, ws[idx], 0f)
-                activeShader.setFloatUniform(ORB_COL_UNIFORMS[idx], r, g, b)
+                if (colorsDirty) {
+                    val cBase = idx * 3
+                    activeShader.setFloatUniform(ORB_COL_UNIFORMS[idx], rgb[cBase], rgb[cBase + 1], rgb[cBase + 2])
+                }
             }
         } else {
+            val resetFallback = !hadFallbackColors
+            if (resetFallback) hadFallbackColors = true
             for (idx in 0 until 5) {
                 activeShader.setFloatUniform(ORB_POS_UNIFORMS[idx], 0f, 0f, 0f, 0f)
-                activeShader.setFloatUniform(ORB_COL_UNIFORMS[idx], 1f, 1f, 1f)
+                if (resetFallback) {
+                    activeShader.setFloatUniform(ORB_COL_UNIFORMS[idx], 1f, 1f, 1f)
+                }
             }
         }
 
         paint.shader = activeShader
-        drawScope.drawContext.canvas.nativeCanvas.drawRect(0f, 0f, w, h, paint)
+        val nativeCanvas = drawScope.drawContext.canvas.nativeCanvas
+        if (borderless && useOrbs) {
+            // Borderless orb-reactive shader outputs transparent 0.0 everywhere with distIn > bevelPx;
+            // clipping out the guaranteed interior skips 50-85% of fragment shader work per card.
+            val maxR = maxOf(radii.topLeft, radii.topRight, radii.bottomRight, radii.bottomLeft)
+            val safeInset = 0.295f * maxR + bevelPx + 2f
+            if (w > safeInset * 2f + 4f && h > safeInset * 2f + 4f) {
+                nativeCanvas.save()
+                nativeCanvas.clipOutRect(safeInset, safeInset, w - safeInset, h - safeInset)
+                nativeCanvas.drawRect(0f, 0f, w, h, paint)
+                nativeCanvas.restore()
+                return
+            }
+        }
+        nativeCanvas.drawRect(0f, 0f, w, h, paint)
     }
 }
 
 @RequiresApi(Build.VERSION_CODES.TIRAMISU)
 private object TransparentGlassApi33 {
-    fun probeShader(): Boolean = try {
-        val cap = RuntimeShader(TRANSPARENT_GLASS_CAP_AGSL)
+    fun probeAndCacheShader(): Boolean = try {
+        val cap = (TransparentGlassCapability.sharedShaderInstance as? RuntimeShader)
+            ?: RuntimeShader(TRANSPARENT_GLASS_CAP_AGSL).also {
+                TransparentGlassCapability.sharedShaderInstance = it
+            }
         cap.hashCode() != 0
     } catch (_: Throwable) {
         false

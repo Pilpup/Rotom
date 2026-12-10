@@ -15,6 +15,7 @@ import com.college.core.model.SessionState
 import com.college.core.network.DeviceCacheStore
 import com.college.core.network.NetworkResult
 import com.college.core.network.SessionManager
+import com.college.core.network.SharedJson
 import com.college.core.network.repository.AuthRepository
 import com.college.core.network.safeApiCall
 import com.college.core.network.model.RegisterRequest
@@ -108,7 +109,7 @@ internal fun sortTeacherStudents(
     }
 }
 
-private val savedListsGson by lazy { Gson() }
+private val savedListsGson get() = SharedJson.gson
 
 internal fun encodeSavedStudentLists(lists: List<SavedStudentList>): String =
     savedListsGson.toJson(lists.toTypedArray(), Array<SavedStudentList>::class.java)
@@ -612,26 +613,37 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
     private var studentTimer: CountDownTimer? = null
 
     init {
-        loadSavedStudentLists()
         SessionManager.default.initAsync(application.applicationContext)
         viewModelScope.launch {
             // Wait for asynchronous Keystore restore before reading session state or running legacy migration
             val resolved = SessionManager.default.state.first { it !is SessionState.Loading }
+            val prefsRoll = withContext(Dispatchers.IO) {
+                prefs.getString("roll_number", defaultLocalId)
+            }
             currentRollNumber = SessionManager.default.currentUser?.rollNumber
-                ?: prefs.getString("roll_number", defaultLocalId)
+                ?: prefsRoll
                 ?: defaultLocalId
             hydrateSessionFromLegacyPrefs()
-            hydrateAcademicCachesFromDisk()
             if (resolved is SessionState.Authenticated && isTeacherMode) {
+                val savedLists = withContext(Dispatchers.IO) {
+                    decodeSavedStudentLists(prefs.getString(savedListsPrefsKey(), null))
+                }
+                if (savedStudentLists.isEmpty() && savedLists.isNotEmpty()) {
+                    savedStudentLists = savedLists
+                }
+                hydrateAcademicCachesFromDisk()
                 loadCourses()
             }
             SessionManager.default.state.collect { state ->
                 if (state is SessionState.Authenticated) {
+                    val rollFromPrefs = withContext(Dispatchers.IO) {
+                        prefs.getString("roll_number", defaultLocalId)
+                    }
                     currentRollNumber = state.user.rollNumber
-                        ?: prefs.getString("roll_number", defaultLocalId)
+                        ?: rollFromPrefs
                         ?: defaultLocalId
-                    hydrateAcademicCachesFromDisk()
                     if (isTeacherMode) {
+                        hydrateAcademicCachesFromDisk()
                         loadCourses()
                     }
                 }

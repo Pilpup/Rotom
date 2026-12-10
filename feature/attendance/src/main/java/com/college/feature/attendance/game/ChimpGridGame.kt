@@ -206,6 +206,10 @@ private fun rememberAnimatedRoundColors(round: Int): AnimatedRoundColors {
     return AnimatedRoundColors(accent = cellAccent.value)
 }
 
+private val CHIMP_TILE_RADIUS = 20.dp
+private val CHIMP_TILE_SHAPE = RoundedCornerShape(CHIMP_TILE_RADIUS)
+private val CHIMP_GRAYSCALE_FILTER = ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(0f) })
+
 @Composable
 private fun ChimpBoardPanel(
     side: Dp,
@@ -264,30 +268,31 @@ private fun ChimpBoardPanel(
                             val isTapped = (tappedMask and (1 shl idx)) != 0
                             val isWrong = wrongCell == idx
 
-                            val cellPop = remember(idx) { Animatable(1f) }
-                            LaunchedEffect(isTapped, isWrong) {
-                                if (isTapped || isWrong) {
-                                    cellPop.snapTo(1.10f)
-                                    cellPop.animateTo(
+                            val tilePop = if (isTapped || isWrong) {
+                                val anim = remember(idx) { Animatable(1f) }
+                                LaunchedEffect(isTapped, isWrong) {
+                                    anim.snapTo(1.10f)
+                                    anim.animateTo(
                                         1f,
                                         spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium)
                                     )
                                 }
+                                anim.value
+                            } else {
+                                1f
                             }
 
-                            val tileRadius = 20.dp
-                            val tileShape = RoundedCornerShape(tileRadius)
                             Box(
                                 modifier = Modifier
                                     .weight(1f)
                                     .fillMaxSize()
                                     .graphicsLayer {
-                                        scaleX = cellPop.value
-                                        scaleY = cellPop.value
+                                        scaleX = tilePop
+                                        scaleY = tilePop
                                     }
-                                    .clip(tileShape)
+                                    .clip(CHIMP_TILE_SHAPE)
                                     .drawBehind {
-                                        val corner = CornerRadius(tileRadius.toPx(), tileRadius.toPx())
+                                        val corner = CornerRadius(CHIMP_TILE_RADIUS.toPx(), CHIMP_TILE_RADIUS.toPx())
                                         val fill: Color
                                         val rim: Color?
                                         when {
@@ -1008,17 +1013,20 @@ private fun ChimpMoodPortrait(
 
     Box(modifier = modifier.size(112.dp), contentAlignment = Alignment.Center) {
         // Mood halo.
+        val haloBrush = remember(glow.value) {
+            Brush.radialGradient(
+                colors = listOf(
+                    glow.value.copy(alpha = 0.32f),
+                    glow.value.copy(alpha = 0.10f),
+                    Color.Transparent
+                )
+            )
+        }
         Box(
             modifier = Modifier
                 .size(112.dp)
                 .background(
-                    brush = Brush.radialGradient(
-                        colors = listOf(
-                            glow.value.copy(alpha = 0.32f),
-                            glow.value.copy(alpha = 0.10f),
-                            Color.Transparent
-                        )
-                    ),
+                    brush = haloBrush,
                     shape = CircleShape
                 )
         )
@@ -1028,11 +1036,7 @@ private fun ChimpMoodPortrait(
             painter = painterResource(id = faceRes),
             contentDescription = null,
             contentScale = ContentScale.Fit,
-            colorFilter = if (mood == ChimpMood.CONFUSED) {
-                ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(0f) })
-            } else {
-                null
-            },
+            colorFilter = if (mood == ChimpMood.CONFUSED) CHIMP_GRAYSCALE_FILTER else null,
             modifier = Modifier
                 .size(112.dp)
                 .graphicsLayer {

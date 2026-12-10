@@ -301,37 +301,17 @@ private fun teacherHeatmapCacheKey(
 internal fun AttendanceViewModel.hydrateAcademicCachesFromDisk() {
     val user = SessionManager.default.currentUser ?: return
     val uid = user.id
-    val teacherMode = isTeacherMode
+    if (!isTeacherMode) return
     viewModelScope.launch(Dispatchers.IO) {
-        if (teacherMode) {
-            val cachedCourses = DeviceCacheStore.default.readList<CourseResponse>(coursesCacheKey(user), userId = uid)
-            val cachedSessions = DeviceCacheStore.default.readList<AttendanceSessionResponse>(pastSessionsCacheKey(user), userId = uid)
-            if (!cachedCourses.isNullOrEmpty() || !cachedSessions.isNullOrEmpty()) {
-                withContext(Dispatchers.Main) {
-                    if (!cachedCourses.isNullOrEmpty() && availableCourses.isEmpty()) {
-                        availableCourses = cachedCourses
-                        if (selectedCourse == null) {
-                            selectedCourse = cachedCourses.first()
-                        }
-                        isLoadingCourses = false
+        val cachedCourses = DeviceCacheStore.default.readList<CourseResponse>(coursesCacheKey(user), userId = uid)
+        if (!cachedCourses.isNullOrEmpty()) {
+            withContext(Dispatchers.Main) {
+                if (availableCourses.isEmpty()) {
+                    availableCourses = cachedCourses
+                    if (selectedCourse == null) {
+                        selectedCourse = cachedCourses.first()
                     }
-                    if (!cachedSessions.isNullOrEmpty() && pastSessions.isEmpty()) {
-                        pastSessions = cachedSessions
-                        isLoadingHistory = false
-                    }
-                }
-            }
-        } else {
-            val cachedHeatmap = DeviceCacheStore.default.readObject<StudentHeatmapResponse>(
-                DeviceCacheStore.termScopedKey("student_heatmap_180", user),
-                userId = uid
-            )
-            if (cachedHeatmap != null) {
-                withContext(Dispatchers.Main) {
-                    if (studentHeatmap == null) {
-                        studentHeatmap = cachedHeatmap
-                        isLoadingHeatmap = false
-                    }
+                    isLoadingCourses = false
                 }
             }
         }

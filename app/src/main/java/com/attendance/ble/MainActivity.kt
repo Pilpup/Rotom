@@ -7,6 +7,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.ReportDrawnWhen
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -54,7 +55,43 @@ import com.college.feature.attendance.viewmodel.AttendanceViewModel
 // Host activity managing window configuration, BLE radio bridging, and runtime permissions
 class MainActivity : ComponentActivity() {
 
-    private val viewModel: AttendanceViewModel by viewModels()
+    private val attendanceViewModelDelegate = viewModels<AttendanceViewModel>()
+    private var attendanceCallbacksBound = false
+
+    private fun getOrBindAttendanceViewModel(): AttendanceViewModel {
+        val vm = attendanceViewModelDelegate.value
+        if (!attendanceCallbacksBound) {
+            attendanceCallbacksBound = true
+            vm.onStartBroadcasting = { token, txPower ->
+                bleAdvertiser.startBroadcasting(
+                    selectedAdvMode = vm.teacherAdvMode,
+                    selectedTxPower = txPower,
+                    broadcastToken = token
+                )
+            }
+            vm.onStopBroadcasting = {
+                bleAdvertiser.stopBroadcasting()
+            }
+            // Countdown updates swap the beacon payload WITHOUT a stop/start cycle
+            // (AdvertisingSet on API 26+) — the legacy restart path silently killed
+            // beacons in the field during the 12 s re-emit storm.
+            vm.onUpdateBroadcasting = { token ->
+                bleAdvertiser.updatePayload(token)
+            }
+            vm.onStartScanning = {
+                bleScanner.startScanning()
+            }
+            vm.onStopScanning = {
+                bleScanner.stopScanning()
+            }
+            // R11-C (review §2.1): scan density so the idle listening phases run
+            // BALANCED and only the peer discovery window demands LOW_LATENCY.
+            vm.onSwitchScanLatency = { lowLatency ->
+                bleScanner.setScanLatency(lowLatency)
+            }
+        }
+        return vm
+    }
 
     private val bleAdvertiser by lazy {
         BleAdvertiser(this) { _ -> }
@@ -67,10 +104,14 @@ class MainActivity : ComponentActivity() {
                 // Scan-liveness feedback: onScanFailed (e.g. Android's
                 // 5-scans/30s throttle) must be visible to the ViewModel — the
                 // listening watchdog times its restarts against real state.
-                viewModel.onBleScanStateChanged(active)
+                if (attendanceViewModelDelegate.isInitialized()) {
+                    attendanceViewModelDelegate.value.onBleScanStateChanged(active)
+                }
             },
             onPacketReceived = { rssi, _, messageText ->
-                viewModel.onPacketReceived(rssi, messageText)
+                if (attendanceViewModelDelegate.isInitialized()) {
+                    attendanceViewModelDelegate.value.onPacketReceived(rssi, messageText)
+                }
             }
         )
     }
@@ -79,47 +120,9 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         WindowCompat.setDecorFitsSystemWindows(window, false)
 
-        // Initialize lightweight config/disk caches synchronously; Keystore-backed SessionManager warms off the main thread
-        com.college.core.network.ServerConfigManager.default.init(applicationContext)
-        com.college.core.network.NetworkClient.init(applicationContext)
-        com.college.core.network.DeviceCacheStore.default.init(applicationContext)
+        // RotomApplication warms ServerConfigManager, DeviceCacheStore, NetworkClient, and
+        // SessionManager on Dispatchers.IO; keep idempotent async trigger for direct Activity launches.
         com.college.core.network.SessionManager.default.initAsync(applicationContext)
-
-
-
-        // Connect the feature ViewModel's radio callbacks to the hardware bridge
-        viewModel.onStartBroadcasting = { token, txPower ->
-            bleAdvertiser.startBroadcasting(
-                selectedAdvMode = viewModel.teacherAdvMode,
-                selectedTxPower = txPower,
-                broadcastToken = token
-            )
-        }
-
-        viewModel.onStopBroadcasting = {
-            bleAdvertiser.stopBroadcasting()
-        }
-
-        // Countdown updates swap the beacon payload WITHOUT a stop/start cycle
-        // (AdvertisingSet on API 26+) — the legacy restart path silently killed
-        // beacons in the field during the 12 s re-emit storm.
-        viewModel.onUpdateBroadcasting = { token ->
-            bleAdvertiser.updatePayload(token)
-        }
-
-        viewModel.onStartScanning = {
-            bleScanner.startScanning()
-        }
-
-        viewModel.onStopScanning = {
-            bleScanner.stopScanning()
-        }
-
-        // R11-C (review §2.1): scan density so the idle listening phases run
-        // BALANCED and only the peer discovery window demands LOW_LATENCY.
-        viewModel.onSwitchScanLatency = { lowLatency ->
-            bleScanner.setScanLatency(lowLatency)
-        }
 
         setContent {
             val context = androidx.compose.ui.platform.LocalContext.current
@@ -206,31 +209,33 @@ class MainActivity : ComponentActivity() {
             }
 
             // Attendance feature callbacks for BLE radio, session lifecycle, and CSV export
-            val shellCallbacks = remember(viewModel, checkAndExecute) {
+            val shellCallbacks = remember(checkAndExecute) {
                 AttendanceScreenCallbacks(
                     onStartTeacherSession = {
                         checkAndExecute(BleConstants.teacherPermissions) {
-                            viewModel.startTeacherSession()
+                            getOrBindAttendanceViewModel().startTeacherSession()
                         }
                     },
                     onShareAttendance = {
+                        val vm = getOrBindAttendanceViewModel()
                         shareFile(
-                            content = viewModel.generateCsvReport(),
-                            fileName = "attendance_${viewModel.sessionId.lowercase().ifBlank { "session" }}.csv",
+                            content = vm.generateCsvReport(),
+                            fileName = "attendance_${vm.sessionId.lowercase().ifBlank { "session" }}.csv",
                             mimeType = "text/csv",
-                            subject = "Attendance - Session ${viewModel.sessionId}",
+                            subject = "Attendance - Session ${vm.sessionId}",
                             chooserTitle = "Export Attendance CSV"
                         )
                     },
                     onShareSavedList = {
-                        val list = viewModel.activeSavedStudentList
+                        val vm = getOrBindAttendanceViewModel()
+                        val list = vm.activeSavedStudentList
                         if (list != null) {
                             val safeName = list.name.lowercase()
                                 .replace(Regex("[^a-z0-9]+"), "_")
                                 .trim('_')
                                 .ifBlank { "student_list" }
                             shareFile(
-                                content = viewModel.generateSavedListCsvReport(),
+                                content = vm.generateSavedListCsvReport(),
                                 fileName = "$safeName.csv",
                                 mimeType = "text/csv",
                                 subject = list.name,
@@ -239,18 +244,20 @@ class MainActivity : ComponentActivity() {
                         }
                     },
                     onResetSession = {
-                        viewModel.resetSession()
+                        getOrBindAttendanceViewModel().resetSession()
                     },
                     onStartStudentScanning = {
                         checkAndExecute(BleConstants.studentPermissions) {
-                            viewModel.startStudentScanning()
+                            getOrBindAttendanceViewModel().startStudentScanning()
                         }
                     },
                     onStopStudentScanning = {
-                        viewModel.stopStudentScanning()
+                        if (attendanceViewModelDelegate.isInitialized()) {
+                            attendanceViewModelDelegate.value.stopStudentScanning()
+                        }
                     },
                     onUpdateRollNumber = { roll ->
-                        viewModel.updateRollNumber(roll)
+                        getOrBindAttendanceViewModel().updateRollNumber(roll)
                     },
                     onRequestPermissions = {
                         permissionLauncher.launch(BleConstants.studentPermissions)
@@ -262,6 +269,7 @@ class MainActivity : ComponentActivity() {
                 // One background instance for the whole app: animation state
                 // and tilt smoothing live here, so navigating never resets it.
                 val sessionState by SessionManager.default.state.collectAsState()
+                ReportDrawnWhen { sessionState !is SessionState.Loading }
                 val palette = (sessionState as? SessionState.Authenticated)?.user?.profilePalette
                     ?: DefaultProfilePalette
                 val backgroundEngine = remember { BackgroundEngine() }
@@ -283,7 +291,11 @@ class MainActivity : ComponentActivity() {
                                 .imePadding(),
                             color = Color.Transparent
                         ) {
-                            AppNavigation(viewModel = viewModel, callbacks = shellCallbacks)
+                            AppNavigation(
+                                getAttendanceViewModel = ::getOrBindAttendanceViewModel,
+                                isAttendanceViewModelInitialized = { attendanceViewModelDelegate.isInitialized() },
+                                callbacks = shellCallbacks
+                            )
                         }
 
                         // Soft ambient-occlusion edge fades behind system status & navigation bars

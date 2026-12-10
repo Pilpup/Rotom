@@ -76,7 +76,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.draw.blur
-import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
@@ -361,22 +361,22 @@ fun HomeScreen(
                                         Box(
                                             modifier = Modifier
                                                 .fillMaxSize()
-                                                .drawBehind {
-                                                    drawCircle(
-                                                        brush = Brush.radialGradient(
-                                                            0.00f to item.iconBg.copy(alpha = if (colors.isDark) 0.22f else 0.30f),
-                                                            0.65f to item.iconBg.copy(alpha = if (colors.isDark) 0.08f else 0.12f),
-                                                            1.00f to Color.Transparent,
-                                                            center = Offset(size.width * 0.5f, size.height * 0.68f),
-                                                            radius = size.width * 0.65f
-                                                        )
+                                                .drawWithCache {
+                                                    val radial = Brush.radialGradient(
+                                                        0.00f to item.iconBg.copy(alpha = if (colors.isDark) 0.22f else 0.30f),
+                                                        0.65f to item.iconBg.copy(alpha = if (colors.isDark) 0.08f else 0.12f),
+                                                        1.00f to Color.Transparent,
+                                                        center = Offset(size.width * 0.5f, size.height * 0.68f),
+                                                        radius = size.width * 0.65f
                                                     )
-                                                    drawCircle(
-                                                        brush = Brush.verticalGradient(
-                                                            0.0f to Color.White.copy(alpha = if (colors.isDark) 0.16f else 0.38f),
-                                                            0.48f to Color.Transparent
-                                                        )
+                                                    val sheen = Brush.verticalGradient(
+                                                        0.0f to Color.White.copy(alpha = if (colors.isDark) 0.16f else 0.38f),
+                                                        0.48f to Color.Transparent
                                                     )
+                                                    onDrawBehind {
+                                                        drawCircle(brush = radial)
+                                                        drawCircle(brush = sheen)
+                                                    }
                                                 },
                                             contentAlignment = Alignment.Center
                                         ) {
@@ -452,22 +452,22 @@ fun HomeScreen(
                             Box(
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .drawBehind {
-                                        drawCircle(
-                                            brush = Brush.radialGradient(
-                                                0.00f to colors.featureAbout.copy(alpha = if (colors.isDark) 0.22f else 0.30f),
-                                                0.65f to colors.featureAbout.copy(alpha = if (colors.isDark) 0.08f else 0.12f),
-                                                1.00f to Color.Transparent,
-                                                center = Offset(size.width * 0.5f, size.height * 0.68f),
-                                                radius = size.width * 0.65f
-                                            )
+                                    .drawWithCache {
+                                        val radial = Brush.radialGradient(
+                                            0.00f to colors.featureAbout.copy(alpha = if (colors.isDark) 0.22f else 0.30f),
+                                            0.65f to colors.featureAbout.copy(alpha = if (colors.isDark) 0.08f else 0.12f),
+                                            1.00f to Color.Transparent,
+                                            center = Offset(size.width * 0.5f, size.height * 0.68f),
+                                            radius = size.width * 0.65f
                                         )
-                                        drawCircle(
-                                            brush = Brush.verticalGradient(
-                                                0.0f to Color.White.copy(alpha = if (colors.isDark) 0.16f else 0.38f),
-                                                0.48f to Color.Transparent
-                                            )
+                                        val sheen = Brush.verticalGradient(
+                                            0.0f to Color.White.copy(alpha = if (colors.isDark) 0.16f else 0.38f),
+                                            0.48f to Color.Transparent
                                         )
+                                        onDrawBehind {
+                                            drawCircle(brush = radial)
+                                            drawCircle(brush = sheen)
+                                        }
                                     },
                                 contentAlignment = Alignment.Center
                             ) {

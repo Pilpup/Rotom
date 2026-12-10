@@ -5,6 +5,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.college.core.model.SessionState
 import com.college.core.network.DeviceCacheStore
 import com.college.core.network.SessionManager
 import com.college.feature.leave.network.LeaveApiClient
@@ -19,7 +20,27 @@ import org.json.JSONObject
 
 class LeaveViewModel : ViewModel() {
 
-    private val api = LeaveApiClient.service
+    private val api by lazy { LeaveApiClient.service }
+    private var observedSessionScope: String? = null
+
+    init {
+        viewModelScope.launch {
+            SessionManager.default.state.collect { state ->
+                if (state is SessionState.Loading) return@collect
+                val user = (state as? SessionState.Authenticated)?.user
+                if (user == null) {
+                    observedSessionScope = null
+                    clearState()
+                } else {
+                    val scopeKey = "${user.id}:${user.collegeId}:${user.activeTermId ?: "paused"}"
+                    if (observedSessionScope != null && observedSessionScope != scopeKey) {
+                        clearState()
+                    }
+                    observedSessionScope = scopeKey
+                }
+            }
+        }
+    }
 
     // --- Student: my applications -------------------------------------------
     var myLeaveApplications by mutableStateOf<List<LeaveApplicationResponse>>(emptyList())

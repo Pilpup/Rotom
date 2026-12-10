@@ -20,6 +20,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -48,17 +49,17 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
+import kotlin.math.cos
 import kotlin.math.floor
 import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.sqrt
 
-// Faithful continuous floating-point implementation of the drifting 5-blob mesh + scrim
-// with GPU triangular dithering to eliminate 8-bit OLED horizontal strips and radial steps.
+// Faithful continuous floating-point implementation of the drifting 5-blob mesh + scrim.
+// Per-frame blob geometry (center, invHalfExt, alpha) is precomputed on CPU once per frame
+// so the GPU fragment shader evaluates zero trig/sqrt/division per pixel.
 private const val LIQUID_MESH_AGSL = """
 uniform float2 uSize;
-uniform float3 uMotion; // x: flow, y: sway, z: breath
-uniform float2 uTilt;
 uniform float4 uBgColor;
 uniform float4 uScrimColor;
 uniform float4 uC0;
@@ -66,6 +67,13 @@ uniform float4 uC1;
 uniform float4 uC2;
 uniform float4 uC3;
 uniform float4 uC4;
+uniform float4 uB0; // xy: center, zw: invHalfExt
+uniform float4 uB1;
+uniform float4 uB2;
+uniform float4 uB3;
+uniform float4 uB4;
+uniform float4 uBAlpha03;
+uniform float uBAlpha4;
 
 float hash12(float2 p) {
     float3 p3 = fract(float3(p.xyx) * 0.1031);
@@ -73,84 +81,59 @@ float hash12(float2 p) {
     return fract((p3.x + p3.y) * p3.z);
 }
 
-float3 blendBlob(
-    float3 col,
+half3 blendBlob(
+    half3 col,
     float2 fragCoord,
-    float2 res,
-    float span,
-    float ts,
-    float tb,
-    float flow,
-    float2 dir,
-    float2 perp,
-    float breathing,
-    float idx,
-    float3 blobColor
+    float4 blobGeom,
+    float alphaMul,
+    half3 blobColor
 ) {
-    float raw = flow + idx * 0.2;
-    float progress = raw - floor(raw);
-    float travel = (progress * 2.2 - 1.1) * span;
-    float sideways = 0.10 * span * sin(ts + idx * 1.7);
-    float2 center = 0.5 * res + dir * travel + perp * sideways;
-
-    float stretchX = 1.0 + 0.14 * sin(ts * 0.61 + idx);
-    float stretchY = 1.0 + 0.12 * cos(ts * 0.73 + idx);
-    float2 halfExt = 0.5 * span * 0.672 * breathing * float2(stretchX, stretchY);
-
-    float2 d = (fragCoord - center) / max(halfExt, float2(1.0));
+    float2 d = (fragCoord - blobGeom.xy) * blobGeom.zw;
     float r2 = dot(d, d);
     if (r2 >= 1.0) return col;
 
-    float dist = (r2 > 1e-8) ? sqrt(max(r2, 1e-8)) : 0.0;
-    float edgeMask = 1.0 - smoothstep(0.55, 1.0, dist);
-    float shape = 0.92 * exp(-3.0 * r2) * edgeMask;
-    float alphaMul = clamp(0.42 * (0.80 + 0.20 * sin(ts + tb + idx)), 0.0, 1.0);
-    float3 srcPremul = blobColor * (alphaMul * shape);
-    return srcPremul + col * (1.0 - srcPremul);
+    // r2 in [0.3025..1.0] matches smoothstep(0.55, 1.0, sqrt(r2)) without per-pixel sqrt.
+    half edgeMask = half(1.0 - smoothstep(0.3025, 1.0, r2));
+    half shape = half(0.92 * exp(-3.0 * r2)) * edgeMask;
+    half3 srcPremul = blobColor * (half(alphaMul) * shape);
+    return srcPremul + col * (half3(1.0) - srcPremul);
 }
 
 half4 main(float2 fragCoord) {
     float2 res = max(uSize, float2(1.0, 1.0));
-    float span = max(res.x, res.y);
-
-    // Exact rootBase 3-stop vertical gradient evaluated in continuous floating point
     float vGrad = clamp(fragCoord.y / res.y, 0.0, 1.0);
-    float3 baseTop = mix(uBgColor.rgb, uC0.rgb, 0.17);
-    float3 baseMid = mix(uBgColor.rgb, uC2.rgb, 0.12);
-    float3 baseBot = mix(uBgColor.rgb, uC1.rgb, 0.15);
-    float3 col = (vGrad < 0.5)
-        ? mix(baseTop, baseMid, vGrad * 2.0)
-        : mix(baseMid, baseBot, (vGrad - 0.5) * 2.0);
 
-    float flow = uMotion.x;
-    float ts = 6.2831853 * uMotion.y;
-    float tb = 6.2831853 * uMotion.z;
-    float2 dir = uTilt;
-    float2 perp = float2(-dir.y, dir.x);
-    float breathing = 1.0 + 0.18 * sin(tb);
+    half3 bg = half3(uBgColor.rgb);
+    half3 baseTop = mix(bg, half3(uC0.rgb), half(0.17));
+    half3 baseMid = mix(bg, half3(uC2.rgb), half(0.12));
+    half3 baseBot = mix(bg, half3(uC1.rgb), half(0.15));
+    half3 col = (vGrad < 0.5)
+        ? mix(baseTop, baseMid, half(vGrad * 2.0))
+        : mix(baseMid, baseBot, half((vGrad - 0.5) * 2.0));
 
-    col = blendBlob(col, fragCoord, res, span, ts, tb, flow, dir, perp, breathing, 0.0, uC0.rgb);
-    col = blendBlob(col, fragCoord, res, span, ts, tb, flow, dir, perp, breathing, 1.0, uC1.rgb);
-    col = blendBlob(col, fragCoord, res, span, ts, tb, flow, dir, perp, breathing, 2.0, uC2.rgb);
-    col = blendBlob(col, fragCoord, res, span, ts, tb, flow, dir, perp, breathing, 3.0, uC3.rgb);
-    col = blendBlob(col, fragCoord, res, span, ts, tb, flow, dir, perp, breathing, 4.0, uC4.rgb);
+    col = blendBlob(col, fragCoord, uB0, uBAlpha03.x, half3(uC0.rgb));
+    col = blendBlob(col, fragCoord, uB1, uBAlpha03.y, half3(uC1.rgb));
+    col = blendBlob(col, fragCoord, uB2, uBAlpha03.z, half3(uC2.rgb));
+    col = blendBlob(col, fragCoord, uB3, uBAlpha03.w, half3(uC3.rgb));
+    col = blendBlob(col, fragCoord, uB4, uBAlpha4, half3(uC4.rgb));
 
-    // Exact top/bottom scrim overlay evaluated continuously
-    float scrimAlpha = (vGrad < 0.35)
-        ? mix(0.88, 0.0, vGrad / 0.35)
-        : mix(0.0, 0.72, (vGrad - 0.35) / 0.65);
-    col = mix(col, uScrimColor.rgb, scrimAlpha);
+    half scrimAlpha = (vGrad < 0.35)
+        ? half(mix(0.88, 0.0, vGrad / 0.35))
+        : half(mix(0.0, 0.72, (vGrad - 0.35) / 0.65));
+    col = mix(col, half3(uScrimColor.rgb), scrimAlpha);
 
-    // Continuous GPU triangular dithering (+/- 1.2 LSB) prevents 8-bit OLED banding
+    // Continuous GPU triangular dithering (+/- 1.2 LSB) prevents 8-bit OLED radial banding
     float dither = (hash12(fragCoord) - hash12(fragCoord + float2(17.3, 41.7))) * (1.2 / 255.0);
-    col = clamp(col + dither, 0.0, 1.0);
-    return half4(half3(col), 1.0);
+    return half4(clamp(col + half3(half(dither)), half3(0.0), half3(1.0)), 1.0);
 }
 """
 
-private object LiquidMeshCapability {
+internal object LiquidMeshCapability {
     @Volatile
     private var supported: Boolean? = null
+
+    @Volatile
+    internal var sharedShaderInstance: Any? = null
 
     val isSupported: Boolean
         get() {
@@ -163,7 +146,11 @@ private object LiquidMeshCapability {
 @RequiresApi(Build.VERSION_CODES.TIRAMISU)
 private object LiquidMeshApi33 {
     fun probe(): Boolean = try {
-        RuntimeShader(LIQUID_MESH_AGSL).hashCode() != 0
+        val shader = (LiquidMeshCapability.sharedShaderInstance as? RuntimeShader)
+            ?: RuntimeShader(LIQUID_MESH_AGSL).also {
+                LiquidMeshCapability.sharedShaderInstance = it
+            }
+        shader.hashCode() != 0
     } catch (_: Throwable) {
         false
     }
@@ -171,17 +158,22 @@ private object LiquidMeshApi33 {
 
 @RequiresApi(Build.VERSION_CODES.TIRAMISU)
 private class LiquidMeshRenderer {
-    private val shader = runCatching { RuntimeShader(LIQUID_MESH_AGSL) }.getOrNull()
-    private val paint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG)
+    private val shader: RuntimeShader? =
+        (LiquidMeshCapability.sharedShaderInstance as? RuntimeShader)
+            ?: runCatching { RuntimeShader(LIQUID_MESH_AGSL) }.getOrNull()
+                ?.also { LiquidMeshCapability.sharedShaderInstance = it }
+    private val shaderPaint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG)
+    private var lastOrbColorsRgb: FloatArray? = null
+    private val blobUniforms = arrayOf("uB0", "uB1", "uB2", "uB3", "uB4")
 
     val isAvailable: Boolean
         get() = shader != null
 
     fun draw(
         drawScope: DrawScope,
-        bg: Color,
-        scrimColor: Color,
-        nodeColors: List<Color>,
+        bgRgb: FloatArray,
+        scrimRgb: FloatArray,
+        orbColorsRgb: FloatArray,
         flow: Float,
         sway: Float,
         breath: Float,
@@ -191,32 +183,56 @@ private class LiquidMeshRenderer {
         val active = shader ?: return
         val w = drawScope.size.width
         val h = drawScope.size.height
-        if (w <= 0f || h <= 0f || nodeColors.isEmpty()) return
-
-        fun Color.setOn(name: String) {
-            val argb = this.toArgb()
-            active.setFloatUniform(
-                name,
-                android.graphics.Color.red(argb) / 255f,
-                android.graphics.Color.green(argb) / 255f,
-                android.graphics.Color.blue(argb) / 255f,
-                1f
-            )
-        }
+        if (w <= 0f || h <= 0f || orbColorsRgb.size < 15) return
 
         active.setFloatUniform("uSize", w, h)
-        active.setFloatUniform("uMotion", flow, sway, breath)
-        active.setFloatUniform("uTilt", gx, gy)
-        bg.setOn("uBgColor")
-        scrimColor.setOn("uScrimColor")
-        nodeColors[0 % nodeColors.size].setOn("uC0")
-        nodeColors[1 % nodeColors.size].setOn("uC1")
-        nodeColors[2 % nodeColors.size].setOn("uC2")
-        nodeColors[3 % nodeColors.size].setOn("uC3")
-        nodeColors[4 % nodeColors.size].setOn("uC4")
+        if (lastOrbColorsRgb !== orbColorsRgb) {
+            lastOrbColorsRgb = orbColorsRgb
+            active.setFloatUniform("uBgColor", bgRgb[0], bgRgb[1], bgRgb[2], 1f)
+            active.setFloatUniform("uScrimColor", scrimRgb[0], scrimRgb[1], scrimRgb[2], 1f)
+            active.setFloatUniform("uC0", orbColorsRgb[0], orbColorsRgb[1], orbColorsRgb[2], 1f)
+            active.setFloatUniform("uC1", orbColorsRgb[3], orbColorsRgb[4], orbColorsRgb[5], 1f)
+            active.setFloatUniform("uC2", orbColorsRgb[6], orbColorsRgb[7], orbColorsRgb[8], 1f)
+            active.setFloatUniform("uC3", orbColorsRgb[9], orbColorsRgb[10], orbColorsRgb[11], 1f)
+            active.setFloatUniform("uC4", orbColorsRgb[12], orbColorsRgb[13], orbColorsRgb[14], 1f)
+        }
 
-        paint.shader = active
-        drawScope.drawContext.canvas.nativeCanvas.drawRect(0f, 0f, w, h, paint)
+        val span = maxOf(w, h)
+        val ts = (2.0 * Math.PI * sway).toFloat()
+        val tb = (2.0 * Math.PI * breath).toFloat()
+        val breathing = 1f + 0.18f * sin(tb)
+        val baseHalfExt = (0.5f * span * 0.672f * breathing).coerceAtLeast(1f)
+        val perpX = -gy
+        val perpY = gx
+        var a0 = 0f; var a1 = 0f; var a2 = 0f; var a3 = 0f; var a4 = 0f
+
+        for (idx in 0 until 5) {
+            val raw = flow + idx * 0.2f
+            val progress = raw - floor(raw)
+            val travel = (progress * 2.2f - 1.1f) * span
+            val sideways = 0.10f * span * sin(ts + idx * 1.7f)
+            val cx = 0.5f * w + gx * travel + perpX * sideways
+            val cy = 0.5f * h + gy * travel + perpY * sideways
+            val stretchX = 1f + 0.14f * sin(ts * 0.61f + idx)
+            val stretchY = 1f + 0.12f * cos(ts * 0.73f + idx)
+            val invHx = 1f / (baseHalfExt * stretchX).coerceAtLeast(1f)
+            val invHy = 1f / (baseHalfExt * stretchY).coerceAtLeast(1f)
+            active.setFloatUniform(blobUniforms[idx], cx, cy, invHx, invHy)
+
+            val alpha = (0.42f * (0.80f + 0.20f * sin(ts + tb + idx))).coerceIn(0f, 1f)
+            when (idx) {
+                0 -> a0 = alpha
+                1 -> a1 = alpha
+                2 -> a2 = alpha
+                3 -> a3 = alpha
+                else -> a4 = alpha
+            }
+        }
+        active.setFloatUniform("uBAlpha03", a0, a1, a2, a3)
+        active.setFloatUniform("uBAlpha4", a4)
+
+        shaderPaint.shader = active
+        drawScope.drawContext.canvas.nativeCanvas.drawRect(0f, 0f, w, h, shaderPaint)
     }
 }
 
@@ -234,12 +250,14 @@ private class TiltTracker(context: Context) {
     private val vector = FloatArray(3)
     private var ready = false
     private var registered = false
+    private var cachedRotation: Int = Surface.ROTATION_0
     var onTilt: (Float, Float, Float) -> Unit = { _, _, _ -> }
 
     @Suppress("DEPRECATION")
-    private val rotation: Int
-        get() = (ctx.getSystemService(Context.WINDOW_SERVICE) as? WindowManager)
+    private fun refreshRotation() {
+        cachedRotation = (ctx.getSystemService(Context.WINDOW_SERVICE) as? WindowManager)
             ?.defaultDisplay?.rotation ?: Surface.ROTATION_0
+    }
 
     private val listener = object : SensorEventListener {
         override fun onSensorChanged(event: SensorEvent) {
@@ -256,11 +274,13 @@ private class TiltTracker(context: Context) {
         if (!ready) return
         val gx = vector[0]
         val gy = vector[1]
-        val (sx, sy) = when (rotation) {
-            Surface.ROTATION_90 -> gy to gx
-            Surface.ROTATION_180 -> gx to -gy
-            Surface.ROTATION_270 -> -gy to -gx
-            else -> -gx to gy
+        val sx: Float
+        val sy: Float
+        when (cachedRotation) {
+            Surface.ROTATION_90 -> { sx = gy; sy = gx }
+            Surface.ROTATION_180 -> { sx = gx; sy = -gy }
+            Surface.ROTATION_270 -> { sx = -gy; sy = -gx }
+            else -> { sx = -gx; sy = gy }
         }
         val length = sqrt(sx * sx + sy * sy)
         if (length > 0.3f) {
@@ -271,6 +291,7 @@ private class TiltTracker(context: Context) {
 
     fun start() {
         if (registered) return
+        refreshRotation()
         val sensor = manager?.getDefaultSensor(Sensor.TYPE_GRAVITY)
             ?: manager?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
             ?: return
@@ -305,6 +326,8 @@ class BackgroundEngine {
     // same global coordinates instead of inventing blobs local to the island.
     var screenWidth by mutableFloatStateOf(0f)
     var screenHeight by mutableFloatStateOf(0f)
+    // ~10 Hz signal for idle backdrop-blur consumers so static pills do not invalidate at 33 Hz.
+    var blurPulseTick by mutableIntStateOf(0)
 
     // Pre-allocated orb coordinates (x0,y0..x4,y4) & scrim-attenuated weights updated at 33fps.
     val orbCentersXY = FloatArray(10)
@@ -450,6 +473,7 @@ fun AnimatedProfileBackground(
             lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
                 var lastMs = SystemClock.uptimeMillis()
                 var elapsedMs = 0L
+                var frameCount = 0
                 while (isActive) {
                     val nowMs = SystemClock.uptimeMillis()
                     val dtMs = (nowMs - lastMs).coerceIn(0L, 100L)
@@ -471,6 +495,11 @@ fun AnimatedProfileBackground(
                     activeEngine.gy = tiltState.gy
                     activeEngine.tiltStrength = tiltState.strength
                     activeEngine.updateOrbPositions()
+                    frameCount++
+                    if (frameCount >= 3) {
+                        frameCount = 0
+                        activeEngine.blurPulseTick += 1
+                    }
 
                     delay(BG_FRAME_INTERVAL_MS)
                 }
@@ -486,7 +515,7 @@ fun AnimatedProfileBackground(
     val bgWinLoc = remember { IntArray(2) }
     val sizeRecorder = if (shouldDrive) {
         Modifier.onGloballyPositioned { coords ->
-            if (frostedCtrl != null) {
+            if (frostedCtrl != null && frostedCtrl.isActive) {
                 view.getLocationOnScreen(bgWinLoc)
                 val pos = coords.positionInWindow()
                 frostedCtrl.bgScreenX = bgWinLoc[0] + pos.x
@@ -542,9 +571,9 @@ fun AnimatedProfileBackground(
                     if (usesGpuMesh && meshRenderer != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                         meshRenderer.draw(
                             drawScope = this,
-                            bg = colors.background,
-                            scrimColor = assets.scrimColor,
-                            nodeColors = assets.nodeColors,
+                            bgRgb = assets.bgRgb,
+                            scrimRgb = assets.scrimRgb,
+                            orbColorsRgb = assets.orbColorsRgb,
                             flow = activeEngine.flow,
                             sway = activeEngine.sway,
                             breath = activeEngine.breath,
@@ -578,7 +607,7 @@ fun AnimatedProfileBackground(
                                 image = scrim,
                                 dstOffset = IntOffset.Zero,
                                 dstSize = IntSize(size.width.toInt().coerceAtLeast(1), size.height.toInt().coerceAtLeast(1)),
-                                filterQuality = FilterQuality.High
+                                filterQuality = FilterQuality.Low
                             )
                         } else {
                             drawRect(color = colors.background)
@@ -587,8 +616,7 @@ fun AnimatedProfileBackground(
 
                     drawRect(
                         brush = noiseBrush,
-                        alpha = 0.55f,
-                        blendMode = BlendMode.Overlay
+                        alpha = 0.42f
                     )
                 } finally {
                     if (recordingNode != null) {

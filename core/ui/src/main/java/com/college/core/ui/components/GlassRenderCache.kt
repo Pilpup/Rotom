@@ -1,7 +1,9 @@
 package com.college.core.ui.components
 
 import android.graphics.Bitmap
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
@@ -26,10 +28,10 @@ import kotlin.math.sin
 import kotlin.math.sqrt
 import kotlin.random.Random
 
-private const val ROOT_BLOB_PIXELS = 256
+private const val ROOT_BLOB_PIXELS = 128
 private const val NOISE_PIXELS = 128
-private const val GRADIENT_WIDTH = 64
-private const val SCRIM_PIXELS = 512
+private const val GRADIENT_WIDTH = 16
+private const val SCRIM_PIXELS = 256
 private const val MAX_PALETTE_CACHE_ENTRIES = 2
 
 internal fun paletteColor(value: String?): Color? = try {
@@ -204,12 +206,58 @@ private fun buildGrain(maxAlphaByte: Int, seed: Int): ImageBitmap {
     return bitmap.asImageBitmap()
 }
 
-// Process-lifetime grain overlay shared across background surfaces.
+// Process-lifetime grain overlay and shared gradient brushes across glass surfaces.
 // Never evicted so ShaderBrushes always reference a live bitmap.
 internal object GlassStaticAssets {
     val bgNoiseBrush: ShaderBrush by lazy {
         ShaderBrush(ImageShader(buildGrain(18, 1337), TileMode.Repeated, TileMode.Repeated))
     }
+
+    private val rimDarkNested by lazy { buildRimBrush(isDark = true, nested = true) }
+    private val rimDarkOuter by lazy { buildRimBrush(isDark = true, nested = false) }
+    private val rimLightNested by lazy { buildRimBrush(isDark = false, nested = true) }
+    private val rimLightOuter by lazy { buildRimBrush(isDark = false, nested = false) }
+
+    private val glossDarkNested by lazy { buildTopGlossBrush(isDark = true, nested = true) }
+    private val glossDarkOuter by lazy { buildTopGlossBrush(isDark = true, nested = false) }
+    private val glossLightNested by lazy { buildTopGlossBrush(isDark = false, nested = true) }
+    private val glossLightOuter by lazy { buildTopGlossBrush(isDark = false, nested = false) }
+
+    val pressSpotDark: Brush by lazy { buildUnitSpotBrush(isDark = true) }
+    val pressSpotLight: Brush by lazy { buildUnitSpotBrush(isDark = false) }
+
+    fun rimBrush(isDark: Boolean, nested: Boolean): Brush = when {
+        isDark && nested -> rimDarkNested
+        isDark -> rimDarkOuter
+        nested -> rimLightNested
+        else -> rimLightOuter
+    }
+
+    fun topGlossBrush(isDark: Boolean, nested: Boolean): Brush = when {
+        isDark && nested -> glossDarkNested
+        isDark -> glossDarkOuter
+        nested -> glossLightNested
+        else -> glossLightOuter
+    }
+
+    private fun buildRimBrush(isDark: Boolean, nested: Boolean): Brush = Brush.verticalGradient(
+        0.00f to Color.White.copy(alpha = if (isDark) (if (nested) 0.45f else 0.55f) else 0.85f),
+        0.48f to Color.White.copy(alpha = if (isDark) 0.14f else 0.30f),
+        1.00f to Color.White.copy(alpha = if (isDark) 0.28f else 0.50f)
+    )
+
+    private fun buildTopGlossBrush(isDark: Boolean, nested: Boolean): Brush = Brush.verticalGradient(
+        0f to Color.White.copy(alpha = if (isDark) (if (nested) 0.08f else 0.05f) else 0.18f),
+        0.26f to Color.Transparent
+    )
+
+    private fun buildUnitSpotBrush(isDark: Boolean): Brush = Brush.radialGradient(
+        0.00f to Color.White.copy(alpha = if (isDark) 0.11f else 0.18f),
+        0.45f to Color.White.copy(alpha = if (isDark) 0.04f else 0.07f),
+        1.00f to Color.Transparent,
+        center = Offset.Zero,
+        radius = 1f
+    )
 }
 
 internal data class MeshCacheKey(
@@ -223,6 +271,9 @@ internal data class MeshCacheKey(
 
 internal class PaletteMeshAssets(
     val nodeColors: List<Color>,
+    val orbColorsRgb: FloatArray,
+    val scrimRgb: FloatArray,
+    val bgRgb: FloatArray,
     val scrimColor: Color,
     val rootBlobs: List<ImageBitmap>?,
     val rootBase: ImageBitmap?,
@@ -230,6 +281,13 @@ internal class PaletteMeshAssets(
     val dividerColor: Color,
     val accentColor: Color
 )
+
+private fun Color.writeRgbTo(out: FloatArray, offset: Int) {
+    val argb = this.toArgb()
+    out[offset] = android.graphics.Color.red(argb) / 255f
+    out[offset + 1] = android.graphics.Color.green(argb) / 255f
+    out[offset + 2] = android.graphics.Color.blue(argb) / 255f
+}
 
 // Bounded cache (max 2 active theme/palette bundles) so scrolling lists and expanding cards
 // allocate 0 bitmaps while old profile photo palettes never accumulate in memory.
@@ -308,8 +366,18 @@ internal object GlassRenderCache {
             colors.primaryPurple
         }
 
+        val orbColorsRgb = FloatArray(15)
+        for (idx in 0 until 5) {
+            nodeColors[idx % nodeColors.size].writeRgbTo(orbColorsRgb, idx * 3)
+        }
+        val scrimRgb = FloatArray(3).also { scrimBase.writeRgbTo(it, 0) }
+        val bgRgb = FloatArray(3).also { colors.background.writeRgbTo(it, 0) }
+
         val built = PaletteMeshAssets(
             nodeColors = nodeColors,
+            orbColorsRgb = orbColorsRgb,
+            scrimRgb = scrimRgb,
+            bgRgb = bgRgb,
             scrimColor = scrimBase,
             rootBlobs = if (includeCpuMeshes) {
                 nodeColors.map { buildGaussianBlob(it, ROOT_BLOB_PIXELS, falloff = 3.0f, peakAlpha = 0.92f) }
@@ -334,6 +402,16 @@ internal object GlassRenderCache {
 // Clear cached palette bitmaps on sign-out or profile palette replacement.
 fun clearGlassCache() {
     GlassRenderCache.clear()
+}
+
+/**
+ * Pre-warms process-lifetime grain texture and AGSL shader capability checks off the main thread
+ * during Application startup so Frame 1 does not stall generating noise bitmaps or probing shaders.
+ */
+fun warmUpGlassAssets() {
+    GlassStaticAssets.bgNoiseBrush
+    LiquidMeshCapability.isSupported
+    TransparentGlassCapability.isSupported
 }
 
 // Draw the animated drifting mesh aligned to screen coordinates directly inside any DrawScope.
@@ -361,7 +439,7 @@ internal fun DrawScope.drawMeshLayer(
         dstOffset = IntOffset.Zero,
         dstSize = IntSize(w.toInt().coerceAtLeast(1), h.toInt().coerceAtLeast(1)),
         alpha = baseAlpha,
-        filterQuality = FilterQuality.High
+        filterQuality = FilterQuality.Low
     )
 
     val vw = if (viewportWidth > 0f) viewportWidth else w
@@ -394,7 +472,7 @@ internal fun DrawScope.drawMeshLayer(
             dstSize = IntSize(nodeW.toInt().coerceAtLeast(1), nodeH.toInt().coerceAtLeast(1)),
             alpha = (blobBaseAlpha * (0.80f + 0.20f * sin(ts + tb + index))).coerceIn(0f, 1f),
             blendMode = nodeBlend,
-            filterQuality = FilterQuality.High
+            filterQuality = FilterQuality.Low
         )
     }
 }

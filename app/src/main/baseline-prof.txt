@@ -7,10 +7,26 @@
 # Bare class rules = every method of the class (androidx-style baseline-prof
 # convention). Method-level lines are used only where signatures are exact.
 
-# Cold-start path: activity + shell navigation
+# Cold-start path: application, activity + shell navigation (*Kt top-level composables)
+Lcom/attendance/ble/RotomApplication;
 Lcom/attendance/ble/MainActivity;
-Lcom/attendance/ble/shell/HomeScreen;
-Lcom/attendance/ble/shell/AuthScreen;
+Lcom/attendance/ble/shell/AppNavigationKt;
+Lcom/attendance/ble/shell/HomeScreenKt;
+Lcom/attendance/ble/shell/AuthScreenKt;
+
+# Core UI cold-start rendering path (liquid glass + theme + collapsing header)
+Lcom/college/core/ui/theme/AppThemeKt;
+Lcom/college/core/ui/theme/AppColors;
+Lcom/college/core/ui/components/AnimatedProfileBackgroundKt;
+Lcom/college/core/ui/components/BackgroundEngine;
+Lcom/college/core/ui/components/GlassSurfaceKt;
+Lcom/college/core/ui/components/GlassRenderCache;
+Lcom/college/core/ui/components/GlassStaticAssets;
+Lcom/college/core/ui/components/TransparentGlassCapKt;
+Lcom/college/core/ui/components/TransparentGlassCapShader;
+Lcom/college/core/ui/components/FrostedBackdropController;
+Lcom/college/core/ui/components/AppComponentsKt;
+Lcom/college/core/ui/components/CollapsingHeaderKt;
 
 # Feature view model: read at composition, touches EncryptedSharedPreferences
 Lcom/college/feature/attendance/viewmodel/AttendanceViewModel;

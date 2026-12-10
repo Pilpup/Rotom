@@ -4,6 +4,7 @@ import android.graphics.RenderEffect
 import android.graphics.RenderNode
 import android.graphics.Shader
 import android.os.Build
+import android.os.SystemClock
 import androidx.annotation.RequiresApi
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Stable
@@ -91,12 +92,19 @@ internal class FrostedPillBlurRenderer {
     }
     private var lastRadiusPx = -1f
     private var cachedBlur: RenderEffect? = null
+    private var lastScrollSignal = Int.MIN_VALUE
+    private var lastScreenX = Float.NaN
+    private var lastScreenY = Float.NaN
+    private var lastBw = -1
+    private var lastBh = -1
+    private var lastBgBlurMs = 0L
 
     fun draw(
         drawScope: DrawScope,
         controller: FrostedBackdropController,
         screenX: Float,
         screenY: Float,
+        scrollSignal: Int,
         blurRadius: Dp = 18.dp
     ): Boolean {
         val nativeCanvas = drawScope.drawContext.canvas.nativeCanvas
@@ -111,40 +119,65 @@ internal class FrostedPillBlurRenderer {
         val ih = h.roundToInt()
         if (iw <= 0 || ih <= 0) return false
 
-        val radiusPx = with(drawScope) { blurRadius.toPx() }.coerceAtLeast(1f)
-        val pad = radiusPx.roundToInt().coerceAtLeast(1)
-        val bw = iw + pad * 2
-        val bh = ih + pad * 2
+        // Blur at 0.5x resolution (4x fewer pixels, 2x smaller kernel taps) and upscale 2x bilinearly.
+        val halfRadiusPx = (with(drawScope) { blurRadius.toPx() } * 0.5f).coerceAtLeast(1f)
+        val pad = halfRadiusPx.roundToInt().coerceAtLeast(1)
+        val sw = (iw * 0.5f).roundToInt().coerceAtLeast(1)
+        val sh = (ih * 0.5f).roundToInt().coerceAtLeast(1)
+        val bw = sw + pad * 2
+        val bh = sh + pad * 2
 
-        blurNode.setPosition(0, 0, bw, bh)
-        val rec = blurNode.beginRecording(bw, bh)
-        try {
-            rec.save()
-            rec.translate(controller.bgScreenX - screenX + pad, controller.bgScreenY - screenY + pad)
-            rec.drawRenderNode(bgNode)
-            rec.restore()
+        val nowMs = SystemClock.uptimeMillis()
+        val layoutOrScrollChanged = scrollSignal != lastScrollSignal ||
+            screenX != lastScreenX ||
+            screenY != lastScreenY ||
+            bw != lastBw ||
+            bh != lastBh ||
+            halfRadiusPx != lastRadiusPx ||
+            !blurNode.hasDisplayList()
 
-            if (controller.isScrollActive) {
-                val sNode = controller.scrollNode
-                if (sNode != null && sNode.hasDisplayList()) {
-                    rec.save()
-                    rec.translate(controller.scrollScreenX - screenX + pad, controller.scrollScreenY - screenY + pad)
-                    rec.drawRenderNode(sNode)
-                    rec.restore()
+        // Re-blur immediately on scroll/layout changes; throttle static ambient-drift re-blurs to ~10 Hz.
+        if (layoutOrScrollChanged || (nowMs - lastBgBlurMs) >= 100L) {
+            lastScrollSignal = scrollSignal
+            lastScreenX = screenX
+            lastScreenY = screenY
+            lastBw = bw
+            lastBh = bh
+            lastBgBlurMs = nowMs
+
+            blurNode.setPosition(0, 0, bw, bh)
+            val rec = blurNode.beginRecording(bw, bh)
+            try {
+                rec.save()
+                rec.scale(0.5f, 0.5f)
+                rec.translate(controller.bgScreenX - screenX + pad * 2f, controller.bgScreenY - screenY + pad * 2f)
+                rec.drawRenderNode(bgNode)
+                rec.restore()
+
+                if (controller.isScrollActive) {
+                    val sNode = controller.scrollNode
+                    if (sNode != null && sNode.hasDisplayList()) {
+                        rec.save()
+                        rec.scale(0.5f, 0.5f)
+                        rec.translate(controller.scrollScreenX - screenX + pad * 2f, controller.scrollScreenY - screenY + pad * 2f)
+                        rec.drawRenderNode(sNode)
+                        rec.restore()
+                    }
                 }
+            } finally {
+                blurNode.endRecording()
             }
-        } finally {
-            blurNode.endRecording()
+
+            val blur = cachedBlur?.takeIf { halfRadiusPx == lastRadiusPx }
+                ?: RenderEffect.createBlurEffect(halfRadiusPx, halfRadiusPx, Shader.TileMode.CLAMP).also {
+                    cachedBlur = it
+                    lastRadiusPx = halfRadiusPx
+                }
+            blurNode.setRenderEffect(blur)
         }
 
-        val blur = cachedBlur?.takeIf { radiusPx == lastRadiusPx }
-            ?: RenderEffect.createBlurEffect(radiusPx, radiusPx, Shader.TileMode.CLAMP).also {
-                cachedBlur = it
-                lastRadiusPx = radiusPx
-            }
-        blurNode.setRenderEffect(blur)
-
         nativeCanvas.save()
+        nativeCanvas.scale(2f, 2f)
         nativeCanvas.translate(-pad.toFloat(), -pad.toFloat())
         nativeCanvas.drawRenderNode(blurNode)
         nativeCanvas.restore()
@@ -163,6 +196,7 @@ fun Modifier.recordFrostedScrollBackdrop(controller: FrostedBackdropController?)
         val winLoc = remember { IntArray(2) }
         this
             .onGloballyPositioned { coords ->
+                if (!controller.isActive) return@onGloballyPositioned
                 view.getLocationOnScreen(winLoc)
                 val pos = coords.positionInWindow()
                 controller.scrollScreenX = winLoc[0] + pos.x

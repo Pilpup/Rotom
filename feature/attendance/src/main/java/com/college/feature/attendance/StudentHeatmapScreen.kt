@@ -1008,6 +1008,14 @@ private fun HeatmapGridCard(
                     offsets to cursor
                 }
                 val blockStartXs = monthOffsetsPx.first
+                val monthLayouts = remember(monthBlocks, monthLabelStyle, textMeasurer) {
+                    monthBlocks.map { block ->
+                        textMeasurer.measure(
+                            text = block.monthLabel,
+                            style = monthLabelStyle
+                        )
+                    }
+                }
                 val totalCanvasWidthDp = with(density) { monthOffsetsPx.second.coerceAtLeast(1f).toDp() }
                 val totalCanvasHeightDp = monthHeaderHeight + monthGridGap + cellSize * 7 + cellGap * 6
                 val latestBlocks by rememberUpdatedState(monthBlocks)
@@ -1058,6 +1066,9 @@ private fun HeatmapGridCard(
                     ) {
                         val corner = CornerRadius(tileRadiusPx, tileRadiusPx)
                         val tileSize = Size(cellPx, cellPx)
+                        val strokeStyle = Stroke(width = selectionStrokePx)
+                        val selTileSize = Size(cellPx - selectionStrokePx, cellPx - selectionStrokePx)
+                        val halfStroke = selectionStrokePx * 0.5f
                         val gridTop = headerPx + headerGridGapPx
                         val selectedColor = colors.textPrimary.copy(alpha = 0.90f)
 
@@ -1066,10 +1077,7 @@ private fun HeatmapGridCard(
                             val blockW = if (block.columns.isEmpty()) 0f else {
                                 block.columns.size * cellPx + (block.columns.size - 1) * cellGapPx
                             }
-                            val layoutResult = textMeasurer.measure(
-                                text = block.monthLabel,
-                                style = monthLabelStyle
-                            )
+                            val layoutResult = monthLayouts[bIdx]
                             val labelX = (blockX + (blockW - layoutResult.size.width) * 0.5f)
                                 .coerceIn(0f, (size.width - layoutResult.size.width).coerceAtLeast(0f))
                             val labelY = ((headerPx - layoutResult.size.height) * 0.5f).coerceAtLeast(0f)
@@ -1094,10 +1102,10 @@ private fun HeatmapGridCard(
                                     if (dateStr == selectedDate) {
                                         drawRoundRect(
                                             color = selectedColor,
-                                            topLeft = Offset(x + selectionStrokePx * 0.5f, y + selectionStrokePx * 0.5f),
-                                            size = Size(cellPx - selectionStrokePx, cellPx - selectionStrokePx),
+                                            topLeft = Offset(x + halfStroke, y + halfStroke),
+                                            size = selTileSize,
                                             cornerRadius = corner,
-                                            style = Stroke(width = selectionStrokePx)
+                                            style = strokeStyle
                                         )
                                     }
                                 }

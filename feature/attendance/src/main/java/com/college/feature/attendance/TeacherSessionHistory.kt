@@ -348,13 +348,20 @@ internal fun OlderSessionsView(
     isLoading: Boolean,
     onSelectSession: (AttendanceSessionResponse) -> Unit
 ) {
-    val sortedSessions = remember(pastSessions) {
+    val sessionRows = remember(pastSessions) {
         pastSessions
             .filter {
                 !it.status.equals("CANCELLED", ignoreCase = true) &&
                     !it.status.equals("EXPIRED", ignoreCase = true)
             }
             .sortedByDescending { it.startedAt ?: "" }
+            .map { session ->
+                SessionHistoryUiRow(
+                    session = session,
+                    details = getSessionAcademicDetails(session),
+                    formattedDate = formatSessionDateTime(session.startedAt)
+                )
+            }
     }
 
     var showFilterDialog by remember { mutableStateOf(false) }
@@ -367,22 +374,22 @@ internal fun OlderSessionsView(
         (if (filterClassType != null) 1 else 0) +
         (if (filterSemester != null) 1 else 0)
 
-    val filteredSessions = remember(sortedSessions, filterCourse, filterClassType, filterSemester, searchQuery) {
+    val filteredSessions = remember(sessionRows, filterCourse, filterClassType, filterSemester, searchQuery) {
         val curCourse = filterCourse
         val curClassType = filterClassType
         val curSemester = filterSemester
-        sortedSessions.filter { session ->
-            val details = getSessionAcademicDetails(session)
-            val formattedDate = formatSessionDateTime(session.startedAt)
-
-            val matchesCourse = curCourse == null ||
-                details.courseProgram.replace(".", "-").equals(curCourse.replace(".", "-"), ignoreCase = true)
+        val curCourseNorm = curCourse?.replace(".", "-")
+        val hasSearch = searchQuery.isNotBlank()
+        sessionRows.filter { row ->
+            val details = row.details
+            val matchesCourse = curCourseNorm == null ||
+                details.courseProgram.replace(".", "-").equals(curCourseNorm, ignoreCase = true)
             val matchesClassType = curClassType == null || details.classType.contains(curClassType, ignoreCase = true)
             val matchesSemester = curSemester == null || details.semester.contains(curSemester, ignoreCase = true)
 
-            val matchesSearch = if (searchQuery.isBlank()) true else {
-                formattedDate.contains(searchQuery, ignoreCase = true) ||
-                    (session.startedAt?.contains(searchQuery, ignoreCase = true) == true) ||
+            val matchesSearch = if (!hasSearch) true else {
+                row.formattedDate.contains(searchQuery, ignoreCase = true) ||
+                    (row.session.startedAt?.contains(searchQuery, ignoreCase = true) == true) ||
                     details.subjectName.contains(searchQuery, ignoreCase = true) ||
                     details.courseProgram.contains(searchQuery, ignoreCase = true) ||
                     details.branch.contains(searchQuery, ignoreCase = true) ||
@@ -394,7 +401,7 @@ internal fun OlderSessionsView(
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
-        if (isLoading && sortedSessions.isEmpty()) {
+        if (isLoading && sessionRows.isEmpty()) {
             val skeletonPulse = rememberSkeletonPulse()
             val skeletonCount = 6
             LazyColumn(
@@ -540,7 +547,7 @@ internal fun OlderSessionsView(
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
-                                    text = if (sortedSessions.isEmpty()) "No past attendance sessions found" else "No sessions match your filter",
+                                    text = if (sessionRows.isEmpty()) "No past attendance sessions found" else "No sessions match your filter",
                                     fontSize = 14.sp,
                                     color = AppTheme.colors.textSecondary,
                                     fontWeight = FontWeight.Medium
@@ -551,13 +558,13 @@ internal fun OlderSessionsView(
                 } else {
                     itemsIndexed(
                         items = filteredSessions,
-                        key = { _, session -> session.id }
-                    ) { index, session ->
+                        key = { _, row -> row.session.id }
+                    ) { index, row ->
                         GlassSurface(
                             shape = connectedCardSliceShape(index, filteredSessions.size, 28.dp),
                             sliceEdge = connectedSliceEdge(index, filteredSessions.size),
                             sliceCornerRadius = 28.dp,
-                            onClick = { onSelectSession(session) },
+                            onClick = { onSelectSession(row.session) },
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Column(modifier = Modifier.fillMaxWidth()) {
@@ -574,7 +581,7 @@ internal fun OlderSessionsView(
                                     horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
                                     Text(
-                                        text = formatSessionDateTime(session.startedAt),
+                                        text = row.formattedDate,
                                         fontSize = 14.5.sp,
                                         fontWeight = FontWeight.SemiBold,
                                         color = AppTheme.colors.textPrimary
@@ -988,6 +995,13 @@ internal data class SessionAcademicDetails(
     val subjectName: String,
     val unit: String,
     val topicCovered: String
+)
+
+@Immutable
+private data class SessionHistoryUiRow(
+    val session: AttendanceSessionResponse,
+    val details: SessionAcademicDetails,
+    val formattedDate: String
 )
 
 private val SEMESTER_REGEX_1 = Regex("Semester\\s*\\d", RegexOption.IGNORE_CASE)

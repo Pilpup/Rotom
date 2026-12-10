@@ -339,15 +339,17 @@ internal fun StudentSection(
     var shatterBoxSize by remember { mutableStateOf(Size.Zero) }
     var shatterBoxRootOrigin by remember { mutableStateOf(Offset.Zero) }
     var cardRootOrigin by remember { mutableStateOf(Offset.Zero) }
-    val shatterShader = remember {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) createShatterShader() else null
-    }
     var pressCount by remember { mutableIntStateOf(0) }
     var lastTapOffset by remember { mutableStateOf<Offset?>(null) }
     var isShattering by remember { mutableStateOf(false) }
     var easterEggActive by remember { mutableStateOf(false) }
     var easterEggBestScore by rememberSaveable { mutableIntStateOf(0) }
     val shatterProgress = remember { Animatable(0f) }
+    val shatterShader = if (isShattering && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        remember { createShatterShader() }
+    } else {
+        null
+    }
 
     LaunchedEffect(confirmBackPending, needsDoubleTapBack) {
         if (!needsDoubleTapBack) {

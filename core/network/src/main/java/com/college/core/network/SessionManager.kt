@@ -25,7 +25,7 @@ class SessionManager {
     private var initialized = false
     private val initLock = Any()
     private val initScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val gson by lazy { Gson() }
+    private val gson get() = SharedJson.gson
 
     private val _state = MutableStateFlow<SessionState>(SessionState.Loading)
 

@@ -21,7 +21,7 @@ import java.security.MessageDigest
 class DeviceCacheStore {
 
     @PublishedApi
-    internal val gson by lazy { Gson() }
+    internal val gson get() = SharedJson.gson
 
     @Volatile
     private var cacheDir: File? = null
@@ -30,6 +30,7 @@ class DeviceCacheStore {
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     fun init(context: Context) {
+        if (cacheDir != null) return
         val dir = File(context.applicationContext.filesDir, CACHE_DIR_NAME)
         initDirectory(dir)
     }
@@ -64,10 +65,11 @@ class DeviceCacheStore {
     ): T? {
         val target = resolveTargetFile(logicalKey, userId, baseUrl) ?: return null
         return synchronized(ioLock) {
-            if (!target.isFile) return@synchronized null
+            if (!target.isFile || target.length() == 0L) return@synchronized null
             try {
-                val raw = target.readText(Charsets.UTF_8)
-                if (raw.isBlank()) null else gson.fromJson<T>(raw, type)
+                target.bufferedReader(Charsets.UTF_8).use { reader ->
+                    gson.fromJson<T>(reader, type)
+                }
             } catch (_: Exception) {
                 runCatching { target.delete() }
                 null
@@ -109,11 +111,14 @@ class DeviceCacheStore {
                 if (parent != null && !parent.exists()) {
                     parent.mkdirs()
                 }
-                val json = gson.toJson(value)
                 val tmp = File(target.parentFile, "${target.name}.tmp")
-                tmp.writeText(json, Charsets.UTF_8)
+                tmp.bufferedWriter(Charsets.UTF_8).use { writer ->
+                    gson.toJson(value, writer)
+                }
                 if (!tmp.renameTo(target)) {
-                    target.writeText(json, Charsets.UTF_8)
+                    target.bufferedWriter(Charsets.UTF_8).use { writer ->
+                        gson.toJson(value, writer)
+                    }
                     tmp.delete()
                 }
             } catch (_: Exception) {

@@ -44,10 +44,10 @@ import kotlinx.coroutines.withContext
 // Shell navigation routing between dashboard and feature screens
 @Composable
 fun AppNavigation(
-    viewModel: AttendanceViewModel,
+    getAttendanceViewModel: () -> AttendanceViewModel,
+    isAttendanceViewModelInitialized: () -> Boolean,
     callbacks: AttendanceScreenCallbacks
 ) {
-    val leaveViewModel: LeaveViewModel = composeViewModel()
     val sessionState by SessionManager.default.state.collectAsState()
     if (sessionState is SessionState.Loading) {
         Box(modifier = Modifier.fillMaxSize())
@@ -62,7 +62,6 @@ fun AppNavigation(
 
     LaunchedEffect(user?.id) {
         if (user == null) {
-            leaveViewModel.clearState()
             LibraryCatalogStore.clearCache()
             lastObservedTermKey = null
         } else {
@@ -80,8 +79,9 @@ fun AppNavigation(
             lastObservedTermKey != currentKey
         ) {
             // Only clear ended-term data from memory once a fresh semester starts
-            viewModel.clearTermScopedState()
-            leaveViewModel.clearState()
+            if (isAttendanceViewModelInitialized()) {
+                getAttendanceViewModel().clearTermScopedState()
+            }
         }
         lastObservedTermKey = currentKey
     }
@@ -154,6 +154,7 @@ fun AppNavigation(
                             destination = when {
                                 route == "auth" -> Destination.AUTH
                                 route.startsWith(AttendanceDashboardCard.NAV_ROUTE) -> {
+                                    val viewModel = getAttendanceViewModel()
                                     when {
                                         route.contains("older") -> {
                                             viewModel.teacherViewMode = TeacherViewMode.OLDER_SESSIONS
@@ -180,7 +181,7 @@ fun AppNavigation(
                                 else -> Destination.HOME
                             }
                         },
-                        onRequestSignOut = { viewModel.logout() },
+                        onRequestSignOut = { getAttendanceViewModel().logout() },
                     )
                 }
 
@@ -195,6 +196,7 @@ fun AppNavigation(
                 }
 
                 Destination.ATTENDANCE -> if (user != null) {
+                    val viewModel = remember { getAttendanceViewModel() }
                     // Handles back press navigation for attendance sessions and historical records
                     val handleBack = remember(user, viewModel) {
                         {
@@ -252,6 +254,7 @@ fun AppNavigation(
                 }
 
                 Destination.LEAVE -> if (user != null) {
+                    val leaveViewModel: LeaveViewModel = composeViewModel()
                     BackHandler(enabled = effectiveDestination == Destination.LEAVE) {
                         destination = Destination.HOME
                     }
@@ -273,6 +276,7 @@ fun AppNavigation(
                 }
 
                 Destination.MY_ATTENDANCE -> if (user != null) {
+                    val viewModel = remember { getAttendanceViewModel() }
                     BackHandler(enabled = effectiveDestination == Destination.MY_ATTENDANCE) {
                         destination = Destination.HOME
                     }
@@ -285,6 +289,7 @@ fun AppNavigation(
                 }
 
                 Destination.LEAVE_APPROVALS -> if (user != null) {
+                    val leaveViewModel: LeaveViewModel = composeViewModel()
                     BackHandler(enabled = effectiveDestination == Destination.LEAVE_APPROVALS) {
                         destination = Destination.HOME
                     }

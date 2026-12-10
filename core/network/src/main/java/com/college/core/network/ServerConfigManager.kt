@@ -27,13 +27,21 @@ class ServerConfigManager {
     val isOverrideActive: Boolean
         get() = overrideHttpUrl != null
 
+    @Volatile
+    private var initialized = false
+
     fun init(context: Context) {
-        val sp = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        prefs = sp
-        val saved = sp.getString(KEY_OVERRIDE_URL, null)
-        val parsed = saved?.let(::normalizeAndValidateHttpsUrl)
-        overrideHttpUrl = parsed
-        _activeBaseUrlFlow.value = (parsed ?: DEFAULT_HTTP_URL).toString()
+        if (initialized) return
+        synchronized(this) {
+            if (initialized) return
+            val sp = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            prefs = sp
+            val saved = sp.getString(KEY_OVERRIDE_URL, null)
+            val parsed = saved?.let(::normalizeAndValidateHttpsUrl)
+            overrideHttpUrl = parsed
+            _activeBaseUrlFlow.value = (parsed ?: DEFAULT_HTTP_URL).toString()
+            initialized = true
+        }
     }
 
     fun setOverrideUrl(raw: String): Result<String> {

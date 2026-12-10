@@ -44,10 +44,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
@@ -57,6 +59,7 @@ import androidx.compose.ui.draw.BlurredEdgeTreatment
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onPlaced
@@ -67,9 +70,11 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import kotlin.math.roundToInt
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
@@ -137,52 +142,86 @@ fun profileAccentColor(): Color {
     }
 }
 
+private class SliceRimPathCache {
+    private var lastW = -1f
+    private var lastH = -1f
+    private var lastEdge: GlassSliceEdge? = null
+    private var lastStroke = -1f
+    private var lastRadius = -1f
+    val path = Path()
+
+    fun getPath(
+        sliceEdge: GlassSliceEdge,
+        w: Float,
+        h: Float,
+        strokeWidthPx: Float,
+        cornerRadiusPx: Float
+    ): Path {
+        if (w == lastW && h == lastH && sliceEdge == lastEdge &&
+            strokeWidthPx == lastStroke && cornerRadiusPx == lastRadius
+        ) {
+            return path
+        }
+        lastW = w
+        lastH = h
+        lastEdge = sliceEdge
+        lastStroke = strokeWidthPx
+        lastRadius = cornerRadiusPx
+        val inset = strokeWidthPx * 0.5f
+        val r = cornerRadiusPx.coerceAtMost(minOf(w, h) * 0.5f)
+        path.reset()
+        when (sliceEdge) {
+            GlassSliceEdge.TOP -> {
+                path.moveTo(inset, h)
+                path.lineTo(inset, inset + r)
+                if (r > 0f) {
+                    path.arcTo(Rect(inset, inset, inset + 2f * r, inset + 2f * r), 180f, 90f, false)
+                }
+                path.lineTo(w - inset - r, inset)
+                if (r > 0f) {
+                    path.arcTo(Rect(w - inset - 2f * r, inset, w - inset, inset + 2f * r), 270f, 90f, false)
+                }
+                path.lineTo(w - inset, h)
+            }
+            GlassSliceEdge.BOTTOM -> {
+                path.moveTo(inset, 0f)
+                path.lineTo(inset, h - inset - r)
+                if (r > 0f) {
+                    path.arcTo(Rect(inset, h - inset - 2f * r, inset + 2f * r, h - inset), 180f, -90f, false)
+                }
+                path.lineTo(w - inset - r, h - inset)
+                if (r > 0f) {
+                    path.arcTo(Rect(w - inset - 2f * r, h - inset - 2f * r, w - inset, h - inset), 90f, -90f, false)
+                }
+                path.lineTo(w - inset, 0f)
+            }
+            else -> Unit
+        }
+        return path
+    }
+}
+
 private fun DrawScope.drawSliceRim(
     sliceEdge: GlassSliceEdge,
     brush: Brush,
     strokeWidthPx: Float,
-    cornerRadiusPx: Float
+    cornerRadiusPx: Float,
+    cache: SliceRimPathCache
 ) {
     val w = size.width
     val h = size.height
     val inset = strokeWidthPx * 0.5f
-    val r = cornerRadiusPx.coerceAtMost(minOf(w, h) * 0.5f)
     val style = Stroke(width = strokeWidthPx)
 
     when (sliceEdge) {
         GlassSliceEdge.STANDALONE -> Unit
-        GlassSliceEdge.TOP -> {
-            val path = Path().apply {
-                moveTo(inset, h)
-                lineTo(inset, inset + r)
-                if (r > 0f) {
-                    arcTo(Rect(inset, inset, inset + 2f * r, inset + 2f * r), 180f, 90f, false)
-                }
-                lineTo(w - inset - r, inset)
-                if (r > 0f) {
-                    arcTo(Rect(w - inset - 2f * r, inset, w - inset, inset + 2f * r), 270f, 90f, false)
-                }
-                lineTo(w - inset, h)
-            }
-            drawPath(path, brush = brush, style = style)
-        }
         GlassSliceEdge.MIDDLE -> {
             drawLine(brush, Offset(inset, 0f), Offset(inset, h), strokeWidth = strokeWidthPx)
             drawLine(brush, Offset(w - inset, 0f), Offset(w - inset, h), strokeWidth = strokeWidthPx)
         }
+        GlassSliceEdge.TOP,
         GlassSliceEdge.BOTTOM -> {
-            val path = Path().apply {
-                moveTo(inset, 0f)
-                lineTo(inset, h - inset - r)
-                if (r > 0f) {
-                    arcTo(Rect(inset, h - inset - 2f * r, inset + 2f * r, h - inset), 180f, -90f, false)
-                }
-                lineTo(w - inset - r, h - inset)
-                if (r > 0f) {
-                    arcTo(Rect(w - inset - 2f * r, h - inset - 2f * r, w - inset, h - inset), 90f, -90f, false)
-                }
-                lineTo(w - inset, 0f)
-            }
+            val path = cache.getPath(sliceEdge, w, h, strokeWidthPx, cornerRadiusPx)
             drawPath(path, brush = brush, style = style)
         }
     }
@@ -213,36 +252,25 @@ fun GlassSurface(
     val palette = LocalProfilePalette.current
     val layoutDirection = LocalLayoutDirection.current
     val useMesh = engine != null
-    val orbColors = remember(palette, colors) {
-        GlassRenderCache.getOrBuild(palette, colors, includeCpuMeshes = false).nodeColors
+    val orbColorsRgb = remember(palette, colors) {
+        GlassRenderCache.getOrBuild(palette, colors, includeCpuMeshes = false).orbColorsRgb
     }
     val cardOrigin = remember { GlassCardOrigin() }
 
-    val capShader = remember {
-        if (TransparentGlassCapability.isSupported &&
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
-        ) {
-            TransparentGlassCapShader().takeIf { it.isAvailable }
-        } else {
-            null
-        }
+    val capShader = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+        TransparentGlassCapability.isSupported &&
+        TransparentGlassCapShader.isAvailable
+    ) {
+        TransparentGlassCapShader
+    } else {
+        null
     }
-    val usesShaderCap = capShader != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+    val usesShaderCap = capShader != null &&
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+        !(nested && shape === CircleShape)
 
-    val rimBrush = remember(colors.isDark, nested) {
-        Brush.verticalGradient(
-            0.00f to Color.White.copy(alpha = if (colors.isDark) (if (nested) 0.45f else 0.55f) else 0.85f),
-            0.48f to Color.White.copy(alpha = if (colors.isDark) 0.14f else 0.30f),
-            1.00f to Color.White.copy(alpha = if (colors.isDark) 0.28f else 0.50f)
-        )
-    }
-
-    val topGlossBrush = remember(colors.isDark, nested) {
-        Brush.verticalGradient(
-            0f to Color.White.copy(alpha = if (colors.isDark) (if (nested) 0.08f else 0.05f) else 0.18f),
-            0.26f to Color.Transparent
-        )
-    }
+    val rimBrush = GlassStaticAssets.rimBrush(colors.isDark, nested)
+    val topGlossBrush = GlassStaticAssets.topGlossBrush(colors.isDark, nested)
 
     // Floating dialogs/menus keep a dark/frosted veil for legibility; standard islands stay 100% clear.
     val frostedTint = remember(colors.isDark, nested, frosted, backdropBlur, useMesh) {
@@ -268,6 +296,8 @@ fun GlassSurface(
     var captureSrcRect by remember { mutableStateOf<AndroidRect?>(null) }
     var capturedBackdrop by remember { mutableStateOf<ImageBitmap?>(null) }
 
+    val backdropScope = if (backdropBlur) rememberCoroutineScope() else null
+
     if (backdropBlur && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
         LaunchedEffect(captureSrcRect) {
             val rect = captureSrcRect ?: return@LaunchedEffect
@@ -289,12 +319,16 @@ fun GlassSurface(
                     destBitmap,
                     { result ->
                         if (result == PixelCopy.SUCCESS) {
-                            val finalBmp = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                                destBitmap
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                capturedBackdrop = destBitmap.asImageBitmap()
                             } else {
-                                boxBlurBitmap(destBitmap, passes = 2)
+                                backdropScope?.launch {
+                                    val blurred = withContext(Dispatchers.Default) {
+                                        boxBlurBitmap(destBitmap, passes = 2)
+                                    }
+                                    capturedBackdrop = blurred.asImageBitmap()
+                                } ?: destBitmap.recycle()
                             }
-                            capturedBackdrop = finalBmp.asImageBitmap()
                         } else {
                             destBitmap.recycle()
                         }
@@ -316,35 +350,17 @@ fun GlassSurface(
     }
 
     val pressInteraction = if (onClick != null) interactionSource ?: remember { MutableInteractionSource() } else null
-    val isPressed = pressInteraction?.let { rememberLatchedPressedState(it).value } ?: false
-    var lastPressPos by remember { mutableStateOf<Offset?>(null) }
-    LaunchedEffect(pressInteraction) {
-        pressInteraction?.interactions?.collect { interaction ->
-            if (interaction is PressInteraction.Press) {
-                lastPressPos = interaction.pressPosition
-            }
-        }
+    val latchedPress = pressInteraction?.let { rememberLatchedPressWithPos(it) }
+    val isPressed = latchedPress?.isPressed ?: false
+    val pressProgressState = if (pressInteraction != null) {
+        animateFloatAsState(
+            targetValue = if (isPressed && enabled) 1f else 0f,
+            animationSpec = OneUiPressSpring,
+            label = "glass_press_progress"
+        )
+    } else {
+        null
     }
-    val pressOuterScaleX by animateFloatAsState(
-        targetValue = if (isPressed && enabled) 0.968f else 1f,
-        animationSpec = OneUiPressSpring,
-        label = "glass_press_outer_x"
-    )
-    val pressOuterScaleY by animateFloatAsState(
-        targetValue = if (isPressed && enabled) 0.980f else 1f,
-        animationSpec = OneUiPressSpring,
-        label = "glass_press_outer_y"
-    )
-    val pressInnerScale by animateFloatAsState(
-        targetValue = if (isPressed && enabled) 1.032f else 1f,
-        animationSpec = OneUiPressSpring,
-        label = "glass_press_inner"
-    )
-    val pressTintAlpha by animateFloatAsState(
-        targetValue = if (isPressed && enabled) 1f else 0f,
-        animationSpec = tween(durationMillis = if (isPressed) 80 else 180, easing = LiquidEaseOut),
-        label = "glass_press_tint"
-    )
 
     Box(
         modifier = modifier
@@ -387,10 +403,11 @@ fun GlassSurface(
                 }
             )
             .then(
-                if (onClick != null) {
+                if (pressProgressState != null) {
                     Modifier.graphicsLayer {
-                        scaleX = pressOuterScaleX
-                        scaleY = pressOuterScaleY
+                        val p = pressProgressState.value
+                        scaleX = 1f - 0.032f * p
+                        scaleY = 1f - 0.020f * p
                     }
                 } else {
                     Modifier
@@ -455,12 +472,13 @@ fun GlassSurface(
                     .background(tintOverlay)
             )
         }
-        if (onClick != null) {
+        if (pressProgressState != null) {
             Box(
                 propagateMinConstraints = true,
                 modifier = Modifier.graphicsLayer {
-                    scaleX = pressInnerScale
-                    scaleY = pressInnerScale
+                    val s = 1f + 0.032f * pressProgressState.value
+                    scaleX = s
+                    scaleY = s
                 },
                 content = content
             )
@@ -468,27 +486,41 @@ fun GlassSurface(
             content()
         }
 
-        // Isolate 33 Hz tilt-specular & press-tint overlay in a leaf draw node so content never redraws at 33fps.
+        val unitSpotBrush = if (pressProgressState != null) {
+            if (colors.isDark) GlassStaticAssets.pressSpotDark else GlassStaticAssets.pressSpotLight
+        } else {
+            null
+        }
+        val sliceRimCache = if (!usesShaderCap && !borderless && sliceEdge != GlassSliceEdge.STANDALONE && border == null) {
+            remember { SliceRimPathCache() }
+        } else {
+            null
+        }
+
+        // Isolate 33 Hz tilt-specular & press-tint overlay in its own graphicsLayer RenderNode
+        // so card text, icons, dividers, and filmGrain never re-record at 33fps.
         Box(
             modifier = Modifier
                 .matchParentSize()
+                .graphicsLayer()
                 .drawBehind {
-                    if (pressTintAlpha > 0.005f) {
-                        val spotCenter = lastPressPos ?: Offset(size.width * 0.5f, size.height * 0.5f)
+                    val spotAlpha = pressProgressState?.value?.coerceIn(0f, 1f) ?: 0f
+                    if (spotAlpha > 0.005f && unitSpotBrush != null) {
+                        val spotCenter = latchedPress?.lastPressPos ?: Offset(size.width * 0.5f, size.height * 0.5f)
                         val radius = (minOf(size.width, size.height) * 0.85f + maxOf(size.width, size.height) * 0.25f) *
-                            (0.72f + 0.32f * pressTintAlpha)
+                            (0.72f + 0.32f * spotAlpha)
                         if (radius > 1f) {
-                            drawCircle(
-                                brush = Brush.radialGradient(
-                                    0.00f to Color.White.copy(alpha = (if (colors.isDark) 0.11f else 0.18f) * pressTintAlpha),
-                                    0.45f to Color.White.copy(alpha = (if (colors.isDark) 0.04f else 0.07f) * pressTintAlpha),
-                                    1.00f to Color.Transparent,
-                                    center = spotCenter,
-                                    radius = radius
-                                ),
-                                radius = radius,
-                                center = spotCenter
-                            )
+                            withTransform({
+                                translate(left = spotCenter.x, top = spotCenter.y)
+                                scale(scaleX = radius, scaleY = radius, pivot = Offset.Zero)
+                            }) {
+                                drawCircle(
+                                    brush = unitSpotBrush,
+                                    radius = 1f,
+                                    center = Offset.Zero,
+                                    alpha = spotAlpha
+                                )
+                            }
                         }
                     }
 
@@ -518,7 +550,7 @@ fun GlassSurface(
                             borderless = borderless,
                             orbReactive = orbReactive,
                             engine = engine,
-                            orbColors = orbColors,
+                            orbColorsRgb = orbColorsRgb,
                             cardOriginX = cardOrigin.x,
                             cardOriginY = cardOrigin.y
                         )
@@ -526,12 +558,13 @@ fun GlassSurface(
                         if (sliceEdge == GlassSliceEdge.STANDALONE || sliceEdge == GlassSliceEdge.TOP) {
                             drawRect(brush = topGlossBrush)
                         }
-                        if (!borderless && sliceEdge != GlassSliceEdge.STANDALONE && border == null) {
+                        if (sliceRimCache != null) {
                             drawSliceRim(
                                 sliceEdge = sliceEdge,
                                 brush = rimBrush,
                                 strokeWidthPx = 1.dp.toPx(),
-                                cornerRadiusPx = sliceCornerRadius.toPx()
+                                cornerRadiusPx = sliceCornerRadius.toPx(),
+                                cache = sliceRimCache
                             )
                         }
                     }
@@ -604,6 +637,49 @@ val OneUiPressSpring = spring<Float>(
     dampingRatio = 0.62f,
     stiffness = 480f
 )
+
+@Stable
+internal class LatchedPressState {
+    var isPressed by mutableStateOf(false)
+    var lastPressPos: Offset? = null
+}
+
+@Composable
+internal fun rememberLatchedPressWithPos(
+    interactionSource: InteractionSource,
+    minPressMs: Long = 100L
+): LatchedPressState {
+    val state = remember(interactionSource) { LatchedPressState() }
+    LaunchedEffect(interactionSource, minPressMs) {
+        var pressStartMs = 0L
+        var releaseJob: Job? = null
+        interactionSource.interactions.collect { interaction ->
+            when (interaction) {
+                is PressInteraction.Press -> {
+                    releaseJob?.cancel()
+                    pressStartMs = SystemClock.uptimeMillis()
+                    state.lastPressPos = interaction.pressPosition
+                    state.isPressed = true
+                }
+                is PressInteraction.Release,
+                is PressInteraction.Cancel -> {
+                    val elapsed = SystemClock.uptimeMillis() - pressStartMs
+                    val remaining = (minPressMs - elapsed).coerceAtLeast(0L)
+                    if (remaining == 0L) {
+                        state.isPressed = false
+                    } else {
+                        releaseJob?.cancel()
+                        releaseJob = launch {
+                            delay(remaining)
+                            state.isPressed = false
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return state
+}
 
 /**
  * Latches brief taps open long enough (~100 ms) so quick presses still compress and
@@ -827,23 +903,33 @@ fun GlassGlowButton(
  * Draws the subtle Crystal Glass status tint wash and right-side subsurface radial bloom matching
  * My Attendance / My Applications status previews.
  */
-fun Modifier.glassStatusAccent(accent: Color): Modifier = drawBehind {
-    if (size.width <= 0f || size.height <= 0f) return@drawBehind
-    drawRect(color = accent.copy(alpha = 0.045f))
-    withTransform({
-        translate(left = size.width * 0.90f, top = size.height * 0.50f)
-        scale(scaleX = size.width * 0.78f, scaleY = size.height * 1.25f, pivot = Offset.Zero)
-    }) {
-        drawCircle(
-            brush = Brush.radialGradient(
-                0.00f to accent.copy(alpha = 0.34f),
-                0.55f to accent.copy(alpha = 0.14f),
-                1.00f to Color.Transparent,
-                center = Offset.Zero,
-                radius = 1f
-            ),
-            radius = 1f,
-            center = Offset.Zero
-        )
+fun Modifier.glassStatusAccent(accent: Color): Modifier = drawWithCache {
+    if (size.width <= 0f || size.height <= 0f) {
+        return@drawWithCache onDrawBehind {}
+    }
+    val tintColor = accent.copy(alpha = 0.045f)
+    val bloomBrush = Brush.radialGradient(
+        0.00f to accent.copy(alpha = 0.34f),
+        0.55f to accent.copy(alpha = 0.14f),
+        1.00f to Color.Transparent,
+        center = Offset.Zero,
+        radius = 1f
+    )
+    val centerX = size.width * 0.90f
+    val centerY = size.height * 0.50f
+    val scaleX = size.width * 0.78f
+    val scaleY = size.height * 1.25f
+    onDrawBehind {
+        drawRect(color = tintColor)
+        withTransform({
+            translate(left = centerX, top = centerY)
+            scale(scaleX = scaleX, scaleY = scaleY, pivot = Offset.Zero)
+        }) {
+            drawCircle(
+                brush = bloomBrush,
+                radius = 1f,
+                center = Offset.Zero
+            )
+        }
     }
 }

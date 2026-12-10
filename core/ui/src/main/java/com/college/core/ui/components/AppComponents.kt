@@ -72,6 +72,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.focus.FocusRequester
@@ -570,15 +571,16 @@ fun AppDivider(
                 .padding(start = startIndent, end = 0.dp)
                 .fillMaxWidth()
                 .height(lineHeight)
-                .drawBehind {
-                    drawRect(
-                        brush = Brush.horizontalGradient(
-                            0.00f to Color.Transparent,
-                            0.12f to lineColor,
-                            0.84f to lineColor,
-                            1.00f to Color.Transparent
-                        )
+                .drawWithCache {
+                    val lineBrush = Brush.horizontalGradient(
+                        0.00f to Color.Transparent,
+                        0.12f to lineColor,
+                        0.84f to lineColor,
+                        1.00f to Color.Transparent
                     )
+                    onDrawBehind {
+                        drawRect(brush = lineBrush)
+                    }
                 }
         )
     } else {
@@ -702,7 +704,7 @@ fun AppSearchPill(
         val engine = LocalBackgroundEngine.current
         val view = LocalView.current
         val pillWinLoc = remember { IntArray(2) }
-        val pillOrigin = remember { mutableStateOf(Offset.Zero) }
+        val pillOrigin = remember { object { var x = 0f; var y = 0f } }
         val blurRenderer = remember(frostedCtrl) {
             if (frostedCtrl != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 FrostedPillBlurRenderer()
@@ -719,11 +721,13 @@ fun AppSearchPill(
                 frostedCtrl.acquire()
                 onDispose { frostedCtrl.release() }
             }
+            val pillOverlayColor = if (isDark) Color(0xFF0A0E1B).copy(alpha = 0.28f) else Color(0xFFF7F9FC).copy(alpha = 0.36f)
             GlassSurface(
                 modifier = pillModifier.onPlaced { coords ->
                     view.getLocationOnScreen(pillWinLoc)
                     val pos = coords.positionInWindow()
-                    pillOrigin.value = Offset(pillWinLoc[0] + pos.x, pillWinLoc[1] + pos.y)
+                    pillOrigin.x = pillWinLoc[0] + pos.x
+                    pillOrigin.y = pillWinLoc[1] + pos.y
                 },
                 shape = RoundedCornerShape(24.dp),
                 filmGrain = false
@@ -732,21 +736,17 @@ fun AppSearchPill(
                     modifier = Modifier
                         .matchParentSize()
                         .drawBehind {
-                            engine?.flow
-                            engine?.sway
-                            engine?.breath
-                            frostedCtrl.scrollSignal
+                            engine?.blurPulseTick
+                            val sig = frostedCtrl.scrollSignal
                             blurRenderer.draw(
                                 drawScope = this,
                                 controller = frostedCtrl,
-                                screenX = pillOrigin.value.x,
-                                screenY = pillOrigin.value.y,
+                                screenX = pillOrigin.x,
+                                screenY = pillOrigin.y,
+                                scrollSignal = sig,
                                 blurRadius = 18.dp
                             )
-                            drawRect(
-                                color = if (isDark) Color(0xFF0A0E1B).copy(alpha = 0.28f)
-                                else Color(0xFFF7F9FC).copy(alpha = 0.36f)
-                            )
+                            drawRect(color = pillOverlayColor)
                             // Film grain stays 50% stronger than normal islands (0.53 * 1.5 ≈ 0.80),
                             // drawn over the blurred frost so it reads crisply.
                             drawRect(brush = GlassStaticAssets.bgNoiseBrush, alpha = 0.80f)

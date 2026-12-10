@@ -127,7 +127,7 @@ object NetworkClient {
         Retrofit.Builder()
             .baseUrl(ServerConfigManager.DEFAULT_BASE_URL)
             .client(okHttpClient)
-            .addConverterFactory(GsonConverterFactory.create())
+            .addConverterFactory(GsonConverterFactory.create(SharedJson.gson))
             .build()
     }
 
