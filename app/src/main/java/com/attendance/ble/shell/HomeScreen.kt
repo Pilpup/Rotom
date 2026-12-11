@@ -1,6 +1,7 @@
 package com.attendance.ble.shell
 
 import android.os.Build
+import android.os.SystemClock
 import android.util.Base64
 import android.view.WindowManager
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -66,6 +67,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -101,7 +103,9 @@ import com.college.core.network.repository.AuthRepository
 import com.college.core.ui.components.AppDivider
 import com.college.core.ui.components.AppProfileCard
 import com.college.core.ui.components.AppSearchPill
+import com.college.core.ui.components.GlassJewelBadge
 import com.college.core.ui.components.GlassSurface
+import com.college.core.ui.components.pauseBackgroundWhileScrolling
 import com.college.core.ui.components.profileAccentColor
 import com.college.core.ui.components.OneUiPressSpring
 import com.college.core.ui.components.clearAvatarCache
@@ -113,10 +117,12 @@ import com.college.core.ui.components.ProfilePhotoPreviewDialog
 import com.college.core.ui.components.PokemonTrainerCard
 import com.college.core.ui.components.GlassDivider
 import com.college.core.ui.components.DialogDimEffect
+import com.college.core.ui.components.PauseBackgroundWhileMounted
 import com.college.core.ui.components.TopDangerAmbientOverlay
 import com.college.core.ui.components.rememberHoldDragController
 import com.college.core.ui.theme.AppTheme
 import com.college.feature.attendance.AttendanceDashboardCard
+import com.college.feature.attendance.network.AttendanceApiClient
 import com.college.feature.library.LibraryDashboardCard
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -136,7 +142,10 @@ fun HomeScreen(
     var showAccountDialog by remember { mutableStateOf(false) }
     var isAboutExpanded by remember { mutableStateOf(false) }
     var aboutSecretTaps by remember { mutableIntStateOf(0) }
+    var aboutGraphTaps by remember { mutableIntStateOf(0) }
+    var lastAboutGraphTapMs by remember { mutableLongStateOf(0L) }
     var showServerUrlDialog by remember { mutableStateOf(false) }
+    var showGraphEngineDialog by remember { mutableStateOf(false) }
     var showDevActingDialog by remember { mutableStateOf(false) }
     var showPhotoPreview by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
@@ -230,6 +239,7 @@ fun HomeScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .pauseBackgroundWhileScrolling(homeScrollState)
                 .padding(horizontal = 16.dp)
                 .verticalScroll(homeScrollState),
             verticalArrangement = Arrangement.spacedBy(14.dp)
@@ -328,45 +338,25 @@ fun HomeScreen(
                                         .padding(horizontal = 16.dp, vertical = 13.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    GlassSurface(
-                                        shape = CircleShape,
-                                        nested = true,
-                                        modifier = Modifier
-                                            .size(36.dp)
-                                            .graphicsLayer {
-                                                scaleX = iconBadgeScale
-                                                scaleY = iconBadgeScale
-                                            }
-                                    ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .fillMaxSize()
-                                                .drawWithCache {
-                                                    val radial = Brush.radialGradient(
-                                                        0.00f to item.iconBg.copy(alpha = if (colors.isDark) 0.22f else 0.30f),
-                                                        0.65f to item.iconBg.copy(alpha = if (colors.isDark) 0.08f else 0.12f),
-                                                        1.00f to Color.Transparent,
-                                                        center = Offset(size.width * 0.5f, size.height * 0.68f),
-                                                        radius = size.width * 0.65f
-                                                    )
-                                                    val sheen = Brush.verticalGradient(
-                                                        0.0f to Color.White.copy(alpha = if (colors.isDark) 0.16f else 0.38f),
-                                                        0.48f to Color.Transparent
-                                                    )
-                                                    onDrawBehind {
-                                                        drawCircle(brush = radial)
-                                                        drawCircle(brush = sheen)
-                                                    }
-                                                },
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            Icon(
-                                                imageVector = item.icon,
-                                                contentDescription = item.title,
-                                                tint = item.iconBg,
-                                                modifier = Modifier.size(19.dp)
-                                            )
+                                    val badgeMod = if (rowPressed || iconBadgeScale != 1f) {
+                                        Modifier.graphicsLayer {
+                                            scaleX = iconBadgeScale
+                                            scaleY = iconBadgeScale
                                         }
+                                    } else {
+                                        Modifier
+                                    }
+                                    GlassJewelBadge(
+                                        accent = item.iconBg,
+                                        size = 36.dp,
+                                        modifier = badgeMod
+                                    ) {
+                                        Icon(
+                                            imageVector = item.icon,
+                                            contentDescription = item.title,
+                                            tint = item.iconBg,
+                                            modifier = Modifier.size(19.dp)
+                                        )
                                     }
                                     Spacer(modifier = Modifier.width(14.dp))
                                     Text(
@@ -408,8 +398,23 @@ fun HomeScreen(
                 shape = RoundedCornerShape(28.dp),
                 interactionSource = aboutInteraction,
                 onClick = {
-                    isAboutExpanded = !isAboutExpanded
-                    if (!isAboutExpanded) aboutSecretTaps = 0
+                    if (user?.canTakeAttendance() == true) {
+                        val now = SystemClock.elapsedRealtime()
+                        aboutGraphTaps = if (now - lastAboutGraphTapMs > 2500L) 1 else aboutGraphTaps + 1
+                        lastAboutGraphTapMs = now
+                        if (aboutGraphTaps >= 3) {
+                            aboutGraphTaps = 0
+                            isAboutExpanded = false
+                            aboutSecretTaps = 0
+                            showGraphEngineDialog = true
+                        } else {
+                            isAboutExpanded = !isAboutExpanded
+                            if (!isAboutExpanded) aboutSecretTaps = 0
+                        }
+                    } else {
+                        isAboutExpanded = !isAboutExpanded
+                        if (!isAboutExpanded) aboutSecretTaps = 0
+                    }
                 }
             ) {
                 Column(modifier = Modifier.fillMaxWidth()) {
@@ -419,45 +424,25 @@ fun HomeScreen(
                             .padding(horizontal = 16.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        GlassSurface(
-                            shape = CircleShape,
-                            nested = true,
-                            modifier = Modifier
-                                .size(36.dp)
-                                .graphicsLayer {
-                                    scaleX = aboutBadgeScale
-                                    scaleY = aboutBadgeScale
-                                }
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .drawWithCache {
-                                        val radial = Brush.radialGradient(
-                                            0.00f to colors.featureAbout.copy(alpha = if (colors.isDark) 0.22f else 0.30f),
-                                            0.65f to colors.featureAbout.copy(alpha = if (colors.isDark) 0.08f else 0.12f),
-                                            1.00f to Color.Transparent,
-                                            center = Offset(size.width * 0.5f, size.height * 0.68f),
-                                            radius = size.width * 0.65f
-                                        )
-                                        val sheen = Brush.verticalGradient(
-                                            0.0f to Color.White.copy(alpha = if (colors.isDark) 0.16f else 0.38f),
-                                            0.48f to Color.Transparent
-                                        )
-                                        onDrawBehind {
-                                            drawCircle(brush = radial)
-                                            drawCircle(brush = sheen)
-                                        }
-                                    },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Info,
-                                    contentDescription = "About",
-                                    tint = colors.featureAbout,
-                                    modifier = Modifier.size(19.dp)
-                                )
+                        val aboutBadgeMod = if (aboutPressed || aboutBadgeScale != 1f) {
+                            Modifier.graphicsLayer {
+                                scaleX = aboutBadgeScale
+                                scaleY = aboutBadgeScale
                             }
+                        } else {
+                            Modifier
+                        }
+                        GlassJewelBadge(
+                            accent = colors.featureAbout,
+                            size = 36.dp,
+                            modifier = aboutBadgeMod
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Info,
+                                contentDescription = "About",
+                                tint = colors.featureAbout,
+                                modifier = Modifier.size(19.dp)
+                            )
                         }
                         Spacer(modifier = Modifier.width(14.dp))
                         Column(modifier = Modifier.weight(1f)) {
@@ -573,6 +558,12 @@ fun HomeScreen(
     if (showServerUrlDialog) {
         TemporaryServerUrlDialog(
             onDismiss = { showServerUrlDialog = false }
+        )
+    }
+
+    if (showGraphEngineDialog && user?.canTakeAttendance() == true) {
+        GraphEngineDialog(
+            onDismiss = { showGraphEngineDialog = false }
         )
     }
 
@@ -700,6 +691,8 @@ private fun PokemonTrainerCardDialog(
             }
         }
     }
+
+    PauseBackgroundWhileMounted()
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -934,6 +927,8 @@ private fun DevActingDialog(onDismiss: () -> Unit) {
     val real by SessionManager.default.realUser.collectAsState()
     val roles = listOf(Role.STUDENT, Role.TEACHER, Role.HOD, Role.STAFF, Role.DEVELOPER)
 
+    PauseBackgroundWhileMounted()
+
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
@@ -1050,6 +1045,8 @@ private fun TemporaryServerUrlDialog(onDismiss: () -> Unit) {
     }
     var errorText by remember { mutableStateOf<String?>(null) }
 
+    PauseBackgroundWhileMounted()
+
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
@@ -1143,6 +1140,227 @@ private fun TemporaryServerUrlDialog(onDismiss: () -> Unit) {
                         ) {
                             Text("Save", color = Color.Black, fontWeight = FontWeight.SemiBold)
                         }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private data class GraphEngineOption(
+    val version: String,
+    val title: String,
+    val subtitle: String
+)
+
+private val GRAPH_ENGINE_OPTIONS = listOf(
+    GraphEngineOption("4.2", "Graph Engine v4.2", "Dual-regime Louvain + Spatial Grid (default)"),
+    GraphEngineOption("3.1", "Graph Engine v3.1", "Legacy Louvain mesh baseline")
+)
+
+@Composable
+private fun GraphEngineDialog(onDismiss: () -> Unit) {
+    val colors = AppTheme.colors
+    val accent = profileAccentColor()
+    val scope = rememberCoroutineScope()
+
+    var activeVersion by remember { mutableStateOf<String?>(null) }
+    var configuredVersion by remember { mutableStateOf<String?>(null) }
+    var runtimeOverride by remember { mutableStateOf<String?>(null) }
+    var isLoading by remember { mutableStateOf(true) }
+    var isSaving by remember { mutableStateOf(false) }
+    var errorText by remember { mutableStateOf<String?>(null) }
+    var statusText by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(Unit) {
+        isLoading = true
+        errorText = null
+        when (val res = AttendanceApiClient.getGraphEngine()) {
+            is NetworkResult.Success -> {
+                activeVersion = res.data.activeVersion
+                configuredVersion = res.data.configuredVersion
+                runtimeOverride = res.data.runtimeOverride
+            }
+            is NetworkResult.Error -> {
+                errorText = res.message
+            }
+            is NetworkResult.Exception -> {
+                errorText = res.throwable.message ?: "Unable to reach server"
+            }
+        }
+        isLoading = false
+    }
+
+    fun selectVersion(targetVersion: String?) {
+        if (isLoading || isSaving) return
+        scope.launch {
+            isSaving = true
+            errorText = null
+            statusText = null
+            when (val res = AttendanceApiClient.switchGraphEngine(targetVersion)) {
+                is NetworkResult.Success -> {
+                    activeVersion = res.data.activeVersion
+                    configuredVersion = res.data.configuredVersion
+                    runtimeOverride = res.data.runtimeOverride
+                    statusText = if (res.data.runtimeOverride != null) {
+                        "Backend switched to v${res.data.activeVersion}"
+                    } else {
+                        "Using server default v${res.data.activeVersion}"
+                    }
+                }
+                is NetworkResult.Error -> {
+                    errorText = res.message
+                }
+                is NetworkResult.Exception -> {
+                    errorText = res.throwable.message ?: "Switch failed"
+                }
+            }
+            isSaving = false
+        }
+    }
+
+    PauseBackgroundWhileMounted()
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        DialogDimEffect(0.32f)
+
+        GlassSurface(
+            shape = RoundedCornerShape(28.dp),
+            frosted = true,
+            backdropBlur = true,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 20.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Graph Engine",
+                        fontSize = 19.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = colors.textPrimary
+                    )
+                    if (isLoading || isSaving) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = accent
+                        )
+                    }
+                }
+
+                Text(
+                    text = if (activeVersion != null) {
+                        "Server active: v$activeVersion" +
+                            (configuredVersion?.let { " (default v$it)" } ?: "")
+                    } else {
+                        "Select backend BLE mesh verification engine for upcoming audits."
+                    },
+                    fontSize = 12.sp,
+                    color = colors.textSecondary
+                )
+
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    GRAPH_ENGINE_OPTIONS.forEachIndexed { index, option ->
+                        val isActive = activeVersion == option.version
+                        GlassSurface(
+                            shape = connectedCardSliceShape(index, GRAPH_ENGINE_OPTIONS.size, 28.dp),
+                            sliceEdge = connectedSliceEdge(index, GRAPH_ENGINE_OPTIONS.size),
+                            sliceCornerRadius = 28.dp,
+                            nested = true,
+                            onClick = { selectVersion(option.version) },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                if (index > 0) AppDivider(glass = true, startIndent = 16.dp)
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .then(
+                                            if (isActive) Modifier.background(accent.copy(alpha = 0.16f))
+                                            else Modifier
+                                        )
+                                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = option.title,
+                                            fontSize = 14.5.sp,
+                                            fontWeight = if (isActive) FontWeight.Bold else FontWeight.Medium,
+                                            color = if (isActive) accent else colors.textPrimary
+                                        )
+                                        Spacer(modifier = Modifier.height(2.dp))
+                                        Text(
+                                            text = option.subtitle,
+                                            fontSize = 11.5.sp,
+                                            color = colors.textSecondary
+                                        )
+                                    }
+                                    if (isActive) {
+                                        Text(
+                                            text = "✓",
+                                            fontSize = 15.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = accent
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                statusText?.let { msg ->
+                    Text(
+                        text = msg,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = accent
+                    )
+                }
+
+                errorText?.let { err ->
+                    Text(
+                        text = err,
+                        fontSize = 12.sp,
+                        color = Color(0xFFF87171)
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    TextButton(
+                        onClick = { selectVersion(null) },
+                        enabled = !isLoading && !isSaving && runtimeOverride != null
+                    ) {
+                        Text(
+                            text = "Reset default",
+                            color = if (!isLoading && !isSaving && runtimeOverride != null) {
+                                colors.textSecondary
+                            } else {
+                                colors.textSecondary.copy(alpha = 0.4f)
+                            }
+                        )
+                    }
+                    TextButton(onClick = onDismiss) {
+                        Text("Close", color = accent, fontWeight = FontWeight.SemiBold)
                     }
                 }
             }

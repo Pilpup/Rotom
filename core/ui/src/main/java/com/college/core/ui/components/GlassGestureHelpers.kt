@@ -18,9 +18,10 @@ import androidx.compose.ui.window.DialogWindowProvider
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 
-/** Applies an explicit backdrop dim amount to the enclosing Dialog window on each composition. */
+/** Applies an explicit backdrop dim amount and pauses background mesh ticks behind dialogs. */
 @Composable
 fun DialogDimEffect(dimAmount: Float) {
+    PauseBackgroundWhileMounted()
     val window = (LocalView.current.parent as? DialogWindowProvider)?.window
     SideEffect {
         window?.setDimAmount(dimAmount)

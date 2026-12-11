@@ -1,26 +1,26 @@
 package com.attendance.ble.shell
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.FastOutLinearInEasing
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import com.college.core.ui.components.PauseBackgroundWhileMounted
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import androidx.lifecycle.viewmodel.compose.viewModel as composeViewModel
 import com.college.core.model.SessionState
 import com.college.core.network.SessionManager
@@ -89,8 +89,12 @@ fun AppNavigation(
     // Route unauthenticated users away from feature screens, allowing home and auth navigation
     val effectiveDestination = when {
         user != null -> if (destination == Destination.AUTH) Destination.HOME else destination
-        destination == Destination.ATTENDANCE || destination == Destination.MY_ATTENDANCE ||
-        destination == Destination.LIBRARY || destination == Destination.LEAVE ||
+        destination == Destination.ATTENDANCE ||
+        destination == Destination.OLDER_SESSIONS ||
+        destination == Destination.TEACHER_STUDENTS ||
+        destination == Destination.MY_ATTENDANCE ||
+        destination == Destination.LIBRARY ||
+        destination == Destination.LEAVE ||
         destination == Destination.LEAVE_APPROVALS -> Destination.AUTH
         else -> destination
     }
@@ -103,50 +107,68 @@ fun AppNavigation(
         }
     }
 
-    // Non-overlapping iOS-style span transition: outgoing screen clears completely first (90ms)
-    // so Home cards never ghost over incoming feature content over the shared backdrop.
-    AnimatedContent(
-        targetState = effectiveDestination,
-        modifier = Modifier.fillMaxSize(),
-        transitionSpec = {
-            val appleOutEase = CubicBezierEasing(0.4f, 0.0f, 1.0f, 1.0f)
-            val appleInEase = CubicBezierEasing(0.22f, 1.0f, 0.36f, 1.0f)
-            val toHome = targetState == Destination.HOME
+    // Strict non-overlapping two-phase shell transition over the persistent mesh:
+    // the outgoing screen fades completely out before the incoming screen swaps in,
+    // so Home content and Feature content never overlap, while reversing mid-exit
+    // smoothly restores the still-visible screen with zero jump or extra layer at rest.
+    var renderedDest by remember { mutableStateOf(effectiveDestination) }
+    val transitionAlpha = remember { Animatable(1f) }
+    val transitionScale = remember { Animatable(1f) }
 
-            val enter = if (!toHome) {
-                fadeIn(tween(durationMillis = 190, delayMillis = 90, easing = appleInEase)) +
-                    scaleIn(
-                        initialScale = 0.91f,
-                        animationSpec = tween(durationMillis = 250, delayMillis = 90, easing = appleInEase)
-                    )
-            } else {
-                fadeIn(tween(durationMillis = 190, delayMillis = 85, easing = appleInEase)) +
-                    scaleIn(
-                        initialScale = 1.035f,
-                        animationSpec = tween(durationMillis = 240, delayMillis = 85, easing = appleInEase)
-                    )
+    LaunchedEffect(effectiveDestination) {
+        val enterEase = CubicBezierEasing(0.16f, 1.0f, 0.30f, 1.0f)
+        if (renderedDest == effectiveDestination) {
+            if (transitionAlpha.value < 0.999f || transitionScale.value < 0.999f) {
+                coroutineScope {
+                    launch { transitionAlpha.animateTo(1f, tween(durationMillis = 220, easing = enterEase)) }
+                    launch { transitionScale.animateTo(1f, tween(durationMillis = 240, easing = enterEase)) }
+                }
             }
+            return@LaunchedEffect
+        }
 
-            val exit = if (!toHome) {
-                fadeOut(tween(durationMillis = 85, easing = appleOutEase)) +
-                    scaleOut(
-                        targetScale = 0.94f,
-                        animationSpec = tween(durationMillis = 85, easing = appleOutEase)
-                    )
-            } else {
-                fadeOut(tween(durationMillis = 80, easing = appleOutEase)) +
-                    scaleOut(
-                        targetScale = 0.92f,
-                        animationSpec = tween(durationMillis = 80, easing = appleOutEase)
-                    )
+        val toHome = effectiveDestination == Destination.HOME
+        val exitMs = if (toHome) 140 else 160
+        val enterMs = if (toHome) 230 else 250
+        val exitTargetScale = if (renderedDest == Destination.HOME) 0.965f else 0.955f
+
+        if (transitionAlpha.value > 0.001f) {
+            coroutineScope {
+                launch { transitionAlpha.animateTo(0f, tween(durationMillis = exitMs, easing = FastOutLinearInEasing)) }
+                launch { transitionScale.animateTo(exitTargetScale, tween(durationMillis = exitMs, easing = FastOutLinearInEasing)) }
             }
+        }
 
-            (enter togetherWith exit).using(SizeTransform(clip = false))
-        },
-        label = "app_navigation_transition"
-    ) { dest ->
-        Box(modifier = Modifier.fillMaxSize()) {
-            when (dest) {
+        renderedDest = effectiveDestination
+        transitionScale.snapTo(if (toHome) 0.965f else 0.955f)
+        transitionAlpha.snapTo(0f)
+
+        coroutineScope {
+            launch { transitionAlpha.animateTo(1f, tween(durationMillis = enterMs, easing = enterEase)) }
+            launch { transitionScale.animateTo(1f, tween(durationMillis = enterMs + 15, easing = enterEase)) }
+        }
+    }
+
+    val isTransitioning by remember {
+        derivedStateOf { transitionAlpha.value < 0.999f || transitionScale.value < 0.999f }
+    }
+    PauseBackgroundWhileMounted(active = isTransitioning)
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .then(
+                if (isTransitioning) {
+                    Modifier.graphicsLayer {
+                        alpha = transitionAlpha.value
+                        scaleX = transitionScale.value
+                        scaleY = transitionScale.value
+                    }
+                } else {
+                    Modifier
+                }
+            )
+    ) {
+        when (renderedDest) {
                 Destination.HOME -> {
                     HomeScreen(
                         user = user,
@@ -160,19 +182,21 @@ fun AppNavigation(
                                             viewModel.teacherViewMode = TeacherViewMode.OLDER_SESSIONS
                                             viewModel.selectedSessionForDetails = null
                                             viewModel.loadSessionHistory()
+                                            Destination.OLDER_SESSIONS
                                         }
                                         route == AttendanceDashboardCard.TEACHER_STUDENTS_ROUTE -> {
                                             viewModel.teacherViewMode = TeacherViewMode.STUDENTS
                                             viewModel.selectedSessionForDetails = null
                                             viewModel.resetTeacherStudentsBrowse()
                                             viewModel.loadCourses()
+                                            Destination.TEACHER_STUDENTS
                                         }
                                         else -> {
                                             viewModel.teacherViewMode = TeacherViewMode.TAKE_ATTENDANCE
                                             viewModel.selectedSessionForDetails = null
+                                            Destination.ATTENDANCE
                                         }
                                     }
-                                    Destination.ATTENDANCE
                                 }
                                 route == LibraryDashboardCard.NAV_ROUTE -> Destination.LIBRARY
                                 route == AttendanceDashboardCard.MY_ATTENDANCE_ROUTE -> Destination.MY_ATTENDANCE
@@ -195,10 +219,17 @@ fun AppNavigation(
                     )
                 }
 
-                Destination.ATTENDANCE -> if (user != null) {
+                Destination.ATTENDANCE,
+                Destination.OLDER_SESSIONS,
+                Destination.TEACHER_STUDENTS -> if (user != null) {
                     val viewModel = remember { getAttendanceViewModel() }
+                    val fixedTeacherMode = when (renderedDest) {
+                        Destination.OLDER_SESSIONS -> TeacherViewMode.OLDER_SESSIONS
+                        Destination.TEACHER_STUDENTS -> TeacherViewMode.STUDENTS
+                        else -> TeacherViewMode.TAKE_ATTENDANCE
+                    }
                     // Handles back press navigation for attendance sessions and historical records
-                    val handleBack = remember(user, viewModel) {
+                    val handleBack = remember(user, viewModel, fixedTeacherMode) {
                         {
                             if (viewModel.selectedSessionForDetails != null) {
                                 viewModel.selectedSessionForDetails = null
@@ -207,7 +238,7 @@ fun AppNavigation(
                             } else if (viewModel.finalizedRecords.isNotEmpty()) {
                                 // Teacher post-session attendance list: back to home.
                                 destination = Destination.HOME
-                            } else if (viewModel.teacherViewMode == TeacherViewMode.STUDENTS) {
+                            } else if (fixedTeacherMode == TeacherViewMode.STUDENTS) {
                                 if (viewModel.selectedTeacherStudentForHeatmap != null) {
                                     viewModel.clearTeacherStudentHeatmap()
                                 } else if (viewModel.showTeacherStudentsRoster) {
@@ -228,7 +259,7 @@ fun AppNavigation(
                         }
                     }
 
-                    BackHandler(enabled = effectiveDestination == Destination.ATTENDANCE) {
+                    BackHandler(enabled = effectiveDestination == renderedDest) {
                         handleBack()
                     }
 
@@ -236,7 +267,8 @@ fun AppNavigation(
                         user = user,
                         viewModel = viewModel,
                         callbacks = callbacks,
-                        onBack = handleBack
+                        onBack = handleBack,
+                        teacherViewModeOverride = fixedTeacherMode
                     )
                 } else {
                     destination = Destination.HOME
@@ -310,6 +342,15 @@ fun AppNavigation(
             }
         }
     }
-}
 
-private enum class Destination { HOME, AUTH, ATTENDANCE, MY_ATTENDANCE, LIBRARY, LEAVE, LEAVE_APPROVALS }
+private enum class Destination {
+    HOME,
+    AUTH,
+    ATTENDANCE,
+    OLDER_SESSIONS,
+    TEACHER_STUDENTS,
+    MY_ATTENDANCE,
+    LIBRARY,
+    LEAVE,
+    LEAVE_APPROVALS
+}

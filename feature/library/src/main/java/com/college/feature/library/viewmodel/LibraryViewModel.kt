@@ -426,26 +426,24 @@ class LibraryViewModel internal constructor(
         }
         lastLoadedScope = scope
         val needsCacheHydration = LibraryCatalogStore.books.isEmpty()
-        if (needsCacheHydration) {
-            isLoading = true
-        }
         refreshJob?.cancel()
         refreshJob = viewModelScope.launch(ioDispatcher) {
             if (needsCacheHydration) {
-                val cached = try {
+                val rawCached = try {
                     DeviceCacheStore.default.readList<Book>(CACHE_KEY_BOOKS)
-                        ?.mapNotNull { it.sanitizedOrNull() }
-                        ?.distinctBy { it.id }
                 } catch (_: Exception) {
                     null
                 }
-                if (!cached.isNullOrEmpty()) {
+                if (rawCached != null) {
+                    val cached = rawCached.mapNotNull { it.sanitizedOrNull() }.distinctBy { it.id }
                     withContext(Dispatchers.Main) {
-                        if (LibraryCatalogStore.books.isEmpty()) {
+                        if (LibraryCatalogStore.books.isEmpty() && cached.isNotEmpty()) {
                             LibraryCatalogStore.replaceAll(cached)
-                            isLoading = false
                         }
+                        isLoading = false
                     }
+                } else {
+                    withContext(Dispatchers.Main) { isLoading = true }
                 }
             }
             try {

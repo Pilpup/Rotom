@@ -31,7 +31,7 @@
 
 # Data Transfer Objects (DTOs) & Domain Models (Gson serialization / deserialization)
 -keep class com.college.core.model.** { *; }
--keep class com.college.core.network.** { *; }
+-keep class com.college.core.network.model.** { *; }
 -keep class com.college.feature.attendance.network.** { *; }
 -keep class com.college.feature.library.model.** { *; }
 -keep class com.college.feature.library.network.** { *; }

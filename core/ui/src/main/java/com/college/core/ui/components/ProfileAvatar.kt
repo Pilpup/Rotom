@@ -60,6 +60,14 @@ private fun avatarLoader(context: Context): ImageLoader {
     }
 }
 
+/**
+ * Pre-initializes the shared Coil [ImageLoader] off the main thread during Application startup
+ * so Frame 1 never stalls constructing OkHttp/disk-cache/fetcher pipelines.
+ */
+fun warmAvatarLoader(context: Context) {
+    avatarLoader(context)
+}
+
 private fun resolveAvatarUrl(relative: String): String =
     ServerConfigManager.DEFAULT_HTTP_URL.resolve(relative)?.toString() ?: relative
 
@@ -72,6 +80,7 @@ fun ProfilePhotoPreviewDialog(
 ) {
     val context = LocalContext.current
     val loader = remember { avatarLoader(context) }
+    PauseBackgroundWhileMounted()
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)

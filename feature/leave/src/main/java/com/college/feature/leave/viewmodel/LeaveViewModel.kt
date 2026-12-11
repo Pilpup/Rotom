@@ -22,6 +22,8 @@ class LeaveViewModel : ViewModel() {
 
     private val api by lazy { LeaveApiClient.service }
     private var observedSessionScope: String? = null
+    private var myCacheKeyLoaded: String? = null
+    private var deptCacheKeyLoaded: String? = null
 
     init {
         viewModelScope.launch {
@@ -95,15 +97,25 @@ class LeaveViewModel : ViewModel() {
     private fun fetchMyLeaveApplications(showSkeleton: Boolean) {
         if (!SessionManager.default.isLoggedIn) return
         val cacheKey = myLeaveCacheKey()
-        if (myLeaveApplications.isEmpty()) {
-            val cached = DeviceCacheStore.default.readList<LeaveApplicationResponse>(cacheKey)
-            if (!cached.isNullOrEmpty()) {
-                myLeaveApplications = cached
-            }
-        }
-        val shouldShowSkeleton = showSkeleton && myLeaveApplications.isEmpty()
-        isLoading = shouldShowSkeleton
+        val alreadyLoadedInMemory = myLeaveApplications.isNotEmpty() || myCacheKeyLoaded == cacheKey
         viewModelScope.launch(Dispatchers.IO) {
+            var shouldShowSkeleton = false
+            if (!alreadyLoadedInMemory) {
+                val cached = DeviceCacheStore.default.readList<LeaveApplicationResponse>(cacheKey)
+                if (cached != null) {
+                    // Disk cache (even empty []) is known truth for this term; refresh silently without flashing skeletons.
+                    withContext(Dispatchers.Main) {
+                        myCacheKeyLoaded = cacheKey
+                        if (myLeaveApplications != cached) {
+                            myLeaveApplications = cached
+                        }
+                        isLoading = false
+                    }
+                } else if (showSkeleton) {
+                    shouldShowSkeleton = true
+                    withContext(Dispatchers.Main) { isLoading = true }
+                }
+            }
             try {
                 val res = api.getMyLeaveApplications()
                 if (res.code() == 401) {
@@ -117,6 +129,7 @@ class LeaveViewModel : ViewModel() {
                     val remote = res.body().orEmpty()
                     DeviceCacheStore.default.write(cacheKey, remote)
                     withContext(Dispatchers.Main) {
+                        myCacheKeyLoaded = cacheKey
                         isLoading = false
                         if (myLeaveApplications != remote) {
                             myLeaveApplications = remote
@@ -239,6 +252,8 @@ class LeaveViewModel : ViewModel() {
     }
 
     fun clearState() {
+        myCacheKeyLoaded = null
+        deptCacheKeyLoaded = null
         myLeaveApplications = emptyList()
         departmentLeaveApplications = emptyList()
         message = null
@@ -253,18 +268,27 @@ class LeaveViewModel : ViewModel() {
     fun loadDepartmentLeaveApplications(preserveMessage: Boolean = false) {
         if (!SessionManager.default.isLoggedIn) return
         val cacheKey = deptLeaveCacheKey()
-        if (departmentLeaveApplications.isEmpty()) {
-            val cached = DeviceCacheStore.default.readList<LeaveApplicationResponse>(cacheKey)
-            if (!cached.isNullOrEmpty()) {
-                departmentLeaveApplications = cached
-            }
-        }
-        val shouldShowSkeleton = departmentLeaveApplications.isEmpty()
-        isLoadingDept = shouldShowSkeleton
+        val alreadyLoadedInMemory = departmentLeaveApplications.isNotEmpty() || deptCacheKeyLoaded == cacheKey
         if (!preserveMessage) {
             deptMessage = null
         }
         viewModelScope.launch(Dispatchers.IO) {
+            var shouldShowSkeleton = false
+            if (!alreadyLoadedInMemory) {
+                val cached = DeviceCacheStore.default.readList<LeaveApplicationResponse>(cacheKey)
+                if (cached != null) {
+                    withContext(Dispatchers.Main) {
+                        deptCacheKeyLoaded = cacheKey
+                        if (departmentLeaveApplications != cached) {
+                            departmentLeaveApplications = cached
+                        }
+                        isLoadingDept = false
+                    }
+                } else {
+                    shouldShowSkeleton = true
+                    withContext(Dispatchers.Main) { isLoadingDept = true }
+                }
+            }
             try {
                 val res = api.getDepartmentLeaveApplications()
                 if (res.code() == 401) {
@@ -276,6 +300,7 @@ class LeaveViewModel : ViewModel() {
                     val remote = res.body().orEmpty()
                     DeviceCacheStore.default.write(cacheKey, remote)
                     withContext(Dispatchers.Main) {
+                        deptCacheKeyLoaded = cacheKey
                         isLoadingDept = false
                         if (departmentLeaveApplications != remote) {
                             departmentLeaveApplications = remote
@@ -283,13 +308,13 @@ class LeaveViewModel : ViewModel() {
                     }
                 } else {
                     withContext(Dispatchers.Main) {
-                        isLoadingDept = false
+                        if (shouldShowSkeleton) isLoadingDept = false
                         deptMessage = detailOrFallback(res.errorBody()?.string(), "Could not load leave requests")
                     }
                 }
             } catch (_: Exception) {
                 withContext(Dispatchers.Main) {
-                    isLoadingDept = false
+                    if (shouldShowSkeleton) isLoadingDept = false
                     if (departmentLeaveApplications.isEmpty()) {
                         deptMessage = "Could not load leave requests"
                     }

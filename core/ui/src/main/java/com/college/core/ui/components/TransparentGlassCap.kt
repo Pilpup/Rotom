@@ -83,21 +83,9 @@ internal fun extractGlassCornerRadii(
 // - Evaluates zero sqrt/pow loops in distance attenuation by operating in squared-radius space.
 // - Clip-culls the guaranteed transparent interior (75-85% pixel reduction per card).
 private const val DYNAMIC_GLASS_CAP_AGSL = """
-uniform float2 uSize;
-uniform float4 uRadii;
-uniform float2 uSliceMask;
-uniform float4 uFlags;   // x: isDark (1/0), y: bevelPx, z: hairlinePx, w: nested (1/0)
-uniform float4 uFlags2;  // x: borderless (1/0), y: rad2, z: invRad2, w: orbReactive (1/0)
-uniform float4 uOrb0;    // x,y: card-local center, z: weight
-uniform float4 uOrb1;
-uniform float4 uOrb2;
-uniform float4 uOrb3;
-uniform float4 uOrb4;
-uniform float3 uOrbC0;
-uniform float3 uOrbC1;
-uniform float3 uOrbC2;
-uniform float3 uOrbC3;
-uniform float3 uOrbC4;
+uniform float4 uParams[4];   // [0]: size.xy + sliceMask.zw, [1]: radii, [2]: flags, [3]: flags2
+uniform float4 uOrbs[5];     // x,y: card-local center, z: weight
+uniform float4 uOrbCols[5];  // rgb: orb color
 
 float safeLen(float2 v) {
     float m = dot(v, v);
@@ -130,23 +118,30 @@ half4 accumOrbLight(
     float distNorm2 = d2 * invRad2 + 0.1764;
     if (distNorm2 >= 14.44) return half4(0.0);
 
-    float farFade = clamp((14.44 - distNorm2) * 0.09578, 0.0, 1.0);
-    farFade = farFade * (2.0 - farFade);
-    float prox = orbPosW.z * farFade / (1.0 + 1.15 * distNorm2);
+    half farFade = clamp(half((14.44 - distNorm2) * 0.09578), half(0.0), half(1.0));
+    farFade = farFade * (half(2.0) - farFade);
+    half prox = half(orbPosW.z) * farFade / half(1.0 + 1.15 * distNorm2);
 
     float2 toBlob = orbPosW.xy - refCenter;
     float blobD2 = dot(toBlob, toBlob) + rad2 * 0.0625;
     float2 lightVec = toBlob * inversesqrt(max(blobD2, 1.0));
 
-    float wrap = clamp((dot(n, lightVec) + 0.35) * 0.74074, 0.0, 1.0);
-    float smoothWrap = wrap * wrap * (3.0 - 2.0 * wrap);
-    float facing = smoothWrap * sqrt(max(smoothWrap, 1e-4));
+    half wrap = clamp(half((dot(n, lightVec) + 0.35) * 0.74074), half(0.0), half(1.0));
+    half smoothWrap = wrap * wrap * (half(3.0) - half(2.0) * wrap);
+    // Polynomial x * (0.38 + 0.62*x) matches x^1.5 without GPU sqrt.
+    half facing = smoothWrap * (half(0.38) + half(0.62) * smoothWrap);
 
-    half contrib = half(prox * (0.035 + 1.38 * facing));
+    half contrib = prox * (half(0.035) + half(1.38) * facing);
     return half4(orbRgb * contrib, contrib);
 }
 
 half4 main(float2 fragCoord) {
+    float2 uSize = uParams[0].xy;
+    float2 uSliceMask = uParams[0].zw;
+    float4 uRadii = uParams[1];
+    float4 uFlags = uParams[2];
+    float4 uFlags2 = uParams[3];
+
     float2 halfSize = max(uSize * 0.5, float2(1.0, 1.0));
     float2 p = fragCoord - halfSize;
 
@@ -191,11 +186,11 @@ half4 main(float2 fragCoord) {
         float rad2 = uFlags2.y;
         float invRad2 = uFlags2.z;
         float2 refCenter = float2(halfSize.x, fragCoord.y);
-        half4 acc = accumOrbLight(fragCoord, refCenter, n, rad2, invRad2, uOrb0, half3(uOrbC0))
-                  + accumOrbLight(fragCoord, refCenter, n, rad2, invRad2, uOrb1, half3(uOrbC1))
-                  + accumOrbLight(fragCoord, refCenter, n, rad2, invRad2, uOrb2, half3(uOrbC2))
-                  + accumOrbLight(fragCoord, refCenter, n, rad2, invRad2, uOrb3, half3(uOrbC3))
-                  + accumOrbLight(fragCoord, refCenter, n, rad2, invRad2, uOrb4, half3(uOrbC4));
+        half4 acc = accumOrbLight(fragCoord, refCenter, n, rad2, invRad2, uOrbs[0], half3(uOrbCols[0].rgb))
+                  + accumOrbLight(fragCoord, refCenter, n, rad2, invRad2, uOrbs[1], half3(uOrbCols[1].rgb))
+                  + accumOrbLight(fragCoord, refCenter, n, rad2, invRad2, uOrbs[2], half3(uOrbCols[2].rgb))
+                  + accumOrbLight(fragCoord, refCenter, n, rad2, invRad2, uOrbs[3], half3(uOrbCols[3].rgb))
+                  + accumOrbLight(fragCoord, refCenter, n, rad2, invRad2, uOrbs[4], half3(uOrbCols[4].rgb));
         orbEnergy = clamp(acc.w * 1.95, 0.0, 3.6);
         if (orbEnergy <= 1e-4) return half4(0.0);
         avgOrb = clamp(acc.rgb / max(acc.w, 1e-4), 0.0, 1.0);
@@ -204,7 +199,7 @@ half4 main(float2 fragCoord) {
         float topR = clamp(dot(n, float2( 0.34, -0.94)), 0.0, 1.0);
         float botR = clamp(dot(n, float2( 0.30,  0.95)), 0.0, 1.0);
         orbEnergy = 0.22 + 0.92 * clamp(topL * topL + topR * topR * 0.8 + botR * botR * 0.6, 0.0, 1.0);
-        avgOrb = uOrbC0;
+        avgOrb = uOrbCols[0].rgb;
     }
 
     float3 lipColor = (uFlags.x > 0.5) ? mix(float3(1.0), avgOrb, 0.24) : float3(1.0);
@@ -251,8 +246,9 @@ internal object TransparentGlassCapShader {
                 ?.also { TransparentGlassCapability.sharedShaderInstance = it }
     }
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val ORB_POS_UNIFORMS = arrayOf("uOrb0", "uOrb1", "uOrb2", "uOrb3", "uOrb4")
-    private val ORB_COL_UNIFORMS = arrayOf("uOrbC0", "uOrbC1", "uOrbC2", "uOrbC3", "uOrbC4")
+    private val paramsBuf = FloatArray(16)
+    private val orbsBuf = FloatArray(20)
+    private val orbColsBuf = FloatArray(20)
 
     private var lastOrbColorsRgb: FloatArray? = null
     private var hadFallbackColors = false
@@ -286,11 +282,23 @@ internal object TransparentGlassCapShader {
         val rad = if (useOrbs) engine!!.orbRadiusPx.coerceAtLeast(64f) else 400f
         val rad2 = rad * rad
 
-        activeShader.setFloatUniform("uSize", w, h)
-        activeShader.setFloatUniform("uRadii", radii.topLeft, radii.topRight, radii.bottomRight, radii.bottomLeft)
-        activeShader.setFloatUniform("uSliceMask", sliceMask.maskTop, sliceMask.maskBottom)
-        activeShader.setFloatUniform("uFlags", if (isDark) 1f else 0f, bevelPx, hairlinePx, if (nested) 1f else 0f)
-        activeShader.setFloatUniform("uFlags2", if (borderless) 1f else 0f, rad2, 1f / rad2, if (useOrbs) 1f else 0f)
+        paramsBuf[0] = w
+        paramsBuf[1] = h
+        paramsBuf[2] = sliceMask.maskTop
+        paramsBuf[3] = sliceMask.maskBottom
+        paramsBuf[4] = radii.topLeft
+        paramsBuf[5] = radii.topRight
+        paramsBuf[6] = radii.bottomRight
+        paramsBuf[7] = radii.bottomLeft
+        paramsBuf[8] = if (isDark) 1f else 0f
+        paramsBuf[9] = bevelPx
+        paramsBuf[10] = hairlinePx
+        paramsBuf[11] = if (nested) 1f else 0f
+        paramsBuf[12] = if (borderless) 1f else 0f
+        paramsBuf[13] = rad2
+        paramsBuf[14] = 1f / rad2
+        paramsBuf[15] = if (useOrbs) 1f else 0f
+        activeShader.setFloatUniform("uParams", paramsBuf)
 
         if (useOrbs) {
             val eng = engine!!
@@ -298,27 +306,34 @@ internal object TransparentGlassCapShader {
             val ws = eng.orbWeights
             val rgb = orbColorsRgb!!
             val colorsDirty = lastOrbColorsRgb !== rgb || hadFallbackColors
+            for (idx in 0 until 5) {
+                val base4 = idx * 4
+                orbsBuf[base4] = xy[idx * 2] - cardOriginX
+                orbsBuf[base4 + 1] = xy[idx * 2 + 1] - cardOriginY
+                orbsBuf[base4 + 2] = ws[idx]
+                orbsBuf[base4 + 3] = 0f
+                if (colorsDirty) {
+                    val cBase = idx * 3
+                    orbColsBuf[base4] = rgb[cBase]
+                    orbColsBuf[base4 + 1] = rgb[cBase + 1]
+                    orbColsBuf[base4 + 2] = rgb[cBase + 2]
+                    orbColsBuf[base4 + 3] = 1f
+                }
+            }
+            activeShader.setFloatUniform("uOrbs", orbsBuf)
             if (colorsDirty) {
                 lastOrbColorsRgb = rgb
                 hadFallbackColors = false
-            }
-            for (idx in 0 until 5) {
-                val lx = xy[idx * 2] - cardOriginX
-                val ly = xy[idx * 2 + 1] - cardOriginY
-                activeShader.setFloatUniform(ORB_POS_UNIFORMS[idx], lx, ly, ws[idx], 0f)
-                if (colorsDirty) {
-                    val cBase = idx * 3
-                    activeShader.setFloatUniform(ORB_COL_UNIFORMS[idx], rgb[cBase], rgb[cBase + 1], rgb[cBase + 2])
-                }
+                activeShader.setFloatUniform("uOrbCols", orbColsBuf)
             }
         } else {
             val resetFallback = !hadFallbackColors
-            if (resetFallback) hadFallbackColors = true
-            for (idx in 0 until 5) {
-                activeShader.setFloatUniform(ORB_POS_UNIFORMS[idx], 0f, 0f, 0f, 0f)
-                if (resetFallback) {
-                    activeShader.setFloatUniform(ORB_COL_UNIFORMS[idx], 1f, 1f, 1f)
-                }
+            orbsBuf.fill(0f)
+            activeShader.setFloatUniform("uOrbs", orbsBuf)
+            if (resetFallback) {
+                hadFallbackColors = true
+                orbColsBuf.fill(1f)
+                activeShader.setFloatUniform("uOrbCols", orbColsBuf)
             }
         }
 
@@ -326,7 +341,7 @@ internal object TransparentGlassCapShader {
         val nativeCanvas = drawScope.drawContext.canvas.nativeCanvas
         val maxR = maxOf(radii.topLeft, radii.topRight, radii.bottomRight, radii.bottomLeft)
         val safeInset = 0.295f * maxR + bevelPx + 2f
-        if (w > safeInset * 2f + 4f && h > safeInset * 2f + 4f) {
+        if (w > 180f && h > 180f && w > safeInset * 2f + 4f && h > safeInset * 2f + 4f) {
             nativeCanvas.save()
             nativeCanvas.clipOutRect(safeInset, safeInset, w - safeInset, h - safeInset)
             nativeCanvas.drawRect(0f, 0f, w, h, paint)

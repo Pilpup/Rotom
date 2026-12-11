@@ -119,6 +119,7 @@ import com.college.core.network.model.RegisterRequest
 import com.college.core.network.model.TokenResponse
 import com.college.core.network.repository.AuthRepository
 import com.college.core.network.repository.CollegeRepository
+import com.college.core.ui.components.AnimatedBackButton
 import com.college.core.ui.components.AppDropdownField
 import com.college.core.ui.components.AppHeader
 import com.college.core.ui.components.CollapsingHeaderScaffold
@@ -1116,8 +1117,9 @@ fun AuthScreen(
                 )
             }
 
-            IconButton(
+            AnimatedBackButton(
                 enabled = otpStatus != OtpVisualStatus.SUCCESS,
+                iconSize = 26.dp,
                 onClick = {
                     currentStep = AuthStep.CREDENTIALS
                     authErrorText = null
@@ -1128,14 +1130,7 @@ fun AuthScreen(
                 modifier = Modifier
                     .align(Alignment.TopStart)
                     .padding(horizontal = 8.dp, vertical = 8.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                    contentDescription = "Back",
-                    tint = AppTheme.colors.textPrimary,
-                    modifier = Modifier.size(26.dp)
-                )
-            }
+            )
             }
         }
         AuthStep.REGISTER_PROFILE -> {

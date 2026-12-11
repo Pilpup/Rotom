@@ -37,6 +37,9 @@ class Settings(BaseSettings):
     GOOGLE_BOOKS_API_KEY: str = ""
     ISBNDB_API_KEY: str = ""
 
+    # Mesh audit graph engine version ("4.2" default, or "3.1" legacy)
+    GRAPH_ENGINE_VERSION: str = "4.2"
+
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
 

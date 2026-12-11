@@ -52,6 +52,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -286,10 +287,16 @@ private fun ChimpBoardPanel(
                                 modifier = Modifier
                                     .weight(1f)
                                     .fillMaxSize()
-                                    .graphicsLayer {
-                                        scaleX = tilePop
-                                        scaleY = tilePop
-                                    }
+                                    .then(
+                                        if (tilePop != 1f) {
+                                            Modifier.graphicsLayer {
+                                                scaleX = tilePop
+                                                scaleY = tilePop
+                                            }
+                                        } else {
+                                            Modifier
+                                        }
+                                    )
                                     .clip(CHIMP_TILE_SHAPE)
                                     .drawBehind {
                                         val corner = CornerRadius(CHIMP_TILE_RADIUS.toPx(), CHIMP_TILE_RADIUS.toPx())
@@ -1012,23 +1019,25 @@ private fun ChimpMoodPortrait(
     }
 
     Box(modifier = modifier.size(112.dp), contentAlignment = Alignment.Center) {
-        // Mood halo.
-        val haloBrush = remember(glow.value) {
-            Brush.radialGradient(
-                colors = listOf(
-                    glow.value.copy(alpha = 0.32f),
-                    glow.value.copy(alpha = 0.10f),
-                    Color.Transparent
-                )
-            )
-        }
+        // Mood halo: cached unit white gradient tinted dynamically during draw with zero Brush allocations.
         Box(
             modifier = Modifier
                 .size(112.dp)
-                .background(
-                    brush = haloBrush,
-                    shape = CircleShape
-                )
+                .drawWithCache {
+                    val haloBrush = Brush.radialGradient(
+                        0.00f to Color.White,
+                        0.50f to Color.White.copy(alpha = 0.31f),
+                        1.00f to Color.Transparent
+                    )
+                    onDrawBehind {
+                        val c = glow.value
+                        drawCircle(
+                            brush = haloBrush,
+                            alpha = 0.32f,
+                            colorFilter = ColorFilter.tint(c)
+                        )
+                    }
+                }
         )
 
         val faceRes = if (mood == ChimpMood.GENIUS) R.drawable.meme_cool else R.drawable.meme_monkey_shocked

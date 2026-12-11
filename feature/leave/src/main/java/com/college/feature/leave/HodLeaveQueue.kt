@@ -19,17 +19,19 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -41,6 +43,7 @@ import com.college.core.ui.components.GlassSurface
 import com.college.core.ui.components.connectedCardSliceShape
 import com.college.core.ui.components.connectedSliceEdge
 import com.college.core.ui.components.glassStatusAccent
+import com.college.core.ui.components.pauseBackgroundWhileScrolling
 import com.college.core.ui.components.verticalEdgeFade
 import com.college.core.ui.theme.AppTheme
 import com.college.feature.leave.network.LeaveApplicationResponse
@@ -86,7 +89,7 @@ fun HodLeaveRequestsView(
     }
     val accent = AppTheme.colors.featureLeaveApprovals
     val showSkeleton = isLoading && applications.isEmpty()
-    val skeletonAlpha: Float = if (showSkeleton) {
+    val skeletonAlphaState: State<Float>? = if (showSkeleton) {
         val skeletonTransition = rememberInfiniteTransition(label = "hod_leave_skeleton")
         skeletonTransition.animateFloat(
             initialValue = 0.30f,
@@ -96,14 +99,17 @@ fun HodLeaveRequestsView(
                 repeatMode = RepeatMode.Reverse
             ),
             label = "hod_skeleton_alpha"
-        ).value
+        )
     } else {
-        0.5f
+        null
     }
+    val hodListState = rememberLazyListState()
 
     LazyColumn(
+        state = hodListState,
         modifier = modifier
             .fillMaxSize()
+            .pauseBackgroundWhileScrolling(hodListState)
             .then(
                 if (headerContent == null) {
                     Modifier.verticalEdgeFade(topEdgeHeight = 18.dp, bottomEdgeHeight = 44.dp)
@@ -184,9 +190,9 @@ fun HodLeaveRequestsView(
             }
         }
 
-        if (showSkeleton) {
+        if (showSkeleton && skeletonAlphaState != null) {
             items(count = 3, key = { "hod_skeleton_$it" }) { index ->
-                HodLeaveSkeletonRow(index = index, totalCount = 3, pulse = skeletonAlpha)
+                HodLeaveSkeletonRow(index = index, totalCount = 3, pulseState = skeletonAlphaState)
             }
         } else if (visibleApplications.isEmpty()) {
             item(key = "hod_leave_empty") {
@@ -243,7 +249,7 @@ fun HodLeaveRequestsView(
 }
 
 @Composable
-private fun HodLeaveSkeletonRow(index: Int, totalCount: Int, pulse: Float) {
+private fun HodLeaveSkeletonRow(index: Int, totalCount: Int, pulseState: State<Float>) {
     GlassSurface(
         shape = connectedCardSliceShape(index, totalCount, 28.dp),
         sliceEdge = connectedSliceEdge(index, totalCount),
@@ -263,7 +269,7 @@ private fun HodLeaveSkeletonRow(index: Int, totalCount: Int, pulse: Float) {
                     modifier = Modifier
                         .fillMaxWidth(0.52f)
                         .height(15.dp)
-                        .alpha(pulse)
+                        .graphicsLayer { alpha = pulseState.value }
                         .background(AppTheme.colors.textSecondary.copy(alpha = 0.25f), RoundedCornerShape(7.dp))
                 )
             }

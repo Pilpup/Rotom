@@ -86,6 +86,7 @@ import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -95,6 +96,7 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -592,6 +594,111 @@ fun AppDivider(
     }
 }
 
+/**
+ * Transparent crystal glow circle with the same live orb-reactive liquid-glass
+ * border shader ([TransparentGlassCapShader]) used by glass islands, plus a
+ * soft interior subsurface accent glow and top sheen.
+ */
+@Composable
+fun GlassJewelBadge(
+    accent: Color,
+    modifier: Modifier = Modifier,
+    size: Dp = 36.dp,
+    fillTint: Color? = null,
+    content: @Composable BoxScope.() -> Unit
+) {
+    val colors = AppTheme.colors
+    val isDark = colors.isDark
+    val palette = LocalProfilePalette.current
+    val paletteAssets = remember(palette, colors) {
+        GlassRenderCache.getOrBuild(palette, colors)
+    }
+    val engine = LocalBackgroundEngine.current
+    val orbReactive = LocalOrbReactiveGlass.current
+    val borderless = LocalBorderlessGlass.current
+    val usesShaderCap = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+        TransparentGlassCapability.isSupported &&
+        TransparentGlassCapShader.isAvailable
+    val badgeOrigin = remember { floatArrayOf(0f, 0f) }
+    val resolvedFill = fillTint ?: if (isDark) Color.Transparent else Color.White.copy(alpha = 0.24f)
+
+    Box(
+        modifier = modifier
+            .size(size)
+            .then(
+                if (orbReactive && usesShaderCap) {
+                    Modifier.onPlaced { coords ->
+                        val rootPos = coords.positionInRoot()
+                        badgeOrigin[0] = rootPos.x
+                        badgeOrigin[1] = rootPos.y
+                    }
+                } else {
+                    Modifier
+                }
+            )
+            .clip(CircleShape)
+            .drawWithCache {
+                val r = minOf(this.size.width, this.size.height) * 0.5f
+                val circleRadii = GlassCornerRadii(r, r, r, r)
+                val circleMask = SliceMaskFlags(maskTop = 0f, maskBottom = 0f)
+                val radial = if (accent.alpha > 0.001f) {
+                    Brush.radialGradient(
+                        0.00f to accent.copy(alpha = if (isDark) 0.22f else 0.30f),
+                        0.65f to accent.copy(alpha = if (isDark) 0.08f else 0.12f),
+                        1.00f to Color.Transparent,
+                        center = Offset(this.size.width * 0.5f, this.size.height * 0.68f),
+                        radius = (this.size.width * 0.65f).coerceAtLeast(1f)
+                    )
+                } else {
+                    null
+                }
+                val sheen = Brush.verticalGradient(
+                    0.00f to Color.White.copy(alpha = if (isDark) 0.14f else 0.34f),
+                    0.46f to Color.Transparent
+                )
+                val lip = if (!usesShaderCap) {
+                    Brush.verticalGradient(
+                        0.00f to Color.White.copy(alpha = if (isDark) 0.24f else 0.55f),
+                        0.42f to Color.Transparent,
+                        0.82f to Color.Transparent,
+                        1.00f to Color.White.copy(alpha = if (isDark) 0.08f else 0.22f)
+                    )
+                } else {
+                    null
+                }
+                val stroke = Stroke(width = 0.75.dp.toPx())
+                onDrawBehind {
+                    if (resolvedFill.alpha > 0.001f) drawCircle(color = resolvedFill, radius = r)
+                    if (radial != null) drawCircle(brush = radial, radius = r)
+                    drawCircle(brush = sheen, radius = r)
+                    if (usesShaderCap && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        if (orbReactive && engine != null) {
+                            // Subscribe to 16.5 Hz idle cadence (auto-paused while scrolling).
+                            engine.orbRimTick
+                        }
+                        TransparentGlassCapShader.draw(
+                            drawScope = this,
+                            radii = circleRadii,
+                            sliceMask = circleMask,
+                            nested = false,
+                            isDark = isDark,
+                            borderless = borderless,
+                            orbReactive = orbReactive,
+                            engine = engine,
+                            orbColorsRgb = paletteAssets.orbColorsRgb,
+                            cardOriginX = badgeOrigin[0],
+                            cardOriginY = badgeOrigin[1]
+                        )
+                    } else if (lip != null) {
+                        drawCircle(brush = lip, radius = (r - stroke.width * 0.5f).coerceAtLeast(0.5f), style = stroke)
+                    }
+                }
+            },
+        contentAlignment = Alignment.Center,
+        content = content
+    )
+}
+
 // Floating interactive search pill pinned at bottom
 @Composable
 fun AppSearchPill(
@@ -702,7 +809,8 @@ fun AppSearchPill(
         GlassSurface(
             modifier = pillModifier,
             shape = RoundedCornerShape(24.dp),
-            filmGrain = false
+            filmGrain = true,
+            filmGrainAlpha = 0.84f
         ) {
             Content()
         }

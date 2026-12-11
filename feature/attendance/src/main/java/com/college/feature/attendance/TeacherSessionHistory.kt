@@ -4,13 +4,12 @@ import com.college.core.ui.components.AppDivider
 import com.college.core.ui.components.GlassDivider
 import com.college.core.ui.components.GlassGlowButton
 import com.college.core.ui.components.GlassSurface
-import com.college.core.ui.components.LocalFrostedBackdropController
 import com.college.core.ui.components.connectedCardSliceShape
 import com.college.core.ui.components.connectedSliceEdge
 import com.college.core.ui.components.glassStatusAccent
 import com.college.core.ui.components.oneUiSpringClickable
+import com.college.core.ui.components.pauseBackgroundWhileScrolling
 import com.college.core.ui.components.profileAccentColor
-import com.college.core.ui.components.recordFrostedScrollBackdrop
 import com.college.core.ui.components.verticalEdgeFade
 import com.college.core.ui.theme.AppTheme
 import androidx.compose.animation.core.LinearEasing
@@ -58,6 +57,7 @@ import com.college.feature.attendance.network.FlaggedMismatchItem
 import com.college.feature.attendance.network.FlaggedPairItem
 import com.college.core.ui.components.AppSearchPill
 import com.college.core.ui.components.DialogDimEffect
+import com.college.core.ui.components.GlassJewelBadge
 import java.text.SimpleDateFormat
 import java.util.Locale
 
@@ -419,19 +419,12 @@ internal fun OlderSessionsView(
                 }
             }
         } else {
-            val frostedCtrl = LocalFrostedBackdropController.current
             val historyListState = rememberLazyListState()
-            LaunchedEffect(historyListState, frostedCtrl) {
-                if (frostedCtrl == null) return@LaunchedEffect
-                snapshotFlow { historyListState.firstVisibleItemIndex to historyListState.firstVisibleItemScrollOffset }.collect {
-                    frostedCtrl.notifyScrollChanged()
-                }
-            }
             LazyColumn(
                 state = historyListState,
                 modifier = Modifier
                     .fillMaxSize()
-                    .recordFrostedScrollBackdrop(frostedCtrl)
+                    .pauseBackgroundWhileScrolling(historyListState)
                     .verticalEdgeFade(topEdgeHeight = 18.dp, bottomEdgeHeight = 72.dp),
                 contentPadding = PaddingValues(top = 18.dp, bottom = 84.dp)
             ) {
@@ -653,9 +646,12 @@ internal fun SessionDetailScreen(
         }
     }
 
+    val detailsListState = rememberLazyListState()
     LazyColumn(
+        state = detailsListState,
         modifier = Modifier
             .fillMaxSize()
+            .pauseBackgroundWhileScrolling(detailsListState)
             .verticalEdgeFade(topEdgeHeight = 18.dp, bottomEdgeHeight = 44.dp),
         contentPadding = PaddingValues(top = 18.dp, bottom = 48.dp)
     ) {
@@ -809,24 +805,18 @@ internal fun SessionDetailScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            // Glassy roll number badge circle
-                            GlassSurface(
-                                shape = CircleShape,
-                                nested = true,
-                                modifier = Modifier.size(32.dp)
+                            // Translucent crystal badge with status glow & live orb-reactive border
+                            GlassJewelBadge(
+                                accent = statusColor,
+                                size = 34.dp
                             ) {
-                                Box(
-                                    modifier = Modifier.fillMaxSize(),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(
-                                        text = shortRoll,
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        fontFamily = FontFamily.Monospace,
-                                        color = AppTheme.colors.textPrimary
-                                    )
-                                }
+                                Text(
+                                    text = shortRoll,
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = AppTheme.colors.textPrimary
+                                )
                             }
 
                             // Student name

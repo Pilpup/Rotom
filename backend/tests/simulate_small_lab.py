@@ -1,18 +1,30 @@
 import math
 import random
-from typing import Dict, List, Set, Tuple
+import time
+from typing import Callable, Dict, List, Set, Tuple
 from app.services.graph_engine import audit_classroom_mesh
+
+def audit_v3(reports):
+    return audit_classroom_mesh(reports, engine_version="3.1")
+
+def audit_v4(reports):
+    return audit_classroom_mesh(reports, engine_version="4.2")
 
 # Simulates small seminar sessions to test graph mesh behaviors against spoofers
 class SmallLabSim:
-    def __init__(self, seed: int = 42):
+    def __init__(self, seed: int = 42, rssi_cutoff: float = -82.0):
         random.seed(seed)
         self.tx_power_ref = -65.0
         self.path_loss_exp = 2.4
-        self.rssi_cutoff = -82.0
+        self.rssi_cutoff = rssi_cutoff
         self.max_reported_neighbors = 64
 
-    def generate_lab_and_spoofers(self, num_students: int, num_spoofers: int = 4) -> Tuple[Dict[str, Tuple[float, float]], Dict[str, dict], Set[str], Set[str]]:
+    def generate_lab_and_spoofers(
+        self,
+        num_students: int,
+        num_spoofers: int = 4,
+        spoofer_mode: str = "mixed",
+    ) -> Tuple[Dict[str, Tuple[float, float]], Dict[str, dict], Set[str], Set[str]]:
         positions = {}
         phone_profiles = {}
         in_class_ids = set()
@@ -38,28 +50,34 @@ class SmallLabSim:
                 "is_offline": False,
                 "tx_bias": random.gauss(0, 2.2),
                 "rx_bias": random.gauss(0, 2.0),
-                "body_shield": random.choice([0.0, 0.0, 2.0, 4.0]),
+                "body_shield": random.choice([0.0, 0.0, 2.0, 4.0]), # phones held out playing Chimp Game
                 "is_spoofer": False,
                 "location_type": "lab_bench"
             }
 
-        # 1-2 students might be offline
+        # 1 student might be offline when class >= 6
         if num_students >= 6 and random.random() < 0.40:
             offline_id = random.choice(list(in_class_ids))
             phone_profiles[offline_id]["is_offline"] = True
 
-        # Generate outside spoofers
-        # Threat A: Door eavesdroppers (2 students right outside the door at x=7.2, y=1.5)
-        # Threat B: Window sniffers (2 students outside window at x=-1.5, y=3.0)
-        # Threat C: Cafeteria colluders (2 students at x=25, y=20)
-        potential_spoofers = [
-            ("SP_DOOR_1", 7.2, 1.5, "hallway_door", 16.0),
-            ("SP_DOOR_2", 7.6, 1.8, "hallway_door", 16.0),
-            ("SP_WIN_1", -1.5, 2.8, "window_cluster", 10.0),
-            ("SP_WIN_2", -1.8, 3.2, "window_cluster", 10.0),
-            ("SP_CAF_1", 25.0, 20.0, "cafeteria_clique", 30.0),
-            ("SP_CAF_2", 25.5, 20.3, "cafeteria_clique", 30.0),
-        ]
+        if spoofer_mode == "window4":
+            # Worst-case 4-cheater cluster standing outside the lab window
+            potential_spoofers = [
+                ("SP_WIN_1", -1.5, 2.4, "window_cluster", 10.0),
+                ("SP_WIN_2", -1.8, 2.9, "window_cluster", 10.0),
+                ("SP_WIN_3", -1.6, 3.4, "window_cluster", 10.0),
+                ("SP_WIN_4", -2.0, 3.8, "window_cluster", 10.0),
+            ]
+        else:
+            # Mixed outside spoofers: door eavesdroppers + window sniffers + cafeteria colluders
+            potential_spoofers = [
+                ("SP_DOOR_1", 7.2, 1.5, "hallway_door", 16.0),
+                ("SP_DOOR_2", 7.6, 1.8, "hallway_door", 16.0),
+                ("SP_WIN_1", -1.5, 2.8, "window_cluster", 10.0),
+                ("SP_WIN_2", -1.8, 3.2, "window_cluster", 10.0),
+                ("SP_CAF_1", 25.0, 20.0, "cafeteria_clique", 30.0),
+                ("SP_CAF_2", 25.5, 20.3, "cafeteria_clique", 30.0),
+            ]
 
         selected_spoofers = potential_spoofers[:num_spoofers]
         for sid, sx, sy, ltype, wall_loss in selected_spoofers:
@@ -102,8 +120,10 @@ class SmallLabSim:
         rssi += random.gauss(0.0, 4.0) # shadow fading
         return rssi
 
-    def run_single(self, num_students: int, num_spoofers: int = 4) -> dict:
-        positions, profiles, in_class_ids, spoofer_ids = self.generate_lab_and_spoofers(num_students, num_spoofers)
+    def generate_reports(self, num_students: int, num_spoofers: int = 4, spoofer_mode: str = "mixed"):
+        positions, profiles, in_class_ids, spoofer_ids = self.generate_lab_and_spoofers(
+            num_students, num_spoofers, spoofer_mode=spoofer_mode
+        )
         all_ids = list(positions.keys())
         reports: Dict[str, List[str]] = {}
 
@@ -124,9 +144,22 @@ class SmallLabSim:
             observed_peers.sort(key=lambda x: x[1], reverse=True)
             reports[observer] = [p[0] for p in observed_peers[:self.max_reported_neighbors]]
 
-        audit_results = audit_classroom_mesh(reports)
+        return reports, positions, profiles, in_class_ids, spoofer_ids
+
+    def run_single(self, num_students: int, num_spoofers: int = 4, spoofer_mode: str = "mixed", audit_fn: Callable = audit_v3) -> dict:
+        reports, _, profiles, in_class_ids, spoofer_ids = self.generate_reports(
+            num_students, num_spoofers, spoofer_mode=spoofer_mode
+        )
+        t0 = time.perf_counter()
+        audit_results = audit_fn(reports)
+        elapsed_ms = (time.perf_counter() - t0) * 1000.0
         res_map = {r["ble_device_id"]: r for r in audit_results}
 
+        online_in_class = sum(1 for cid in in_class_ids if not profiles[cid]["is_offline"])
+        online_verified = sum(
+            1 for cid in in_class_ids
+            if not profiles[cid]["is_offline"] and res_map.get(cid, {}).get("status") == "VERIFIED"
+        )
         verified_in_class = sum(1 for cid in in_class_ids if res_map.get(cid, {}).get("status") == "VERIFIED")
         quarantined_in_class = sum(1 for cid in in_class_ids if res_map.get(cid, {}).get("status") == "UNVERIFIED")
         rejected_in_class = sum(1 for cid in in_class_ids if res_map.get(cid, {}).get("status", "DROPPED") not in ("VERIFIED", "UNVERIFIED"))
@@ -136,8 +169,11 @@ class SmallLabSim:
         rejected_spoofers = sum(1 for sp in spoofer_ids if res_map.get(sp, {}).get("status", "REJECTED") not in ("VERIFIED", "UNVERIFIED"))
 
         return {
+            "elapsed_ms": elapsed_ms,
             "num_students": num_students,
             "num_spoofers": num_spoofers,
+            "online_in_class": online_in_class,
+            "online_verified": online_verified,
             "verified_in_class": verified_in_class,
             "quarantined_in_class": quarantined_in_class,
             "rejected_in_class": rejected_in_class,
@@ -148,74 +184,66 @@ class SmallLabSim:
         }
 
 
-def run_small_lab_suite():
+def run_small_lab_suite(
+    rssi_cutoff: float = -82.0,
+    spoofer_mode: str = "mixed",
+    audit_fn: Callable = audit_v3,
+    label: str = "BEFORE (v3.1)",
+    trials_per_size: int = 100,
+):
     class_sizes = [5, 6, 8, 10, 12, 14]
-    trials_per_size = 100
     print("=================================================================")
-    print(f"RUNNING SMALL LAB / SEMINAR SIMULATION SUITE")
-    print(f"Testing Class Sizes: {class_sizes} students | 4 Outside Spoofers per session")
-    print(f"Total Trials: {len(class_sizes) * trials_per_size} ({trials_per_size} per class size)")
-    print("=================================================================\n")
+    print(f"[{label}] SMALL LAB SUITE | cutoff={rssi_cutoff} dBm | spoofers={spoofer_mode} (4/sess) | {trials_per_size}/size")
+    print("=================================================================")
 
     overall_results = {}
+    total_ms = 0.0
+    total_runs = 0
 
     for size in class_sizes:
         sp_breaches = 0
         sp_quarantined = 0
         sp_rejected = 0
+        on_verified = 0
+        on_total = 0
         in_verified = 0
-        in_quarantined = 0
-        in_rejected = 0
         total_sp = trials_per_size * 4
         total_in = trials_per_size * size
 
-        sample_breach = None
-
         for t in range(trials_per_size):
-            sim = SmallLabSim(seed=3000 + size * 1000 + t)
-            res = sim.run_single(num_students=size, num_spoofers=4)
+            sim = SmallLabSim(seed=3000 + size * 1000 + t, rssi_cutoff=rssi_cutoff)
+            res = sim.run_single(num_students=size, num_spoofers=4, spoofer_mode=spoofer_mode, audit_fn=audit_fn)
+            total_ms += res["elapsed_ms"]
+            total_runs += 1
 
             sp_breaches += res["verified_spoofers"]
             sp_quarantined += res["quarantined_spoofers"]
             sp_rejected += res["rejected_spoofers"]
 
+            on_verified += res["online_verified"]
+            on_total += res["online_in_class"]
             in_verified += res["verified_in_class"]
-            in_quarantined += res["quarantined_in_class"]
-            in_rejected += res["rejected_in_class"]
-
-            if res["verified_spoofers"] > 0 and not sample_breach:
-                sample_breach = (t, res["spoofer_details"])
 
         overall_results[size] = {
             "sp_breaches": sp_breaches,
             "sp_breach_rate": sp_breaches / total_sp * 100,
             "sp_catch_rate": (sp_quarantined + sp_rejected) / total_sp * 100,
+            "on_verified_rate": on_verified / on_total * 100,
             "in_verified_rate": in_verified / total_in * 100,
-            "in_quarantine_rate": in_quarantined / total_in * 100,
-            "sample_breach": sample_breach
         }
 
-        print(f"--- [CLASS SIZE: {size:2d} STUDENTS] ---")
-        print(f"  🚨 Spoofer Breaches: {sp_breaches:3d} / {total_sp} ({sp_breaches / total_sp * 100:5.2f}%)")
-        print(f"  🛡️ Spoofer Caught:   {sp_quarantined + sp_rejected:3d} / {total_sp} ({(sp_quarantined + sp_rejected) / total_sp * 100:5.2f}%)")
-        print(f"  ✅ Innocent Verified: {in_verified:3d} / {total_in} ({in_verified / total_in * 100:5.2f}%)")
-        print(f"  ⚠️ Innocent Flagged:  {in_quarantined:3d} / {total_in} ({in_quarantined / total_in * 100:5.2f}%)")
-        if sample_breach:
-            print(f"  Sample Breach in Trial {sample_breach[0]}:")
-            for spid, dt in sample_breach[1].items():
-                if dt.get("status") == "VERIFIED":
-                    print(f"    • {spid}: status={dt.get('status')} | remarks={dt.get('remarks')}")
-        print()
-
-    print("=================================================================")
-    print("SUMMARY BY CLASS SIZE:")
-    print("Size | Spoofer Breach Rate | Spoofer Catch Rate | Innocent Auto-Verified")
-    print("------------------------------------------------------------------------")
+    print(f"Avg Engine Time: {total_ms / max(1, total_runs):.3f} ms/session")
+    print("Size | Spoofer Breach | Spoofer Catch | Online Honest Verified | All Honest Verified")
+    print("-------------------------------------------------------------------------------------")
     for size, r in overall_results.items():
-        print(f" {size:2d}  |       {r['sp_breach_rate']:5.2f}%       |       {r['sp_catch_rate']:5.2f}%      |         {r['in_verified_rate']:5.2f}%")
-    print("=================================================================")
+        print(f" {size:2d}  |     {r['sp_breach_rate']:5.2f}%     |    {r['sp_catch_rate']:5.2f}%    |         {r['on_verified_rate']:5.2f}%         |        {r['in_verified_rate']:5.2f}%")
+    print("=================================================================\n")
+    return overall_results
 
 
 if __name__ == "__main__":
-    run_small_lab_suite()
+    for cutoff in (-82.0, -86.0):
+        for mode in ("mixed", "window4"):
+            run_small_lab_suite(rssi_cutoff=cutoff, spoofer_mode=mode, audit_fn=audit_v3, label=f"BEFORE v3.1 @ {cutoff} {mode}")
+            run_small_lab_suite(rssi_cutoff=cutoff, spoofer_mode=mode, audit_fn=audit_v4, label=f"AFTER  v4   @ {cutoff} {mode}")
 

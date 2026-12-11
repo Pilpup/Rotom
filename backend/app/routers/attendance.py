@@ -15,8 +15,9 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 logger = logging.getLogger("uvicorn.error")
 
-from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, status
-from pydantic import ValidationError
+from fastapi import APIRouter, Body, Depends, Header, HTTPException, Query, Request, status
+from pydantic import BaseModel, Field, ValidationError
+from app.config import settings
 from app.core.http_cache import conditional_json_response
 from sqlalchemy import delete, func, and_, or_, select
 from sqlalchemy.exc import IntegrityError
@@ -100,6 +101,13 @@ from app.schemas.attendance import (
 )
 from app.services.face_engine import FaceCheckResult, face_registry
 from app.services import face_enrollment
+from app.services.graph_engine import (
+    AVAILABLE_GRAPH_ENGINES,
+    get_configured_graph_engine_version,
+    get_graph_engine_version,
+    get_runtime_graph_engine_override,
+    set_graph_engine_version,
+)
 from app.services.rate_limiter import face_lab_limiter, submit_rate_limiter
 from app.services.session_audit import (
     FROZEN_SECURITY_STATUSES,
@@ -3071,4 +3079,71 @@ async def lab_face_compare(
         # 200 carrying an error string in remarks.
         logger.error(f"[Face Lab] compare failed: {e}")
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Image comparison failed")
+
+
+class GraphEngineSwitchRequest(BaseModel):
+    version: Optional[str] = Field(
+        default=None,
+        description="Graph engine version: '4.2', '3.1', or 'default'/null to revert to env config",
+    )
+
+
+def _authorize_graph_engine_control(
+    current_user: Optional[User],
+    x_admin_key: Optional[str],
+) -> None:
+    configured_key = (settings.ADMIN_API_KEY or "").strip()
+    if configured_key and x_admin_key and secrets.compare_digest(x_admin_key, configured_key):
+        return
+    if current_user is not None and (current_user.role or "").upper() in (
+        "TEACHER",
+        "HOD",
+        "DEVELOPER",
+        "ADMIN",
+    ):
+        return
+    if current_user is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Authentication or valid X-Admin-Key required",
+        )
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail="Only instructor/developer/admin roles may inspect or switch the graph engine",
+    )
+
+
+def _graph_engine_status_payload() -> dict:
+    return {
+        "active_version": get_graph_engine_version(),
+        "configured_version": get_configured_graph_engine_version(),
+        "runtime_override": get_runtime_graph_engine_override(),
+        "available_versions": list(AVAILABLE_GRAPH_ENGINES),
+    }
+
+
+@router.get("/graph-engine")
+async def get_active_graph_engine(
+    current_user: Optional[User] = Depends(get_optional_user),
+    x_admin_key: Optional[str] = Header(default=None, alias="X-Admin-Key"),
+):
+    _authorize_graph_engine_control(current_user, x_admin_key)
+    return _graph_engine_status_payload()
+
+
+@router.put("/graph-engine")
+async def switch_active_graph_engine(
+    payload: GraphEngineSwitchRequest,
+    current_user: Optional[User] = Depends(get_optional_user),
+    x_admin_key: Optional[str] = Header(default=None, alias="X-Admin-Key"),
+):
+    """Hot-switch graph engine between '3.1' and '4.2' (single-worker backend-only toggle)."""
+    _authorize_graph_engine_control(current_user, x_admin_key)
+    try:
+        active = set_graph_engine_version(payload.version)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+    actor = current_user.email if current_user is not None else "X-Admin-Key"
+    logger.warning("[Graph Engine] Switched active mesh engine to v%s (by %s)", active, actor)
+    return _graph_engine_status_payload()
 

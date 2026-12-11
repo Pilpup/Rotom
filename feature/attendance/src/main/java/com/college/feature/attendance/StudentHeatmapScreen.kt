@@ -97,6 +97,7 @@ import com.college.core.ui.components.GlassSurface
 import com.college.core.ui.components.connectedCardSliceShape
 import com.college.core.ui.components.connectedSliceEdge
 import com.college.core.ui.components.glassStatusAccent
+import com.college.core.ui.components.pauseBackgroundWhileScrolling
 import com.college.core.ui.components.profileAccentColor
 import com.college.core.ui.components.rememberCollapsingHeaderState
 import com.college.core.ui.components.verticalEdgeFade
@@ -490,7 +491,9 @@ internal fun AttendanceHeatmapBody(
 
                 LazyColumn(
                     state = listState,
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .pauseBackgroundWhileScrolling(listState),
                     contentPadding = PaddingValues(start = contentHorizontalPadding, end = contentHorizontalPadding, top = 18.dp, bottom = 48.dp)
                 ) {
                     if (errorMsg != null) {

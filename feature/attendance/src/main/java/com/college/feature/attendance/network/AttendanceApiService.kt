@@ -7,6 +7,7 @@ import retrofit2.http.GET
 import retrofit2.http.Header
 import retrofit2.http.PATCH
 import retrofit2.http.POST
+import retrofit2.http.PUT
 import retrofit2.http.Path
 import retrofit2.http.Query
 
@@ -132,4 +133,12 @@ interface AttendanceApiService {
         @Query("tz") tz: String,
         @Query("tz_offset_minutes") tzOffsetMinutes: Int
     ): Response<StudentHeatmapResponse>
+
+    @GET("api/v1/attendance/graph-engine")
+    suspend fun getGraphEngine(): Response<GraphEngineStatusResponse>
+
+    @PUT("api/v1/attendance/graph-engine")
+    suspend fun switchGraphEngine(
+        @Body body: GraphEngineSwitchRequest
+    ): Response<GraphEngineStatusResponse>
 }

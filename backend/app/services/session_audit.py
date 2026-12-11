@@ -16,7 +16,7 @@ from app.core.academic import (
 )
 from app.models.attendance import AttendanceRecord, AttendanceSession, Course, LeaveApplication, User
 from app.services.face_engine import face_registry
-from app.services.graph_engine import audit_classroom_mesh
+from app.services.graph_engine import audit_classroom_mesh, get_graph_engine_version
 
 logger = logging.getLogger(__name__)
 
@@ -488,9 +488,11 @@ async def run_engine_audit(session_id: uuid.UUID | str, db: AsyncSession) -> boo
                     continue
                 combined_reports[r.ble_device_id.upper()] = [str(n).strip().upper() for n in r.reported_neighbors]
 
+        engine_ver = get_graph_engine_version()
         audit_results = audit_classroom_mesh(
             combined_reports,
             total_enrolled=session_obj.total_enrolled or 0,
+            engine_version=engine_ver,
         ) if combined_reports else []
 
         # Flag faces that registry marked as duplicate pairs (post-mesh so innocent
@@ -597,7 +599,7 @@ async def run_engine_audit(session_id: uuid.UUID | str, db: AsyncSession) -> boo
             entry = _schedule.get(sid)
             if entry is not None:
                 _schedule[sid] = (None, entry[1])
-        logger.info("[Audit Run] Session %s audited (%d verdict rows)", sid, len(result_by_device))
+        logger.info("[Audit Run] Session %s audited (%d verdict rows, engine=v%s)", sid, len(result_by_device), engine_ver)
         return True
 
 

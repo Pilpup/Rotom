@@ -1,6 +1,9 @@
 compile:
 ./gradlew assembleDebug
 
+always recommended to use:
+adb shell cmd package compile -m speed-profile -f com.attendance.ble
+
 install on your phoen:
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 

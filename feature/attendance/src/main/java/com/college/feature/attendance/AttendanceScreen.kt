@@ -50,9 +50,11 @@ fun AttendanceScreen(
     user: User,
     viewModel: AttendanceViewModel,
     callbacks: AttendanceScreenCallbacks,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    teacherViewModeOverride: TeacherViewMode? = null
 ) {
     val isTeacherPrivileged = user.canTakeAttendance()
+    val effectiveTeacherViewMode = teacherViewModeOverride ?: viewModel.teacherViewMode
 
     // Student attendance portal
     if (user.hasRole(Role.STUDENT) && !user.canTakeAttendance()) {
@@ -113,7 +115,7 @@ fun AttendanceScreen(
             viewModel.isManualMode ||
             (isTeacherPrivileged && viewModel.finalizedRecords.isNotEmpty()) ||
             (isTeacherPrivileged &&
-                viewModel.teacherViewMode == TeacherViewMode.STUDENTS &&
+                effectiveTeacherViewMode == TeacherViewMode.STUDENTS &&
                 (viewModel.selectedTeacherStudentForHeatmap != null ||
                     viewModel.activeSavedStudentList != null ||
                     viewModel.showTeacherStudentsRoster))
@@ -127,17 +129,17 @@ fun AttendanceScreen(
                 onBack()
             }
             isTeacherPrivileged &&
-                viewModel.teacherViewMode == TeacherViewMode.STUDENTS &&
+                effectiveTeacherViewMode == TeacherViewMode.STUDENTS &&
                 viewModel.selectedTeacherStudentForHeatmap != null -> {
                 viewModel.clearTeacherStudentHeatmap()
             }
             isTeacherPrivileged &&
-                viewModel.teacherViewMode == TeacherViewMode.STUDENTS &&
+                effectiveTeacherViewMode == TeacherViewMode.STUDENTS &&
                 viewModel.activeSavedStudentList != null -> {
                 viewModel.closeSavedStudentList()
             }
             isTeacherPrivileged &&
-                viewModel.teacherViewMode == TeacherViewMode.STUDENTS &&
+                effectiveTeacherViewMode == TeacherViewMode.STUDENTS &&
                 viewModel.showTeacherStudentsRoster -> {
                 viewModel.resetTeacherStudentsBrowse()
             }
@@ -150,7 +152,7 @@ fun AttendanceScreen(
         viewModel.isManualMode -> "Manual Attendance"
         viewModel.finalizedRecords.isNotEmpty() -> "Audit Results"
         user.canTakeAttendance() -> {
-            when (viewModel.teacherViewMode) {
+            when (effectiveTeacherViewMode) {
                 TeacherViewMode.OLDER_SESSIONS -> "Older Sessions"
                 TeacherViewMode.STUDENTS -> when {
                     viewModel.selectedTeacherStudentForHeatmap != null ->
@@ -201,7 +203,7 @@ fun AttendanceScreen(
 
         LaunchedEffect(
             screenTitle,
-            viewModel.teacherViewMode,
+            effectiveTeacherViewMode,
             viewModel.showTeacherStudentsRoster,
             viewModel.activeSavedStudentList?.id,
             viewModel.selectedTeacherStudentForHeatmap?.studentId
@@ -221,14 +223,14 @@ fun AttendanceScreen(
                 onBack()
             } else if (user.hasRole(Role.STUDENT) && viewModel.studentPhase != StudentPhase.STANDBY) {
                 viewModel.resetStudentSession()
-            } else if (user.canTakeAttendance() && viewModel.teacherViewMode == TeacherViewMode.STUDENTS) {
+            } else if (user.canTakeAttendance() && effectiveTeacherViewMode == TeacherViewMode.STUDENTS) {
                 when {
                     viewModel.selectedTeacherStudentForHeatmap != null -> viewModel.clearTeacherStudentHeatmap()
                     viewModel.activeSavedStudentList != null -> viewModel.closeSavedStudentList()
                     viewModel.showTeacherStudentsRoster -> viewModel.resetTeacherStudentsBrowse()
                     else -> onBack()
                 }
-            } else if (user.canTakeAttendance() && viewModel.teacherViewMode == TeacherViewMode.OLDER_SESSIONS) {
+            } else if (user.canTakeAttendance() && effectiveTeacherViewMode == TeacherViewMode.OLDER_SESSIONS) {
                 onBack()
             } else {
                 onBack()
@@ -236,13 +238,13 @@ fun AttendanceScreen(
         }
 
         val isOlderSessionsList = isTeacherPrivileged &&
-            viewModel.teacherViewMode == TeacherViewMode.OLDER_SESSIONS &&
+            effectiveTeacherViewMode == TeacherViewMode.OLDER_SESSIONS &&
             viewModel.selectedSessionForDetails == null &&
             !viewModel.isSessionActive &&
             viewModel.finalizedRecords.isEmpty()
 
         val isStudentsBrowse = isTeacherPrivileged &&
-            viewModel.teacherViewMode == TeacherViewMode.STUDENTS &&
+            effectiveTeacherViewMode == TeacherViewMode.STUDENTS &&
             !viewModel.isSessionActive &&
             viewModel.finalizedRecords.isEmpty()
         val isStudentsHeatmap = isStudentsBrowse && viewModel.selectedTeacherStudentForHeatmap != null
@@ -285,7 +287,7 @@ fun AttendanceScreen(
                     ) {
             when {
                 isTeacherPrivileged && user.isSemesterPaused() &&
-                    viewModel.teacherViewMode == TeacherViewMode.TAKE_ATTENDANCE -> {
+                    effectiveTeacherViewMode == TeacherViewMode.TAKE_ATTENDANCE -> {
                     SemesterEndedIsland(modifier = Modifier.padding(top = 12.dp))
                 }
 
@@ -326,7 +328,7 @@ fun AttendanceScreen(
                         onSaveManualAttendance = { viewModel.saveManualAttendance() },
                         onResetSession = callbacks.onResetSession,
                         onVerifyStudent = { rec -> viewModel.markStudentVerified(rec.id ?: rec.bleDeviceId) },
-                        teacherViewMode = viewModel.teacherViewMode,
+                        teacherViewMode = effectiveTeacherViewMode,
                         pastSessions = viewModel.pastSessions,
                         isLoadingHistory = viewModel.isLoadingHistory,
                         selectedSessionForDetails = viewModel.selectedSessionForDetails,

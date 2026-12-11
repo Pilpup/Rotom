@@ -2,6 +2,7 @@ package com.college.feature.attendance
 
 import com.college.core.ui.components.AppDivider
 import com.college.core.ui.components.GlassGlowButton
+import com.college.core.ui.components.GlassJewelBadge
 import com.college.core.ui.components.GlassSurface
 import com.college.core.ui.components.connectedCardSliceShape
 import com.college.core.ui.components.connectedSliceEdge
@@ -26,6 +27,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -53,6 +55,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.college.core.model.UtcIsoDateFormat
 import com.college.core.ui.components.MinimalGlassDatePickerPopup
+import com.college.core.ui.components.pauseBackgroundWhileScrolling
 import com.college.core.ui.components.verticalEdgeFade
 import com.college.feature.attendance.network.AttendanceRecordItem
 import com.college.feature.attendance.network.AttendanceSessionResponse
@@ -332,10 +335,13 @@ internal fun TeacherSection(
 
             // Unified attendee roster as connected One UI horizontal-shrinking glass slices
             val totalSlices = 1 + sortedDisplayList.size
+            val auditListState = rememberLazyListState()
             LazyColumn(
+                state = auditListState,
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f)
+                    .pauseBackgroundWhileScrolling(auditListState)
                     .verticalEdgeFade(topEdgeHeight = 16.dp, bottomEdgeHeight = 44.dp),
                 contentPadding = PaddingValues(top = 14.dp, bottom = 48.dp)
             ) {
@@ -441,23 +447,17 @@ internal fun TeacherSection(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
-                                GlassSurface(
-                                    shape = CircleShape,
-                                    nested = true,
-                                    modifier = Modifier.size(38.dp)
+                                GlassJewelBadge(
+                                    accent = statusColor,
+                                    size = 38.dp
                                 ) {
-                                    Box(
-                                        modifier = Modifier.fillMaxSize(),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Text(
-                                            text = twoDigitRoll,
-                                            fontSize = 14.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            fontFamily = FontFamily.Monospace,
-                                            color = AppTheme.colors.textPrimary
-                                        )
-                                    }
+                                    Text(
+                                        text = twoDigitRoll,
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        fontFamily = FontFamily.Monospace,
+                                        color = AppTheme.colors.textPrimary
+                                    )
                                 }
 
                                 Text(
@@ -946,10 +946,13 @@ private fun ManualAttendanceChecklistView(
             }
         } else {
             val totalSlices = 1 + roster.size
+            val manualListState = rememberLazyListState()
             LazyColumn(
+                state = manualListState,
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f)
+                    .pauseBackgroundWhileScrolling(manualListState)
                     .verticalEdgeFade(topEdgeHeight = 16.dp, bottomEdgeHeight = 20.dp),
                 contentPadding = PaddingValues(top = 6.dp, bottom = 12.dp)
             ) {
@@ -1074,23 +1077,17 @@ private fun ManualAttendanceChecklistView(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
-                                GlassSurface(
-                                    shape = CircleShape,
-                                    nested = true,
-                                    modifier = Modifier.size(38.dp)
+                                GlassJewelBadge(
+                                    accent = statusColor,
+                                    size = 38.dp
                                 ) {
-                                    Box(
-                                        modifier = Modifier.fillMaxSize(),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Text(
-                                            text = twoDigitRoll,
-                                            fontSize = 14.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            fontFamily = FontFamily.Monospace,
-                                            color = AppTheme.colors.textPrimary
-                                        )
-                                    }
+                                    Text(
+                                        text = twoDigitRoll,
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        fontFamily = FontFamily.Monospace,
+                                        color = AppTheme.colors.textPrimary
+                                    )
                                 }
 
                                 Text(

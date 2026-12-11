@@ -34,6 +34,7 @@ import androidx.compose.ui.unit.dp
 import com.college.core.ui.components.CollapsingHeaderScaffold
 import com.college.core.ui.components.GlassPullToRefreshContainer
 import com.college.core.ui.components.TopDangerAmbientOverlay
+import com.college.core.ui.components.pauseBackgroundWhileScrolling
 import com.college.core.ui.components.rememberCollapsingHeaderState
 import com.college.core.ui.components.verticalEdgeFade
 import com.college.core.ui.theme.AppTheme
@@ -114,6 +115,7 @@ fun LeaveApplicationScreen(
                             Column(
                                 modifier = Modifier
                                     .fillMaxSize()
+                                    .pauseBackgroundWhileScrolling(formScrollState)
                                     .verticalScroll(formScrollState)
                                     .padding(horizontal = 16.dp)
                             ) {

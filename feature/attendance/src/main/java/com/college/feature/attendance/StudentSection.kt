@@ -52,6 +52,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -910,20 +911,22 @@ private fun VerifiedStatusAnimation(key: Any? = null) {
         Box(
             contentAlignment = Alignment.Center
         ) {
-            // Soft ambient glow halo contained behind meme
+            // Soft ambient glow halo contained behind meme (cached once per color/size)
             Box(
                 modifier = Modifier
                     .size(170.dp)
-                    .background(
-                        brush = Brush.radialGradient(
+                    .drawWithCache {
+                        val halo = Brush.radialGradient(
                             colors = listOf(
                                 verifiedColor.copy(alpha = 0.32f),
                                 verifiedColor.copy(alpha = 0.08f),
                                 Color.Transparent
                             )
-                        ),
-                        shape = CircleShape
-                    )
+                        )
+                        onDrawBehind {
+                            drawCircle(brush = halo)
+                        }
+                    }
             )
 
             Image(
@@ -996,20 +999,22 @@ private fun UnverifiedStatusAnimation(key: Any? = null) {
         Box(
             contentAlignment = Alignment.Center
         ) {
-            // Soft ambient glow halo contained behind meme
+            // Soft ambient glow halo contained behind meme (cached once per color/size)
             Box(
                 modifier = Modifier
                     .size(170.dp)
-                    .background(
-                        brush = Brush.radialGradient(
+                    .drawWithCache {
+                        val halo = Brush.radialGradient(
                             colors = listOf(
                                 unverifiedColor.copy(alpha = 0.32f),
                                 unverifiedColor.copy(alpha = 0.08f),
                                 Color.Transparent
                             )
-                        ),
-                        shape = CircleShape
-                    )
+                        )
+                        onDrawBehind {
+                            drawCircle(brush = halo)
+                        }
+                    }
             )
 
             Image(

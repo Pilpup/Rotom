@@ -99,10 +99,11 @@ import com.college.core.ui.components.AppDivider
 import com.college.core.ui.components.AppSearchPill
 import com.college.core.ui.components.GlassDropdownField
 import com.college.core.ui.components.GlassGlowButton
+import com.college.core.ui.components.GlassJewelBadge
 import com.college.core.ui.components.GlassSurface
-import com.college.core.ui.components.LocalFrostedBackdropController
 import com.college.core.ui.components.OneUiPressSpring
 import com.college.core.ui.components.appTextFieldColors
+import com.college.core.ui.components.pauseBackgroundWhileScrolling
 import com.college.core.ui.components.connectedCardSliceShape
 import com.college.core.ui.components.connectedSliceEdge
 import com.college.core.ui.components.glassStatusAccent
@@ -997,21 +998,14 @@ private fun TeacherStudentChecklistView(
     }
     val isSortActive = sortOption != TeacherStudentSortOption.ROLL_ASC
     val skeletonPulse = if (isLoading && students.isEmpty()) rememberStudentSkeletonPulse() else 0f
-    val frostedCtrl = LocalFrostedBackdropController.current
     val checklistListState = rememberLazyListState()
-    LaunchedEffect(checklistListState, frostedCtrl) {
-        if (frostedCtrl == null) return@LaunchedEffect
-        snapshotFlow { checklistListState.firstVisibleItemIndex to checklistListState.firstVisibleItemScrollOffset }.collect {
-            frostedCtrl.notifyScrollChanged()
-        }
-    }
 
     Box(modifier = Modifier.fillMaxSize()) {
         LazyColumn(
             state = checklistListState,
             modifier = Modifier
                 .fillMaxSize()
-                .recordFrostedScrollBackdrop(frostedCtrl)
+                .pauseBackgroundWhileScrolling(checklistListState)
                 .verticalEdgeFade(topEdgeHeight = 16.dp, bottomEdgeHeight = 56.dp),
             contentPadding = PaddingValues(top = 8.dp, bottom = 84.dp)
         ) {
@@ -1187,23 +1181,17 @@ private fun TeacherStudentChecklistView(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                                 ) {
-                                    GlassSurface(
-                                        shape = CircleShape,
-                                        nested = true,
-                                        modifier = Modifier.size(38.dp)
+                                    GlassJewelBadge(
+                                        accent = statusColor ?: accent,
+                                        size = 38.dp
                                     ) {
-                                        Box(
-                                            modifier = Modifier.fillMaxSize(),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            Text(
-                                                text = shortRoll,
-                                                fontSize = 13.5.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                fontFamily = FontFamily.Monospace,
-                                                color = colors.textPrimary
-                                            )
-                                        }
+                                        Text(
+                                            text = shortRoll,
+                                            fontSize = 13.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            fontFamily = FontFamily.Monospace,
+                                            color = colors.textPrimary
+                                        )
                                     }
 
                                     Text(
@@ -1256,23 +1244,17 @@ private fun TeacherStudentChecklistView(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                                 ) {
-                                    GlassSurface(
-                                        shape = CircleShape,
-                                        nested = true,
-                                        modifier = Modifier.size(38.dp)
+                                    GlassJewelBadge(
+                                        accent = accent,
+                                        size = 38.dp
                                     ) {
-                                        Box(
-                                            modifier = Modifier.fillMaxSize(),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            Text(
-                                                text = shortRoll,
-                                                fontSize = 13.5.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                fontFamily = FontFamily.Monospace,
-                                                color = colors.textPrimary
-                                            )
-                                        }
+                                        Text(
+                                            text = shortRoll,
+                                            fontSize = 13.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            fontFamily = FontFamily.Monospace,
+                                            color = colors.textPrimary
+                                        )
                                     }
 
                                     Text(
@@ -1399,21 +1381,14 @@ private fun TeacherStudentRosterList(
 
     val isSortActive = sortOption != TeacherStudentSortOption.ROLL_ASC
     val skeletonPulse = if (isLoading && students.isEmpty()) rememberStudentSkeletonPulse() else 0f
-    val frostedCtrl = LocalFrostedBackdropController.current
     val rosterListState = rememberLazyListState()
-    LaunchedEffect(rosterListState, frostedCtrl) {
-        if (frostedCtrl == null) return@LaunchedEffect
-        snapshotFlow { rosterListState.firstVisibleItemIndex to rosterListState.firstVisibleItemScrollOffset }.collect {
-            frostedCtrl.notifyScrollChanged()
-        }
-    }
 
     Box(modifier = Modifier.fillMaxSize()) {
         LazyColumn(
             state = rosterListState,
             modifier = Modifier
                 .fillMaxSize()
-                .recordFrostedScrollBackdrop(frostedCtrl)
+                .pauseBackgroundWhileScrolling(rosterListState)
                 .verticalEdgeFade(topEdgeHeight = 16.dp, bottomEdgeHeight = 56.dp),
             contentPadding = PaddingValues(top = 8.dp, bottom = 84.dp)
         ) {
@@ -1537,28 +1512,26 @@ private fun TeacherStudentRosterList(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
-                                GlassSurface(
-                                    shape = CircleShape,
-                                    nested = true,
-                                    modifier = Modifier
-                                        .size(38.dp)
-                                        .graphicsLayer {
-                                            scaleX = badgeScale
-                                            scaleY = badgeScale
-                                        }
-                                ) {
-                                    Box(
-                                        modifier = Modifier.fillMaxSize(),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Text(
-                                            text = shortRoll,
-                                            fontSize = 13.5.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            fontFamily = FontFamily.Monospace,
-                                            color = AppTheme.colors.textPrimary
-                                        )
+                                val badgeMod = if (rowPressed || badgeScale != 1f) {
+                                    Modifier.graphicsLayer {
+                                        scaleX = badgeScale
+                                        scaleY = badgeScale
                                     }
+                                } else {
+                                    Modifier
+                                }
+                                GlassJewelBadge(
+                                    accent = accent,
+                                    size = 38.dp,
+                                    modifier = badgeMod
+                                ) {
+                                    Text(
+                                        text = shortRoll,
+                                        fontSize = 13.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        fontFamily = FontFamily.Monospace,
+                                        color = AppTheme.colors.textPrimary
+                                    )
                                 }
 
                                 Text(

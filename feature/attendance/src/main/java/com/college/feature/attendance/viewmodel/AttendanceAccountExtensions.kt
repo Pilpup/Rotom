@@ -237,6 +237,13 @@ fun AttendanceViewModel.clearTermScopedState() {
     heatmapError = null
     heatmapFetchJob?.cancel()
     heatmapFetchJob = null
+    teacherStudentHeatmapJob?.cancel()
+    teacherStudentHeatmapJob = null
+    coursesLoadedKey = null
+    pastSessionsLoadedKey = null
+    studentHeatmapLoadedKey = null
+    teacherStudentsLoadedKey = null
+    teacherHeatmapLoadedKey = null
     availableCourses = emptyList()
     selectedCourse = null
     cloudStatusMessage = null
@@ -319,21 +326,24 @@ internal fun AttendanceViewModel.hydrateAcademicCachesFromDisk() {
 }
 
 internal fun AttendanceViewModel.fetchCourses() {
-    isLoadingCourses = availableCourses.isEmpty()
     val coursesKey = coursesCacheKey()
+    val alreadyLoaded = availableCourses.isNotEmpty() || coursesLoadedKey == coursesKey
     viewModelScope.launch(Dispatchers.IO) {
-        if (availableCourses.isEmpty()) {
+        if (!alreadyLoaded) {
             val cached = DeviceCacheStore.default.readList<CourseResponse>(coursesKey)
-            if (!cached.isNullOrEmpty()) {
+            if (cached != null) {
                 withContext(Dispatchers.Main) {
-                    if (availableCourses.isEmpty()) {
+                    coursesLoadedKey = coursesKey
+                    if (availableCourses != cached) {
                         availableCourses = cached
-                        if (selectedCourse == null) {
-                            selectedCourse = cached.first()
-                        }
-                        isLoadingCourses = false
                     }
+                    if (selectedCourse == null && cached.isNotEmpty()) {
+                        selectedCourse = cached.first()
+                    }
+                    isLoadingCourses = false
                 }
+            } else {
+                withContext(Dispatchers.Main) { isLoadingCourses = true }
             }
         }
         try {
@@ -342,6 +352,7 @@ internal fun AttendanceViewModel.fetchCourses() {
                 val fetched = res.body()!!
                 DeviceCacheStore.default.write(coursesKey, fetched)
                 withContext(Dispatchers.Main) {
+                    coursesLoadedKey = coursesKey
                     isLoadingCourses = false
                     if (availableCourses != fetched) {
                         availableCourses = fetched
@@ -466,17 +477,21 @@ internal fun AttendanceViewModel.fetchSessionDetails(session: AttendanceSessionR
 internal fun AttendanceViewModel.fetchSessionHistory() {
     if (!SessionManager.default.isLoggedIn) return
     val sessionsKey = pastSessionsCacheKey()
-    isLoadingHistory = pastSessions.isEmpty()
+    val alreadyLoaded = pastSessions.isNotEmpty() || pastSessionsLoadedKey == sessionsKey
     viewModelScope.launch(Dispatchers.IO) {
-        if (pastSessions.isEmpty()) {
+        if (!alreadyLoaded) {
             val cached = DeviceCacheStore.default.readList<AttendanceSessionResponse>(sessionsKey)
-            if (!cached.isNullOrEmpty()) {
+            if (cached != null) {
+                // Disk cache (even empty []) is known truth; avoid flashing skeletons before refreshing.
                 withContext(Dispatchers.Main) {
-                    if (pastSessions.isEmpty()) {
+                    pastSessionsLoadedKey = sessionsKey
+                    if (pastSessions != cached) {
                         pastSessions = cached
-                        isLoadingHistory = false
                     }
+                    isLoadingHistory = false
                 }
+            } else {
+                withContext(Dispatchers.Main) { isLoadingHistory = true }
             }
         }
         try {
@@ -485,6 +500,7 @@ internal fun AttendanceViewModel.fetchSessionHistory() {
                 val remote = res.body()!!
                 DeviceCacheStore.default.write(sessionsKey, remote)
                 withContext(Dispatchers.Main) {
+                    pastSessionsLoadedKey = sessionsKey
                     isLoadingHistory = false
                     if (pastSessions != remote) {
                         pastSessions = remote
@@ -507,20 +523,23 @@ internal fun AttendanceViewModel.fetchStudentHeatmap(days: Int) {
     if (!SessionManager.default.isLoggedIn) return
     heatmapFetchJob?.cancel()
     val cacheKey = DeviceCacheStore.termScopedKey("student_heatmap_$days")
-    isLoadingHeatmap = studentHeatmap == null
+    val alreadyLoaded = studentHeatmap != null && studentHeatmapLoadedKey == cacheKey
     heatmapError = null
     val tz = TimeZone.getDefault()
     val offsetMinutes = tz.getOffset(System.currentTimeMillis()) / 60_000
     heatmapFetchJob = viewModelScope.launch(Dispatchers.IO) {
-        if (studentHeatmap == null) {
+        if (!alreadyLoaded) {
             val cached = DeviceCacheStore.default.readObject<StudentHeatmapResponse>(cacheKey)
             if (cached != null) {
                 withContext(Dispatchers.Main) {
-                    if (studentHeatmap == null) {
+                    studentHeatmapLoadedKey = cacheKey
+                    if (studentHeatmap != cached) {
                         studentHeatmap = cached
-                        isLoadingHeatmap = false
                     }
+                    isLoadingHeatmap = false
                 }
+            } else if (studentHeatmap == null) {
+                withContext(Dispatchers.Main) { isLoadingHeatmap = true }
             }
         }
         try {
@@ -529,6 +548,7 @@ internal fun AttendanceViewModel.fetchStudentHeatmap(days: Int) {
                 val fetched = res.body()!!
                 DeviceCacheStore.default.write(cacheKey, fetched)
                 withContext(Dispatchers.Main) {
+                    studentHeatmapLoadedKey = cacheKey
                     isLoadingHeatmap = false
                     if (studentHeatmap != fetched) {
                         studentHeatmap = fetched
@@ -571,19 +591,22 @@ internal fun AttendanceViewModel.fetchTeacherClassStudents(
     }
     teacherStudentsJob?.cancel()
     val cacheKey = teacherStudentsCacheKey(program, department, semNum, courseId)
-    isLoadingTeacherStudents = teacherStudentsList.isEmpty()
+    val alreadyLoaded = teacherStudentsLoadedKey == cacheKey && teacherStudentsList.isNotEmpty()
     teacherStudentsError = null
     val queryProgram = program.replace("-", ".")
     teacherStudentsJob = viewModelScope.launch(Dispatchers.IO) {
-        if (teacherStudentsList.isEmpty()) {
+        if (!alreadyLoaded) {
             val cached = DeviceCacheStore.default.readList<TeacherStudentSummaryItem>(cacheKey)
-            if (!cached.isNullOrEmpty()) {
+            if (cached != null) {
                 withContext(Dispatchers.Main) {
-                    if (teacherStudentsList.isEmpty()) {
+                    teacherStudentsLoadedKey = cacheKey
+                    if (teacherStudentsList != cached) {
                         teacherStudentsList = cached
-                        isLoadingTeacherStudents = false
                     }
+                    isLoadingTeacherStudents = false
                 }
+            } else if (teacherStudentsList.isEmpty()) {
+                withContext(Dispatchers.Main) { isLoadingTeacherStudents = true }
             }
         }
         try {
@@ -597,6 +620,7 @@ internal fun AttendanceViewModel.fetchTeacherClassStudents(
                 val remote = res.body().orEmpty()
                 DeviceCacheStore.default.write(cacheKey, remote)
                 withContext(Dispatchers.Main) {
+                    teacherStudentsLoadedKey = cacheKey
                     isLoadingTeacherStudents = false
                     if (teacherStudentsList != remote) {
                         teacherStudentsList = remote
@@ -631,7 +655,6 @@ internal fun AttendanceViewModel.fetchTeacherScopedStudentHeatmap(
 ) {
     if (!SessionManager.default.isLoggedIn) return
     teacherStudentHeatmapJob?.cancel()
-    isLoadingTeacherStudentHeatmap = teacherStudentHeatmap == null
     teacherStudentHeatmapError = null
     val tz = TimeZone.getDefault()
     val offsetMinutes = tz.getOffset(System.currentTimeMillis()) / 60_000
@@ -639,16 +662,20 @@ internal fun AttendanceViewModel.fetchTeacherScopedStudentHeatmap(
     val queryProg = teacherStudentsProgram.takeIf { it.isNotBlank() }?.replace("-", ".") ?: student.program
     val queryDept = teacherStudentsDepartment.takeIf { it.isNotBlank() } ?: student.department
     val cacheKey = teacherHeatmapCacheKey(student.studentId, queryProg.orEmpty(), queryDept, semNum, days)
+    val alreadyLoaded = teacherStudentHeatmap != null && teacherHeatmapLoadedKey == cacheKey
     teacherStudentHeatmapJob = viewModelScope.launch(Dispatchers.IO) {
-        if (teacherStudentHeatmap == null) {
+        if (!alreadyLoaded) {
             val cached = DeviceCacheStore.default.readObject<StudentHeatmapResponse>(cacheKey)
             if (cached != null) {
                 withContext(Dispatchers.Main) {
-                    if (teacherStudentHeatmap == null) {
+                    teacherHeatmapLoadedKey = cacheKey
+                    if (teacherStudentHeatmap != cached) {
                         teacherStudentHeatmap = cached
-                        isLoadingTeacherStudentHeatmap = false
                     }
+                    isLoadingTeacherStudentHeatmap = false
                 }
+            } else if (teacherStudentHeatmap == null) {
+                withContext(Dispatchers.Main) { isLoadingTeacherStudentHeatmap = true }
             }
         }
         try {
@@ -665,6 +692,7 @@ internal fun AttendanceViewModel.fetchTeacherScopedStudentHeatmap(
                 val fetched = res.body()!!
                 DeviceCacheStore.default.write(cacheKey, fetched)
                 withContext(Dispatchers.Main) {
+                    teacherHeatmapLoadedKey = cacheKey
                     isLoadingTeacherStudentHeatmap = false
                     if (teacherStudentHeatmap != fetched) {
                         teacherStudentHeatmap = fetched

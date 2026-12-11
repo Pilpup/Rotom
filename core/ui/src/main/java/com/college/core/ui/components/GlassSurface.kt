@@ -311,6 +311,8 @@ fun GlassSurface(
     } else {
         null
     }
+    // Lazy layer activation: untouched cards/list rows allocate zero graphicsLayer RenderNodes.
+    val pressScaleActive = pressProgressState != null && (isPressed || pressProgressState.value > 0.001f)
 
     val unitSpotBrush = if (pressProgressState != null) {
         if (colors.isDark) GlassStaticAssets.pressSpotDark else GlassStaticAssets.pressSpotLight
@@ -349,7 +351,7 @@ fun GlassSurface(
                 }
             )
             .then(
-                if (pressProgressState != null) {
+                if (pressScaleActive && pressProgressState != null) {
                     Modifier.graphicsLayer {
                         val p = pressProgressState.value
                         scaleX = 1f - 0.032f * p
@@ -367,22 +369,27 @@ fun GlassSurface(
                     Modifier
                 }
             )
-            .then(
-                // Root background already renders film grain; only frosted modal overlays add local grain.
-                if (filmGrain && (frosted || backdropBlur)) {
-                    Modifier.drawBehind {
-                        drawRect(brush = GlassStaticAssets.bgNoiseBrush, alpha = filmGrainAlpha.coerceIn(0f, 1f))
-                    }
-                } else {
-                    Modifier
-                }
-            )
             .then(if (fallbackBorder != null) Modifier.border(fallbackBorder, shape) else Modifier)
             .then(
-                if (!usesShaderCap && drawAutoRim) {
+                if (filmGrain || drawAutoRim || pressProgressState != null) {
                     Modifier.drawWithCache {
                         val cornerRadiusPx = sliceCornerRadius.toPx()
-                        val rimOutline = if (sliceEdge == GlassSliceEdge.STANDALONE) {
+                        val sliceMask = sliceMaskForEdge(sliceEdge)
+                        val grainAlpha = if (filmGrain) filmGrainAlpha.coerceIn(0f, 1f) else 0f
+                        val radii = if (usesShaderCap) {
+                            extractGlassCornerRadii(
+                                shape = shape,
+                                widthPx = size.width,
+                                heightPx = size.height,
+                                density = this,
+                                layoutDirection = layoutDirection,
+                                sliceEdge = sliceEdge,
+                                fallbackCornerPx = cornerRadiusPx
+                            )
+                        } else {
+                            null
+                        }
+                        val rimOutline = if (drawAutoRim && !usesShaderCap && sliceEdge == GlassSliceEdge.STANDALONE) {
                             shape.createOutline(size, layoutDirection, this)
                         } else {
                             null
@@ -390,9 +397,52 @@ fun GlassSurface(
                         val bevelScale = if (nested) 0.62f else 1f
                         val strokeMidBevel = Stroke(width = (5.2f * bevelScale).dp.toPx())
                         val strokeCrystalLip = Stroke(width = (1.3f * bevelScale).dp.toPx())
+
                         onDrawWithContent {
+                            if (grainAlpha > 0.001f) {
+                                drawRect(brush = GlassStaticAssets.bgNoiseBrush, alpha = grainAlpha)
+                            }
                             drawContent()
-                            if (rimOutline != null) {
+
+                            val spotAlpha = pressProgressState?.value?.coerceIn(0f, 1f) ?: 0f
+                            if (spotAlpha > 0.005f && unitSpotBrush != null) {
+                                val spotCenter = latchedPress?.lastPressPos ?: Offset(size.width * 0.5f, size.height * 0.5f)
+                                val radius = (minOf(size.width, size.height) * 0.85f + maxOf(size.width, size.height) * 0.25f) *
+                                    (0.72f + 0.32f * spotAlpha)
+                                if (radius > 1f) {
+                                    withTransform({
+                                        translate(left = spotCenter.x, top = spotCenter.y)
+                                        scale(scaleX = radius, scaleY = radius, pivot = Offset.Zero)
+                                    }) {
+                                        drawCircle(
+                                            brush = unitSpotBrush,
+                                            radius = 1f,
+                                            center = Offset.Zero,
+                                            alpha = spotAlpha
+                                        )
+                                    }
+                                }
+                            }
+
+                            if (usesShaderCap && capShader != null && radii != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                if (orbReactive && engine != null) {
+                                    // Subscribe to 16.5 Hz idle cadence (automatically paused during scroll).
+                                    engine.orbRimTick
+                                }
+                                capShader.draw(
+                                    drawScope = this,
+                                    radii = radii,
+                                    sliceMask = sliceMask,
+                                    nested = nested,
+                                    isDark = colors.isDark,
+                                    borderless = borderless,
+                                    orbReactive = orbReactive,
+                                    engine = engine,
+                                    orbColorsRgb = paletteAssets.orbColorsRgb,
+                                    cardOriginX = cardOrigin.x,
+                                    cardOriginY = cardOrigin.y
+                                )
+                            } else if (rimOutline != null) {
                                 drawOutline(rimOutline, brush = sliceContinuousRimBrush, alpha = 0.16f, style = strokeMidBevel)
                                 drawOutline(rimOutline, brush = sliceContinuousRimBrush, alpha = 0.80f, style = strokeCrystalLip)
                             } else if (sliceRimCache != null) {
@@ -420,82 +470,19 @@ fun GlassSurface(
         if (pressProgressState != null) {
             Box(
                 propagateMinConstraints = true,
-                modifier = Modifier.graphicsLayer {
-                    val s = 1f + 0.032f * pressProgressState.value
-                    scaleX = s
-                    scaleY = s
+                modifier = if (pressScaleActive) {
+                    Modifier.graphicsLayer {
+                        val s = 1f + 0.032f * pressProgressState.value
+                        scaleX = s
+                        scaleY = s
+                    }
+                } else {
+                    Modifier
                 },
                 content = content
             )
         } else {
             content()
-        }
-
-        // Isolate live orb-reactive rim & press highlight in its own RenderNode so card text/icons never re-record.
-        if (usesShaderCap || pressProgressState != null) {
-            Box(
-                modifier = Modifier
-                    .matchParentSize()
-                    .graphicsLayer()
-                    .drawWithCache {
-                        val cornerRadiusPx = sliceCornerRadius.toPx()
-                        val sliceMask = sliceMaskForEdge(sliceEdge)
-                        val radii = if (usesShaderCap) {
-                            extractGlassCornerRadii(
-                                shape = shape,
-                                widthPx = size.width,
-                                heightPx = size.height,
-                                density = this,
-                                layoutDirection = layoutDirection,
-                                sliceEdge = sliceEdge,
-                                fallbackCornerPx = cornerRadiusPx
-                            )
-                        } else {
-                            null
-                        }
-                        onDrawBehind {
-                            val spotAlpha = pressProgressState?.value?.coerceIn(0f, 1f) ?: 0f
-                            if (spotAlpha > 0.005f && unitSpotBrush != null) {
-                                val spotCenter = latchedPress?.lastPressPos ?: Offset(size.width * 0.5f, size.height * 0.5f)
-                                val radius = (minOf(size.width, size.height) * 0.85f + maxOf(size.width, size.height) * 0.25f) *
-                                    (0.72f + 0.32f * spotAlpha)
-                                if (radius > 1f) {
-                                    withTransform({
-                                        translate(left = spotCenter.x, top = spotCenter.y)
-                                        scale(scaleX = radius, scaleY = radius, pivot = Offset.Zero)
-                                    }) {
-                                        drawCircle(
-                                            brush = unitSpotBrush,
-                                            radius = 1f,
-                                            center = Offset.Zero,
-                                            alpha = spotAlpha
-                                        )
-                                    }
-                                }
-                            }
-
-                            if (usesShaderCap && capShader != null && radii != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                                if (orbReactive && engine != null) {
-                                    engine.flow
-                                    engine.sway
-                                }
-                                capShader.draw(
-                                    drawScope = this,
-                                    radii = radii,
-                                    sliceMask = sliceMask,
-                                    nested = nested,
-                                    isDark = colors.isDark,
-                                    borderless = borderless,
-                                    orbReactive = orbReactive,
-                                    engine = engine,
-                                    orbColorsRgb = paletteAssets.orbColorsRgb,
-                                    cardOriginX = cardOrigin.x,
-                                    cardOriginY = cardOrigin.y
-                                )
-                            }
-                        }
-                    }
-            )
         }
     }
 }

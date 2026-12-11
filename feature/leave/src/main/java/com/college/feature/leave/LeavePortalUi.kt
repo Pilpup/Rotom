@@ -75,6 +75,7 @@ import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -99,6 +100,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
@@ -133,6 +135,7 @@ import com.college.core.ui.components.MinimalGlassDatePickerPopup
 import com.college.core.ui.components.SemesterEndedIsland
 import com.college.core.ui.components.formatDepartmentName
 import com.college.core.ui.components.glassButtonTransition
+import com.college.core.ui.components.glassStatusAccent
 import com.college.core.ui.components.profileAccentColor
 import com.college.core.ui.theme.AppTheme
 import com.college.feature.leave.network.LeaveApplicationResponse
@@ -1062,7 +1065,7 @@ internal fun LeaveHistoryTracker(
 
             if (showSkeleton) {
                 val skeletonTransition = rememberInfiniteTransition(label = "leave_skeleton")
-                val skeletonAlpha by skeletonTransition.animateFloat(
+                val skeletonAlphaState = skeletonTransition.animateFloat(
                     initialValue = 0.30f,
                     targetValue = 0.65f,
                     animationSpec = infiniteRepeatable(
@@ -1073,7 +1076,7 @@ internal fun LeaveHistoryTracker(
                 )
                 repeat(3) {
                     Spacer(modifier = Modifier.height(10.dp))
-                    LeaveSkeletonCard(alpha = skeletonAlpha)
+                    LeaveSkeletonCard(alphaState = skeletonAlphaState)
                 }
             } else {
                 renderedItems.forEach { app ->
@@ -1290,26 +1293,7 @@ internal fun LeaveHistoryCardContent(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .drawBehind {
-                    if (size.width <= 0f || size.height <= 0f) return@drawBehind
-                    drawRect(color = statusAccent.copy(alpha = 0.045f))
-                    withTransform({
-                        translate(left = size.width * 0.90f, top = size.height * 0.50f)
-                        scale(scaleX = size.width * 0.78f, scaleY = size.height * 1.25f, pivot = Offset.Zero)
-                    }) {
-                        drawCircle(
-                            brush = Brush.radialGradient(
-                                0.00f to statusAccent.copy(alpha = 0.34f),
-                                0.55f to statusAccent.copy(alpha = 0.14f),
-                                1.00f to Color.Transparent,
-                                center = Offset.Zero,
-                                radius = 1f
-                            ),
-                            radius = 1f,
-                            center = Offset.Zero
-                        )
-                    }
-                }
+                .glassStatusAccent(statusAccent)
                 .padding(16.dp)
         ) {
             // Header: date range with status badge and expand chevron
@@ -1433,26 +1417,7 @@ internal fun LeaveHistoryCardContent(
                                 Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .drawBehind {
-                                            if (size.width <= 0f || size.height <= 0f) return@drawBehind
-                                            drawRect(color = danger.copy(alpha = 0.045f))
-                                            withTransform({
-                                                translate(left = size.width * 0.90f, top = size.height * 0.50f)
-                                                scale(scaleX = size.width * 0.78f, scaleY = size.height * 1.25f, pivot = Offset.Zero)
-                                            }) {
-                                                drawCircle(
-                                                    brush = Brush.radialGradient(
-                                                        0.00f to danger.copy(alpha = 0.34f),
-                                                        0.55f to danger.copy(alpha = 0.14f),
-                                                        1.00f to Color.Transparent,
-                                                        center = Offset.Zero,
-                                                        radius = 1f
-                                                    ),
-                                                    radius = 1f,
-                                                    center = Offset.Zero
-                                                )
-                                            }
-                                        }
+                                        .glassStatusAccent(danger)
                                         .padding(12.dp),
                                     verticalArrangement = Arrangement.spacedBy(4.dp),
                                     content = feedbackContent
@@ -1499,7 +1464,7 @@ internal fun LeaveStatusBadge(status: String) {
 
 // Pulsing glassy placeholder card shown while history loads
 @Composable
-private fun LeaveSkeletonCard(alpha: Float) {
+private fun LeaveSkeletonCard(alphaState: State<Float>) {
     GlassSurface(
         shape = RoundedCornerShape(28.dp),
         modifier = Modifier.fillMaxWidth()
@@ -1509,21 +1474,21 @@ private fun LeaveSkeletonCard(alpha: Float) {
                 modifier = Modifier
                     .fillMaxWidth(0.5f)
                     .height(14.dp)
-                    .alpha(alpha)
+                    .graphicsLayer { alpha = alphaState.value }
                     .background(AppTheme.colors.textSecondary.copy(alpha = 0.25f), RoundedCornerShape(7.dp))
             )
             Box(
                 modifier = Modifier
                     .fillMaxWidth(0.8f)
                     .height(12.dp)
-                    .alpha(alpha)
+                    .graphicsLayer { alpha = alphaState.value }
                     .background(AppTheme.colors.textSecondary.copy(alpha = 0.18f), RoundedCornerShape(6.dp))
             )
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(12.dp)
-                    .alpha(alpha)
+                    .graphicsLayer { alpha = alphaState.value }
                     .background(AppTheme.colors.textSecondary.copy(alpha = 0.14f), RoundedCornerShape(6.dp))
             )
         }

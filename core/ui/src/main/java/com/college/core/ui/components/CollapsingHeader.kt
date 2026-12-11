@@ -14,9 +14,11 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -44,11 +46,15 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollDispatcher
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
@@ -414,14 +420,7 @@ fun CollapsingHeaderScaffold(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            IconButton(onClick = onBack) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                    contentDescription = "Back",
-                    tint = AppTheme.colors.textPrimary,
-                    modifier = Modifier.size(24.dp)
-                )
-            }
+            AnimatedBackButton(onClick = onBack)
 
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -434,11 +433,109 @@ fun CollapsingHeaderScaffold(
 }
 
 /**
- * Retained no-op modifier for binary/source compatibility across scroll containers.
- * Root edge vignettes in [MainActivity] already provide top/bottom ambient occlusion
- * without allocating a full-viewport [CompositingStrategy.Offscreen] FBO per list.
+ * Tactile back navigation button that nudges the arrow leftward when pressed/clicked.
+ */
+@Composable
+fun AnimatedBackButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    iconSize: Dp = 24.dp,
+    tint: Color = AppTheme.colors.textPrimary
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by rememberLatchedPressedState(interactionSource, minPressMs = 120L)
+    val progressState = animateFloatAsState(
+        targetValue = if (isPressed && enabled) 1f else 0f,
+        animationSpec = OneUiPressSpring,
+        label = "back_arrow_nudge"
+    )
+    val travelPx = with(LocalDensity.current) { 6.dp.toPx() }
+
+    IconButton(
+        onClick = onClick,
+        enabled = enabled,
+        interactionSource = interactionSource,
+        modifier = modifier
+    ) {
+        Icon(
+            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+            contentDescription = "Back",
+            tint = tint,
+            modifier = Modifier
+                .size(iconSize)
+                .graphicsLayer {
+                    val p = progressState.value
+                    if (p > 0.001f) {
+                        translationX = -travelPx * p
+                        val s = 1f - 0.08f * p
+                        scaleX = s
+                        scaleY = s
+                    }
+                }
+        )
+    }
+}
+
+/**
+ * Cached edge-only alpha-destination fade along top and bottom boundaries of a scroll viewport:
+ * the unmasked middle renders straight to the framebuffer with zero offscreen FBO overhead,
+ * isolating DstIn offscreen layers strictly to the narrow top/bottom crop strips.
  */
 fun Modifier.verticalEdgeFade(
     topEdgeHeight: Dp = 18.dp,
     bottomEdgeHeight: Dp = 44.dp
-): Modifier = this
+): Modifier = this.drawWithCache {
+    val topPx = topEdgeHeight.toPx().coerceAtMost(size.height * 0.45f)
+    val topBrush = if (topPx > 0.5f) {
+        Brush.verticalGradient(
+            0.0f to Color.Transparent,
+            0.45f to Color.Black.copy(alpha = 0.45f),
+            0.82f to Color.Black.copy(alpha = 0.90f),
+            1.0f to Color.Black,
+            startY = 0f,
+            endY = topPx
+        )
+    } else null
+    val topSize = Size(size.width, topPx)
+
+    val bottomPx = bottomEdgeHeight.toPx().coerceAtMost(size.height * 0.45f)
+    val bottomStartY = (size.height - bottomPx).coerceAtLeast(topPx)
+    val bottomBrush = if (bottomPx > 0.5f) {
+        Brush.verticalGradient(
+            0.0f to Color.Black,
+            0.32f to Color.Black.copy(alpha = 0.72f),
+            0.68f to Color.Black.copy(alpha = 0.24f),
+            1.0f to Color.Transparent,
+            startY = bottomStartY,
+            endY = size.height
+        )
+    } else null
+    val bottomTopLeft = Offset(0f, bottomStartY)
+    val bottomSize = Size(size.width, size.height - bottomStartY)
+
+    onDrawWithContent {
+        val w = size.width
+        val h = size.height
+        val midTop = if (topBrush != null) topPx else 0f
+        val midBottom = if (bottomBrush != null) bottomStartY else h
+        if (midBottom > midTop) {
+            clipRect(left = 0f, top = midTop, right = w, bottom = midBottom) {
+                this@onDrawWithContent.drawContent()
+            }
+        }
+        val nativeCanvas = drawContext.canvas.nativeCanvas
+        if (topBrush != null) {
+            val savedTop = nativeCanvas.saveLayer(0f, 0f, w, topPx, null)
+            this@onDrawWithContent.drawContent()
+            drawRect(brush = topBrush, topLeft = Offset.Zero, size = topSize, blendMode = BlendMode.DstIn)
+            nativeCanvas.restoreToCount(savedTop)
+        }
+        if (bottomBrush != null && bottomSize.height > 0.5f) {
+            val savedBot = nativeCanvas.saveLayer(0f, bottomStartY, w, h, null)
+            this@onDrawWithContent.drawContent()
+            drawRect(brush = bottomBrush, topLeft = bottomTopLeft, size = bottomSize, blendMode = BlendMode.DstIn)
+            nativeCanvas.restoreToCount(savedBot)
+        }
+    }
+}

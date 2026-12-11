@@ -367,4 +367,16 @@ data class SavedStudentList(
     }
 }
 
+data class GraphEngineSwitchRequest(
+    @SerializedName("version") val version: String? = null
+)
+
+@Immutable
+data class GraphEngineStatusResponse(
+    @SerializedName("active_version") val activeVersion: String,
+    @SerializedName("configured_version") val configuredVersion: String,
+    @SerializedName("runtime_override") val runtimeOverride: String? = null,
+    @SerializedName("available_versions") val availableVersions: List<String> = emptyList()
+)
+
 

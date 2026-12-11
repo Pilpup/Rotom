@@ -546,11 +546,13 @@ app.include_router(leave.router, prefix=settings.API_V1_STR)
 @app.get("/health", tags=["System"])
 async def health_check():
     from app.services.face_engine import face_registry
+    from app.services.graph_engine import get_graph_engine_version
 
     return {
         "status": "ok",
         "env": settings.APP_ENV,
         "face_head": face_registry.engine.head,
         "face_dim": face_registry.engine.embed_dim,
+        "graph_engine": get_graph_engine_version(),
     }
 

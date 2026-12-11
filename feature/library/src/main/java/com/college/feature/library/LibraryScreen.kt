@@ -63,7 +63,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -93,11 +92,11 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.college.core.ui.components.AppCardGroup
 import com.college.core.ui.components.GlassDivider
 import com.college.core.ui.components.GlassGlowButton
+import com.college.core.ui.components.GlassJewelBadge
 import com.college.core.ui.components.GlassSurface
-import com.college.core.ui.components.LocalFrostedBackdropController
 import com.college.core.ui.components.OneUiPressSpring
-import com.college.core.ui.components.recordFrostedScrollBackdrop
 import com.college.core.ui.components.glassButtonTransition
+import com.college.core.ui.components.pauseBackgroundWhileScrolling
 import com.college.core.ui.components.profileAccentColor
 import com.college.core.ui.components.rememberLatchedPressedState
 import com.college.core.ui.components.AppDivider
@@ -216,11 +215,17 @@ fun LibraryScreen(
 
             Box {
                 IconButton(onClick = { toolsMenuExpanded = true }) {
-                    Icon(
-                        imageVector = Icons.Default.MoreVert,
-                        contentDescription = "Tools",
-                        tint = AppTheme.colors.textSecondary
-                    )
+                    GlassJewelBadge(
+                        accent = profileAccentColor(),
+                        size = 34.dp
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.MoreVert,
+                            contentDescription = "Tools",
+                            tint = AppTheme.colors.textSecondary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
                 }
                 if (toolsMenuExpanded) {
                     val density = LocalDensity.current
@@ -296,11 +301,9 @@ fun LibraryScreen(
 
         @Composable
         fun LibraryBodyColumn(topSpacerHeight: Dp) {
-            val frostedCtrl = LocalFrostedBackdropController.current
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .recordFrostedScrollBackdrop(frostedCtrl)
                     .padding(horizontal = 16.dp)
                     .imePadding()
             ) {
@@ -526,18 +529,13 @@ private fun CatalogueTabContent(
     viewModel: LibraryViewModel
 ) {
     val books = viewModel.filteredBooks
-    val frostedCtrl = LocalFrostedBackdropController.current
     val catalogueListState = rememberLazyListState()
-    LaunchedEffect(catalogueListState, frostedCtrl) {
-        if (frostedCtrl == null) return@LaunchedEffect
-        snapshotFlow { catalogueListState.firstVisibleItemIndex to catalogueListState.firstVisibleItemScrollOffset }.collect {
-            frostedCtrl.notifyScrollChanged()
-        }
-    }
 
     LazyColumn(
         state = catalogueListState,
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier
+            .fillMaxSize()
+            .pauseBackgroundWhileScrolling(catalogueListState),
         contentPadding = PaddingValues(top = 18.dp, bottom = 84.dp)
     ) {
         if (books.isEmpty()) {
@@ -606,9 +604,13 @@ private fun StaffInventoryTabContent(
     onEdit: (Book) -> Unit
 ) {
     val books = LibraryCatalogStore.books
+    val inventoryListState = rememberLazyListState()
 
     LazyColumn(
-        modifier = Modifier.fillMaxSize(),
+        state = inventoryListState,
+        modifier = Modifier
+            .fillMaxSize()
+            .pauseBackgroundWhileScrolling(inventoryListState),
         contentPadding = PaddingValues(top = 18.dp, bottom = 84.dp)
     ) {
         item(key = "inventory_stats") {
@@ -911,50 +913,38 @@ private fun BookRow(
 ) {
     val view = LocalView.current
     val colors = AppTheme.colors
-    val badgeAccent = if (book.availableCopies > 0) colors.featureLibrary else colors.accentOrange
+    val availabilityColor = if (book.availableCopies > 0) colors.successGreen else colors.accentOrange
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .padding(16.dp)
     ) {
-        // Top Row: Glassy copies badge on left, dynamic full Title & Author in middle, Chevron on right
+        // Top Row: Translucent glass copies circle aligned with title start, green/orange count text inside.
         Row(
             modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
+            verticalAlignment = Alignment.Top,
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            GlassSurface(
-                shape = CircleShape,
-                nested = true,
-                modifier = Modifier
-                    .size(40.dp)
-                    .graphicsLayer {
-                        scaleX = badgeScale
-                        scaleY = badgeScale
-                    }
-            ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .drawBehind {
-                            drawCircle(color = Color.White.copy(alpha = if (colors.isDark) 0.05f else 0.34f))
-                            drawCircle(
-                                brush = Brush.verticalGradient(
-                                    0.0f to Color.White.copy(alpha = if (colors.isDark) 0.16f else 0.38f),
-                                    0.48f to Color.Transparent
-                                )
-                            )
-                        },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = "${book.availableCopies}",
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = badgeAccent
-                    )
+            val badgeMod = if (badgeScale != 1f) {
+                Modifier.graphicsLayer {
+                    scaleX = badgeScale
+                    scaleY = badgeScale
                 }
+            } else {
+                Modifier
+            }
+            GlassJewelBadge(
+                accent = Color.Transparent,
+                size = 40.dp,
+                modifier = badgeMod
+            ) {
+                Text(
+                    text = "${book.availableCopies}",
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = availabilityColor
+                )
             }
 
             // Title & Author (dynamic height fitting full name and author cleanly)
@@ -980,7 +970,9 @@ private fun BookRow(
                 imageVector = if (expanded) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown,
                 contentDescription = if (expanded) "Collapse details" else "Expand details",
                 tint = colors.textSecondary,
-                modifier = Modifier.size(20.dp)
+                modifier = Modifier
+                    .align(Alignment.CenterVertically)
+                    .size(20.dp)
             )
         }
 

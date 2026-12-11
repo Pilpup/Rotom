@@ -4530,7 +4530,8 @@ def test_federation_floor_blocks_chained_merge_below_live_floor():
             lst.append(f"b{i - 4}")
         reports[u] = lst
 
-    results = audit_classroom_mesh(reports, total_enrolled=len(reports))
+    # Pin to v3.1 (tests v3.1 Rule-4 4-node federation; v4.2 intentionally blocks <=4 clusters).
+    results = audit_classroom_mesh(reports, total_enrolled=len(reports), engine_version="3.1")
     out = {r["ble_device_id"]: r for r in results}
 
     # A∪B still federates (floor max(4, ceil(1.2)) = 4, 4 senders & 4 targets both ways).
@@ -4644,7 +4645,8 @@ def test_graph_uses_strongest_first_prefix_and_bridge_attribution():
         "B_JOIN": ["B1", "B2", "Z1", "Z2", "Z3", "Z4"],  # len=6 -> t=3, m=2 (B1,B2), needs 1 bridge witness
         "Z1": [], "Z2": [], "Z3": [], "Z4": [],
     }
-    res2 = {r["ble_device_id"]: r for r in audit_classroom_mesh(reports2)}
+    # Pin bridge attribution check to v3.1 (v4.2 promotes B_JOIN directly via core embedding).
+    res2 = {r["ble_device_id"]: r for r in audit_classroom_mesh(reports2, engine_version="3.1")}
     assert res2["B_JOIN"]["status"] == VERIFIED
     assert res2["B_JOIN"]["verification_method"] == "BRIDGE_CONNECTION"
     assert res2["B_JOIN"]["bridge_device_id"] == "B2"
@@ -6112,5 +6114,138 @@ async def test_finalize_session_error_paths_do_not_unbound_local():
     finally:
         app.dependency_overrides.pop(get_db, None)
         await test_engine.dispose()
+
+
+@pytest.mark.anyio
+async def test_graph_engine_version_switching_and_health_probe(monkeypatch):
+    from httpx import ASGITransport, AsyncClient
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+
+    from app.config import settings
+    from app.database import get_db
+    from app.models.attendance import Base
+    from app.services.graph_engine import (
+        get_graph_engine_version,
+        set_graph_engine_version,
+    )
+
+    test_engine = create_async_engine("sqlite+aiosqlite:///:memory:", echo=False)
+    async with test_engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    db_fac = async_sessionmaker(test_engine, class_=AsyncSession, expire_on_commit=False)
+
+    async def override_get_db():
+        async with db_fac() as s:
+            yield s
+
+    app.dependency_overrides[get_db] = override_get_db
+    monkeypatch.setattr(settings, "ADMIN_API_KEY", "test-graph-switch-key")
+    set_graph_engine_version(None)
+    try:
+        assert get_graph_engine_version() == "4.2"
+        with pytest.raises(ValueError):
+            set_graph_engine_version("9.9")
+
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            tok_teacher = await _register_test_teacher(client, db_fac, "Prof Switch", "sw.teacher@univ.edu")
+            tok_student = await _register_roll_student(client, db_fac, "Stud Switch", "sw.student@univ.edu", "22SW001")
+
+            h1 = await client.get("/health")
+            assert h1.status_code == 200
+            assert h1.json()["graph_engine"] == "4.2"
+
+            # Unauthenticated & student calls rejected
+            assert (await client.put("/api/v1/attendance/graph-engine", json={"version": "3.1"})).status_code == 401
+            assert (
+                await client.put(
+                    "/api/v1/attendance/graph-engine",
+                    headers={"Authorization": f"Bearer {tok_student}"},
+                    json={"version": "3.1"},
+                )
+            ).status_code == 403
+
+            # Live switch via X-Admin-Key -> 3.1
+            sw1 = await client.put(
+                "/api/v1/attendance/graph-engine",
+                headers={"X-Admin-Key": "test-graph-switch-key"},
+                json={"version": "3.1"},
+            )
+            assert sw1.status_code == 200, sw1.text
+            assert sw1.json()["active_version"] == "3.1"
+            assert sw1.json()["runtime_override"] == "3.1"
+            assert (await client.get("/health")).json()["graph_engine"] == "3.1"
+
+            # Teacher can inspect and switch back to default ('4.2')
+            g = await client.get(
+                "/api/v1/attendance/graph-engine",
+                headers={"Authorization": f"Bearer {tok_teacher}"},
+            )
+            assert g.status_code == 200
+            assert g.json()["active_version"] == "3.1"
+
+            sw2 = await client.put(
+                "/api/v1/attendance/graph-engine",
+                headers={"Authorization": f"Bearer {tok_teacher}"},
+                json={"version": "default"},
+            )
+            assert sw2.status_code == 200
+            assert sw2.json()["active_version"] == "4.2"
+            assert sw2.json()["runtime_override"] is None
+
+            bad = await client.put(
+                "/api/v1/attendance/graph-engine",
+                headers={"X-Admin-Key": "test-graph-switch-key"},
+                json={"version": "2.0"},
+            )
+            assert bad.status_code == 400
+    finally:
+        set_graph_engine_version(None)
+        app.dependency_overrides.pop(get_db, None)
+        await test_engine.dispose()
+
+
+def test_graph_v4_blocks_window_clique_and_telegram_relay():
+    from app.services.graph_engine import UNVERIFIED, VERIFIED, audit_classroom_mesh
+
+    # 30-student classroom clique + 4 window spoofers leaking 1 mutual triangle through C00.
+    # In v3.1 that single leaked triangle drags all 4 spoofers into VERIFIED; v4.2 blocks them.
+    cls = [f"C{i:02d}" for i in range(30)]
+    wins = ["W1", "W2", "W3", "W4"]
+    reports = {u: [v for v in cls if v != u] for u in cls}
+    reports["C00"].extend(["W1", "W2"])
+    for w in wins:
+        peers = [x for x in wins if x != w] + (["C00"] if w in ("W1", "W2") else [])
+        if w == "W4":
+            peers += cls[:20]
+        reports[w] = peers
+
+    res_v4 = {r["ble_device_id"]: r for r in audit_classroom_mesh(reports, engine_version="4.2")}
+    for c in cls:
+        assert res_v4[c]["status"] == VERIFIED, c
+    for w in wins:
+        assert res_v4[w]["status"] == UNVERIFIED, (w, res_v4[w])
+
+
+def test_graph_v4_rescues_weak_tx_and_daily_small_desk_tests():
+    from app.services.graph_engine import VERIFIED, audit_classroom_mesh
+
+    # Weak-TX honest student inside 20-student room: heard by 4 peers (in_c=4) and hears 6 (out_c=6),
+    # with zero mutual edges (mut_c=0). v4.2 verifies via asymmetric incoming core support.
+    cls = [f"C{i:02d}" for i in range(20)]
+    reports = {u: [v for v in cls if v != u] for u in cls}
+    for i in range(4):
+        reports[f"C{i:02d}"].append("WEAK_TX")
+    reports["WEAK_TX"] = cls[:6]
+    res = {r["ble_device_id"]: r for r in audit_classroom_mesh(reports, engine_version="4.2")}
+    assert res["WEAK_TX"]["status"] == VERIFIED
+
+    # Daily 3-phone with 1-way drop and 4-phone square (no diagonal) must verify in v4.2.
+    res3 = audit_classroom_mesh({"A": ["B"], "B": ["A", "C"], "C": ["A", "B"]}, engine_version="4.2")
+    assert all(r["status"] == VERIFIED for r in res3)
+    res4 = audit_classroom_mesh(
+        {"A": ["B", "D"], "B": ["A", "C"], "C": ["B", "D"], "D": ["A", "C"]},
+        engine_version="4.2",
+    )
+    assert all(r["status"] == VERIFIED for r in res4)
 
 

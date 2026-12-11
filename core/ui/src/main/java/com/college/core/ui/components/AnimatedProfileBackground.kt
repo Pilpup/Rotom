@@ -13,6 +13,7 @@ import android.provider.Settings
 import android.view.Surface
 import android.view.WindowManager
 import androidx.annotation.RequiresApi
+import androidx.compose.foundation.gestures.ScrollableState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
@@ -24,8 +25,10 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Color
@@ -59,7 +62,7 @@ import kotlin.math.sqrt
 // Per-frame blob geometry (center, invHalfExt, alpha) is precomputed on CPU once per frame
 // so the GPU fragment shader evaluates zero trig/sqrt/division per pixel.
 private const val LIQUID_MESH_AGSL = """
-uniform float2 uSize;
+uniform float2 uInvSize;
 uniform float4 uBgColor;
 uniform float4 uScrimColor;
 uniform float4 uC0;
@@ -75,56 +78,55 @@ uniform float4 uB4;
 uniform float4 uBAlpha03;
 uniform float uBAlpha4;
 
-float hash12(float2 p) {
+half hash12h(float2 p) {
     float3 p3 = fract(float3(p.xyx) * 0.1031);
     p3 += dot(p3, p3.yzx + 33.33);
-    return fract((p3.x + p3.y) * p3.z);
+    return half(fract((p3.x + p3.y) * p3.z));
 }
 
 half3 blendBlob(
     half3 col,
     float2 fragCoord,
     float4 blobGeom,
-    float alphaMul,
+    half alphaMul,
     half3 blobColor
 ) {
     float2 d = (fragCoord - blobGeom.xy) * blobGeom.zw;
-    float r2 = dot(d, d);
-    if (r2 >= 1.0) return col;
+    half r2 = half(dot(d, d));
+    if (r2 >= half(1.0)) return col;
 
-    // Smooth C2 algebraic Gaussian bell (zero per-pixel exp/sqrt/smoothstep).
-    float t = 1.0 - r2;
-    half shape = half(0.92 * t * t * t);
-    half3 srcPremul = blobColor * (half(alphaMul) * shape);
+    // Smooth C2 algebraic Gaussian bell in FP16 for 2x Adreno ALU throughput.
+    half t = half(1.0) - r2;
+    half shape = half(0.92) * t * t * t;
+    half3 srcPremul = blobColor * (alphaMul * shape);
     return srcPremul + col * (half3(1.0) - srcPremul);
 }
 
 half4 main(float2 fragCoord) {
-    float2 res = max(uSize, float2(1.0, 1.0));
-    float vGrad = clamp(fragCoord.y / res.y, 0.0, 1.0);
+    half vGrad = half(clamp(fragCoord.y * uInvSize.y, 0.0, 1.0));
 
     half3 bg = half3(uBgColor.rgb);
     half3 baseTop = mix(bg, half3(uC0.rgb), half(0.17));
     half3 baseMid = mix(bg, half3(uC2.rgb), half(0.12));
     half3 baseBot = mix(bg, half3(uC1.rgb), half(0.15));
-    half3 col = (vGrad < 0.5)
-        ? mix(baseTop, baseMid, half(vGrad * 2.0))
-        : mix(baseMid, baseBot, half((vGrad - 0.5) * 2.0));
+    half3 col = (vGrad < half(0.5))
+        ? mix(baseTop, baseMid, vGrad * half(2.0))
+        : mix(baseMid, baseBot, (vGrad - half(0.5)) * half(2.0));
 
-    col = blendBlob(col, fragCoord, uB0, uBAlpha03.x, half3(uC0.rgb));
-    col = blendBlob(col, fragCoord, uB1, uBAlpha03.y, half3(uC1.rgb));
-    col = blendBlob(col, fragCoord, uB2, uBAlpha03.z, half3(uC2.rgb));
-    col = blendBlob(col, fragCoord, uB3, uBAlpha03.w, half3(uC3.rgb));
-    col = blendBlob(col, fragCoord, uB4, uBAlpha4, half3(uC4.rgb));
+    col = blendBlob(col, fragCoord, uB0, half(uBAlpha03.x), half3(uC0.rgb));
+    col = blendBlob(col, fragCoord, uB1, half(uBAlpha03.y), half3(uC1.rgb));
+    col = blendBlob(col, fragCoord, uB2, half(uBAlpha03.z), half3(uC2.rgb));
+    col = blendBlob(col, fragCoord, uB3, half(uBAlpha03.w), half3(uC3.rgb));
+    col = blendBlob(col, fragCoord, uB4, half(uBAlpha4), half3(uC4.rgb));
 
-    half scrimAlpha = (vGrad < 0.35)
-        ? half(mix(0.88, 0.0, vGrad / 0.35))
-        : half(mix(0.0, 0.72, (vGrad - 0.35) / 0.65));
+    half scrimAlpha = (vGrad < half(0.35))
+        ? mix(half(0.88), half(0.0), vGrad * half(2.8571))
+        : mix(half(0.0), half(0.72), (vGrad - half(0.35)) * half(1.5385));
     col = mix(col, half3(uScrimColor.rgb), scrimAlpha);
 
     // Single-hash procedural dither + film grain removes 8-bit OLED radial banding in one ALU op.
-    float dither = (hash12(fragCoord) - 0.5) * (6.2 / 255.0);
-    return half4(clamp(col + half3(half(dither)), half3(0.0), half3(1.0)), 1.0);
+    half dither = (hash12h(fragCoord) - half(0.5)) * half(6.2 / 255.0);
+    return half4(clamp(col + half3(dither), half3(0.0), half3(1.0)), half(1.0));
 }
 """
 
@@ -185,7 +187,7 @@ private class LiquidMeshRenderer {
         val h = drawScope.size.height
         if (w <= 0f || h <= 0f || orbColorsRgb.size < 15) return
 
-        active.setFloatUniform("uSize", w, h)
+        active.setFloatUniform("uInvSize", 1f / w, 1f / h)
         if (lastOrbColorsRgb !== orbColorsRgb) {
             lastOrbColorsRgb = orbColorsRgb
             active.setFloatUniform("uBgColor", bgRgb[0], bgRgb[1], bgRgb[2], 1f)
@@ -238,7 +240,7 @@ private class LiquidMeshRenderer {
 
 // Strong low-pass: ~3 s to settle. Slow enough that spinning the phone does
 // not make the nodes juggle.
-private const val TILT_SMOOTHING = 0.02f
+private const val TILT_SMOOTHING = 0.08f
 private const val BG_FRAME_INTERVAL_MS = 30L // ~33 fps background mesh cadence
 
 // Gravity direction in screen space, sampled at UI rate. TYPE_GRAVITY is a
@@ -261,9 +263,16 @@ private class TiltTracker(context: Context) {
 
     private val listener = object : SensorEventListener {
         override fun onSensorChanged(event: SensorEvent) {
-            vector[0] = TILT_SMOOTHING * event.values[0] + (1f - TILT_SMOOTHING) * vector[0]
-            vector[1] = TILT_SMOOTHING * event.values[1] + (1f - TILT_SMOOTHING) * vector[1]
-            ready = true
+            // Seed directly on the first sensor reading instead of blending from [0, 0]
+            // so initial gravity direction never starts near zero and snaps later.
+            if (!ready) {
+                vector[0] = event.values[0]
+                vector[1] = event.values[1]
+                ready = true
+            } else {
+                vector[0] = TILT_SMOOTHING * event.values[0] + (1f - TILT_SMOOTHING) * vector[0]
+                vector[1] = TILT_SMOOTHING * event.values[1] + (1f - TILT_SMOOTHING) * vector[1]
+            }
             publish()
         }
 
@@ -328,6 +337,22 @@ class BackgroundEngine {
     var screenHeight by mutableFloatStateOf(0f)
     // ~10 Hz signal for idle backdrop-blur consumers so static pills do not invalidate at 33 Hz.
     var blurPulseTick by mutableIntStateOf(0)
+    // ~16.5 Hz signal for dynamic orb-reactive glass rims (paused cleanly during active scroll).
+    var orbRimTick by mutableIntStateOf(0)
+
+    internal var swayElapsedMs: Long = (0.25f * 33_000f).toLong()
+    internal var breathElapsedMs: Long = (0.10f * 31_000f).toLong()
+
+    @Volatile
+    internal var activeScrollCount: Int = 0
+
+    internal fun pushScrollActive() {
+        activeScrollCount += 1
+    }
+
+    internal fun popScrollActive() {
+        if (activeScrollCount > 0) activeScrollCount -= 1
+    }
 
     // Pre-allocated orb coordinates (x0,y0..x4,y4) & scrim-attenuated weights updated at 33fps.
     val orbCentersXY = FloatArray(10)
@@ -378,6 +403,50 @@ class BackgroundEngine {
 }
 
 val LocalBackgroundEngine = staticCompositionLocalOf<BackgroundEngine?> { null }
+
+/**
+ * Suspends background orb mesh & dynamic glass edge ticks for the brief duration of an active
+ * swipe/fling so 100% of CPU and GPU frame budget serves 120 Hz scrolling with zero contention.
+ */
+fun Modifier.pauseBackgroundWhileScrolling(scrollableState: ScrollableState): Modifier = composed {
+    val engine = LocalBackgroundEngine.current
+    if (engine != null) {
+        LaunchedEffect(engine, scrollableState) {
+            var isHeld = false
+            try {
+                snapshotFlow { scrollableState.isScrollInProgress }.collect { scrolling ->
+                    if (scrolling && !isHeld) {
+                        isHeld = true
+                        engine.pushScrollActive()
+                    } else if (!scrolling && isHeld) {
+                        isHeld = false
+                        engine.popScrollActive()
+                    }
+                }
+            } finally {
+                if (isHeld) {
+                    engine.popScrollActive()
+                }
+            }
+        }
+    }
+    this
+}
+
+/**
+ * Suspends root background mesh and 16.5 Hz glass-rim ticks while an active modal
+ * overlay or screen transition owns the GPU budget.
+ */
+@Composable
+fun PauseBackgroundWhileMounted(active: Boolean = true) {
+    val engine = LocalBackgroundEngine.current
+    if (active && engine != null) {
+        DisposableEffect(engine) {
+            engine.pushScrollActive()
+            onDispose { engine.popScrollActive() }
+        }
+    }
+}
 
 // Liquid mesh background: lifecycle-gated ~33fps coroutine ticker updates BackgroundEngine
 // directly so drawBehind repaints smoothly without recomposing the composable tree.
@@ -472,33 +541,57 @@ fun AnimatedProfileBackground(
 
             lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
                 var lastMs = SystemClock.uptimeMillis()
-                var elapsedMs = 0L
                 var frameCount = 0
+                var rimFrameCount = 0
                 while (isActive) {
                     val nowMs = SystemClock.uptimeMillis()
+                    if (activeEngine.activeScrollCount > 0) {
+                        lastMs = nowMs
+                        delay(BG_FRAME_INTERVAL_MS)
+                        continue
+                    }
                     val dtMs = (nowMs - lastMs).coerceIn(0L, 100L)
                     lastMs = nowMs
-                    elapsedMs += dtMs
+                    activeEngine.swayElapsedMs += dtMs
+                    activeEngine.breathElapsedMs += dtMs
 
                     val fallDelta = dtMs / 30_000f
                     activeEngine.fall = (activeEngine.fall + fallDelta) % 1f
                     // Half speed across tilted angles (1.50 vs 3.00 max) with a living 0-degree drift floor.
                     activeEngine.flow += fallDelta * (0.22f + 1.28f * tiltState.strength)
 
-                    val sCycle = (elapsedMs % 66_000L) / 33_000f
+                    val sCycle = (activeEngine.swayElapsedMs % 66_000L) / 33_000f
                     activeEngine.sway = if (sCycle <= 1f) sCycle else 2f - sCycle
 
-                    val bCycle = (elapsedMs % 62_000L) / 31_000f
+                    val bCycle = (activeEngine.breathElapsedMs % 62_000L) / 31_000f
                     activeEngine.breath = if (bCycle <= 1f) bCycle else 2f - bCycle
 
-                    activeEngine.gx = tiltState.gx
-                    activeEngine.gy = tiltState.gy
-                    activeEngine.tiltStrength = tiltState.strength
+                    // Slew gravity vector gradually from Frame 1's vertical (0, 1) toward live
+                    // device tilt so orbs never jump/teleport when the first sensor event arrives.
+                    if (dtMs > 0L) {
+                        val slew = (dtMs / 650f).coerceIn(0f, 0.08f)
+                        val nextGx = activeEngine.gx + (tiltState.gx - activeEngine.gx) * slew
+                        val nextGy = activeEngine.gy + (tiltState.gy - activeEngine.gy) * slew
+                        val len = sqrt(nextGx * nextGx + nextGy * nextGy)
+                        if (len > 1e-3f) {
+                            activeEngine.gx = nextGx / len
+                            activeEngine.gy = nextGy / len
+                        } else {
+                            activeEngine.gx = tiltState.gx
+                            activeEngine.gy = tiltState.gy
+                        }
+                        activeEngine.tiltStrength += (tiltState.strength - activeEngine.tiltStrength) * slew
+                    }
                     activeEngine.updateOrbPositions()
                     frameCount++
                     if (frameCount >= 3) {
                         frameCount = 0
                         activeEngine.blurPulseTick += 1
+                    }
+                    rimFrameCount++
+                    if (rimFrameCount >= 2) {
+                        rimFrameCount = 0
+                        activeEngine.orbRimTick += 1
                     }
 
                     delay(BG_FRAME_INTERVAL_MS)

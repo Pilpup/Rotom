@@ -302,6 +302,11 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
     var teacherViewMode by mutableStateOf(TeacherViewMode.MENU)
     var pastSessions by mutableStateOf<List<AttendanceSessionResponse>>(emptyList())
     var isLoadingHistory by mutableStateOf(false)
+    internal var coursesLoadedKey: String? = null
+    internal var pastSessionsLoadedKey: String? = null
+    internal var studentHeatmapLoadedKey: String? = null
+    internal var teacherStudentsLoadedKey: String? = null
+    internal var teacherHeatmapLoadedKey: String? = null
 
     // Student attendance heatmap (F2)
     var studentHeatmap by mutableStateOf<StudentHeatmapResponse?>(null)
@@ -1398,8 +1403,18 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
         showTeacherStudentsRoster = false
         teacherStudentsList = emptyList()
         teacherStudentsError = null
+        teacherStudentsLoadedKey = null
         isLoadingTeacherStudents = false
-        loadSavedStudentLists()
+        if (savedStudentLists.isEmpty()) {
+            viewModelScope.launch(Dispatchers.IO) {
+                val decoded = decodeSavedStudentLists(prefs.getString(savedListsPrefsKey(), null))
+                withContext(Dispatchers.Main) {
+                    if (savedStudentLists.isEmpty() && decoded.isNotEmpty()) {
+                        savedStudentLists = decoded
+                    }
+                }
+            }
+        }
     }
 
     private fun savedListsPrefsKey(): String {
