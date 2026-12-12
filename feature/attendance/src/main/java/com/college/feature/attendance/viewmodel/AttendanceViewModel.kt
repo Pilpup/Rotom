@@ -409,7 +409,7 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
         private set
     var isChimpChallengeActive by mutableStateOf(false)
         private set
-    // Server-provided per-course BLE receiver RSSI floor (clamped [-86, -78] dBm).
+    // Server-provided per-course BLE receiver RSSI floor (clamped [-88, -84] dBm).
     private var activeRssiCutoff by mutableIntStateOf(DEFAULT_RSSI_CUTOFF)
     // Audit/verdict result deferred while game is mid-round (finish round first)
     private var deferredStudentPhase: StudentPhase? = null
@@ -1826,7 +1826,7 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
                 serverTimeOffsetMs = serverNow - System.currentTimeMillis()
                 gameStartsAtIso = joinData.gameStartsAt
                 gameEndsAtIso = joinData.gameEndsAt
-                activeRssiCutoff = (joinData.rssiCutoff ?: DEFAULT_RSSI_CUTOFF).coerceIn(-86, -78)
+                activeRssiCutoff = (joinData.rssiCutoff ?: DEFAULT_RSSI_CUTOFF).coerceIn(-88, -84)
                 listeningCapJob?.cancel(); listeningCapJob = null
                 studentStatusMessage = null
                 // Join OK: enter probing/game phase per server schedule

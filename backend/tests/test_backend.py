@@ -4655,13 +4655,14 @@ def test_graph_uses_strongest_first_prefix_and_bridge_attribution():
 def test_compute_next_rssi_cutoff_bounds_and_signals():
     from app.services.session_audit import compute_next_rssi_cutoff
 
-    # Graph-only false negative >= 5% shifts 1 dBm looser, bounded at -86.
-    assert compute_next_rssi_cutoff(-82, [(40, 2, 0)]) == -83
-    assert compute_next_rssi_cutoff(-86, [(40, 5, 0)]) == -86
-    # Teacher false-positive unmark tightens +1 dBm, bounded at -78.
+    # Graph-only false negative >= 5% shifts 1 dBm looser, bounded at -88.
+    assert compute_next_rssi_cutoff(-86, [(40, 2, 0)]) == -87
+    assert compute_next_rssi_cutoff(-88, [(40, 5, 0)]) == -88
+    # Teacher false-positive unmark tightens +1 dBm, bounded at -84.
     assert compute_next_rssi_cutoff(-86, [(40, 0, 1)]) == -85
-    assert compute_next_rssi_cutoff(-78, [(40, 0, 1)]) == -78
-    # Clean sessions stay at -86 when already at the -86 default.
+    assert compute_next_rssi_cutoff(-84, [(40, 0, 1)]) == -84
+    # 3 consecutive clean sessions self-heal loosened thresholds back toward -86 default.
+    assert compute_next_rssi_cutoff(-88, [(40, 0, 0), (40, 0, 0), (40, 0, 0)]) == -87
     assert compute_next_rssi_cutoff(-86, [(40, 0, 0), (40, 0, 0), (40, 0, 0)]) == -86
     # Too few submitters (< 3) ignored.
     assert compute_next_rssi_cutoff(-86, [(2, 1, 0)]) == -86
@@ -4702,8 +4703,8 @@ async def test_dynamic_rssi_calibration_preserves_pre_override_and_returns_on_jo
         course_id = c_res.json()["id"]
         assert c_res.json()["rssi_cutoff"] == -86
 
-        # Session 1 starts at default -86 dBm. Seed a false-positive unmark after tightening setup
-        # and verify graph-only vs cognitive overrides + calibration within [-86, -78].
+        # Session 1 starts at default -86 dBm. Seed a graph-only FN after tightening to -84
+        # and verify graph-only vs cognitive overrides + calibration within [-88, -84].
         s1_res = await client.post(
             "/api/v1/attendance/sessions",
             headers={"Authorization": f"Bearer {tok_teacher}"},
@@ -4715,7 +4716,7 @@ async def test_dynamic_rssi_calibration_preserves_pre_override_and_returns_on_jo
 
         async with dyn_db() as s:
             c_obj = (await s.execute(select(Course).where(Course.id == uuid.UUID(course_id)))).scalars().first()
-            c_obj.rssi_cutoff = -82
+            c_obj.rssi_cutoff = -84
             sess = (await s.execute(select(AttendanceSession).where(AttendanceSession.id == s1_id))).scalars().first()
             sess.audit_run_at = datetime.now(timezone.utc)
             sess.status = "COMPLETED"
@@ -4755,24 +4756,24 @@ async def test_dynamic_rssi_calibration_preserves_pre_override_and_returns_on_jo
             assert rg.pre_override_status == "UNVERIFIED"
             assert rg.pre_override_method == "BELOW_THRESHOLD"
 
-        # Session 2 loosens -82 -> -83 dBm and returns it in /join.
+        # Session 2 loosens -84 -> -85 dBm and returns it in /join.
         s2_res = await client.post(
             "/api/v1/attendance/sessions",
             headers={"Authorization": f"Bearer {tok_teacher}"},
             json={"course_id": course_id, "session_token": "DY02", "total_enrolled": 4},
         )
         assert s2_res.status_code == 201, s2_res.text
-        assert s2_res.json()["rssi_cutoff"] == -83
+        assert s2_res.json()["rssi_cutoff"] == -85
         join_res = await client.post(
             f"/api/v1/attendance/sessions/{s2_res.json()['id']}/join",
             headers={"Authorization": f"Bearer {tok_s1}"},
             json={"session_salt": s2_res.json()["session_wire_salt"]},
         )
         assert join_res.status_code == 200, join_res.text
-        assert join_res.json()["rssi_cutoff"] == -83
+        assert join_res.json()["rssi_cutoff"] == -85
         async with dyn_db() as s:
             c_row = (await s.execute(select(Course).where(Course.id == uuid.UUID(course_id)))).scalars().first()
-            assert c_row.rssi_cutoff == -83
+            assert c_row.rssi_cutoff == -85
 
 
 def test_face_engine_parallel_extract_and_matrix_growth():

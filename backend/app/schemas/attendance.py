@@ -446,9 +446,9 @@ class SessionJoinResponse(BaseModel):
     )
     rssi_cutoff: int = Field(
         default=-86,
-        ge=-86,
-        le=-78,
-        description="Dynamic receiver RSSI floor in dBm for this classroom session (-86 to -78)",
+        ge=-88,
+        le=-84,
+        description="Dynamic receiver RSSI floor in dBm for this classroom session (-88 to -84)",
     )
 
 

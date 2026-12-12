@@ -132,8 +132,7 @@ def _cut_small_outside_clique_bridges(
                 and int_mut2 >= 2 * cut_edges
             ):
                 for u in cand:
-                    ext = adj[u] & ~cand_m
-                    tmp_e = ext
+                    tmp_e = adj[u] & ~cand_m
                     while tmp_e:
                         lsb = tmp_e & -tmp_e
                         v = lsb.bit_length() - 1
@@ -151,46 +150,55 @@ def audit_classroom_mesh_v4(
     submit_list_min: int | None = None,
 ) -> list[dict]:
     effective_list_min = SUBMIT_LIST_MIN if submit_list_min is None else submit_list_min
-    lists = _sanitize(reports)
-    nodes = sorted(lists)
-    n = len(nodes)
-    if n == 0:
+    if not reports:
         return []
+    nodes = sorted(reports)
+    n = len(nodes)
 
     idx = {u: i for i, u in enumerate(nodes)}
 
+    claimed_lists: list[list[str]] = [[] for _ in range(n)]
     active_idx: list[list[int]] = [[] for _ in range(n)]
     out_mask = [0] * n
     in_mask = [0] * n
+    witness_map: dict[str, list[str]] = {}
 
     for i, u in enumerate(nodes):
         m = 0
         act: list[int] = []
-        for v in lists[u]:
-            j = idx.get(v)
+        claimed: list[str] = []
+        seen_ext: set[str] | None = None
+        for peer in reports[u]:
+            if peer == u:
+                continue
+            j = idx.get(peer)
             if j is not None:
-                m |= 1 << j
+                bit = 1 << j
+                if m & bit:
+                    continue
+                m |= bit
+                in_mask[j] |= 1 << i
                 act.append(j)
+                claimed.append(peer)
+            else:
+                if seen_ext is None:
+                    seen_ext = {peer}
+                elif peer in seen_ext:
+                    continue
+                else:
+                    seen_ext.add(peer)
+                witness_map.setdefault(peer, []).append(u)
+                claimed.append(peer)
+            if len(claimed) == FULL_LIST_CAP:
+                break
         out_mask[i] = m
         active_idx[i] = act
-
-    for i in range(n):
-        tmp = out_mask[i]
-        while tmp:
-            lsb = tmp & -tmp
-            j = lsb.bit_length() - 1
-            in_mask[j] |= 1 << i
-            tmp ^= lsb
+        claimed_lists[i] = claimed
 
     mut_mask = [out_mask[i] & in_mask[i] for i in range(n)]
     uni_mask = [out_mask[i] | in_mask[i] for i in range(n)]
 
-    mut_lists: list[list[str]] = [
-        [nodes[j] for j in active_idx[i] if (mut_mask[i] >> j) & 1]
-        for i in range(n)
-    ]
-
-    held_idx = {i for i, u in enumerate(nodes) if len(lists[u]) < effective_list_min}
+    held_idx = {i for i in range(n) if len(claimed_lists[i]) < effective_list_min}
     held_mask = 0
     for h in held_idx:
         held_mask |= 1 << h
@@ -233,16 +241,21 @@ def audit_classroom_mesh_v4(
 
         if is_dense:
             # === DENSE REGIME (float32 vectorized similarity + backbone Louvain + conductance) ===
-            flat_rank = [0.0] * (n * n)
+            rows_r: list[int] = []
+            cols_r: list[int] = []
+            vals_r: list[float] = []
             for i in range(n):
                 if i in held_idx:
                     continue
-                row_off = i * n
                 for r, j in enumerate(active_idx[i]):
                     if j not in held_idx:
-                        flat_rank[row_off + j] = _RANK_WEIGHTS[r]
+                        rows_r.append(i)
+                        cols_r.append(j)
+                        vals_r.append(_RANK_WEIGHTS[r])
 
-            rank_mat = np.asarray(flat_rank, dtype=np.float32).reshape((n, n))
+            rank_mat = np.zeros((n, n), dtype=np.float32)
+            if rows_r:
+                rank_mat[rows_r, cols_r] = np.asarray(vals_r, dtype=np.float32)
             active_vec = np.ones(n, dtype=np.float32)
             for h in held_idx:
                 active_vec[h] = 0.0
@@ -259,7 +272,8 @@ def audit_classroom_mesh_v4(
                 1.0,
             ).astype(np.float32)
 
-            U_jacc = np.maximum(M, A.T)
+            # Incoming-only co-citation (relays cannot fabricate incoming claims); M <= A.T everywhere.
+            U_jacc = A.T.copy()
             np.fill_diagonal(U_jacc, active_vec)
             inter = U_jacc @ U_jacc.T
             deg_u = U_jacc.sum(axis=1, keepdims=True)
@@ -432,11 +446,11 @@ def audit_classroom_mesh_v4(
                         other_roots = [r for r in roots if r != core_root]
 
                         cond_min = 0.36 if n <= 16 else 0.31
-                        W_rows = W.sum(axis=1).tolist()
+                        W_rows = W.sum(axis=1)
+                        cut_to_core = W[:, list(core_set)].sum(axis=1)
                         changed = True
                         while changed:
                             changed = False
-                            core_list = list(core_set)
                             rem: list[int] = []
                             for r in other_roots:
                                 S = c_members[r]
@@ -444,11 +458,12 @@ def audit_classroom_mesh_v4(
                                     rem.append(r)
                                     continue
                                 s_list = list(S)
-                                vol_w = sum(W_rows[u_idx] for u_idx in s_list)
-                                cut_w = float(W[np.ix_(s_list, core_list)].sum())
+                                vol_w = float(W_rows[s_list].sum())
+                                cut_w = float(cut_to_core[s_list].sum())
                                 if vol_w > 0.0 and (cut_w / vol_w) >= cond_min:
                                     core_set |= S
                                     core_mask |= c_masks[r]
+                                    cut_to_core += W[:, s_list].sum(axis=1)
                                     changed = True
                                 else:
                                     rem.append(r)
@@ -674,6 +689,10 @@ def audit_classroom_mesh_v4(
 
     anchored_idx = {0, 1} if pair_direct else (verified_direct | set(bridge_info))
 
+    core_mask_final = 0
+    for u_i in core_set:
+        core_mask_final |= 1 << u_i
+
     surplus_held: set[int] = set()
     if oversubscribed and total_enrolled is not None:
         if pair_direct and n > total_enrolled:
@@ -691,88 +710,97 @@ def audit_classroom_mesh_v4(
             surplus_held.update(ranked_anchored[total_enrolled:])
 
     witness_authority = {nodes[i] for i in (anchored_idx - surplus_held)}
+    need_peer_witness = any(
+        mut_mask[i] == 0
+        and i not in surplus_held
+        and not pair_direct
+        and i not in verified_direct
+        and i not in bridge_info
+        and i not in ambiguous_nodes
+        and not ((i in outside_clique or i in core_set) and i not in below_thresh_core)
+        for i in range(n)
+    )
     verified_in_claims: dict[str, list[str]] = {}
-    for v in nodes:
-        if v not in witness_authority:
-            continue
-        for peer in lists[v]:
-            if peer in idx:
-                verified_in_claims.setdefault(peer, []).append(v)
-
-    core_mask_final = 0
-    for u_i in core_set:
-        core_mask_final |= 1 << u_i
+    if need_peer_witness and witness_authority:
+        for i in (anchored_idx - surplus_held):
+            w_name = nodes[i]
+            for j in active_idx[i]:
+                verified_in_claims.setdefault(nodes[j], []).append(w_name)
 
     results: list[dict] = []
     for i, u in enumerate(nodes):
-        mu = mut_lists[i]
+        mu = [nodes[j] for j in active_idx[i] if (mut_mask[i] >> j) & 1]
+        claimed = claimed_lists[i]
         if i in surplus_held:
-            results.append(_row(
-                u, UNVERIFIED, "SESSION_OVERSUBSCRIBED", 0.00, None,
-                lists[u], mu,
-                f"Surplus submission ({n} submitted > {total_enrolled} enrolled) - Teacher check",
-            ))
+            results.append({
+                "ble_device_id": u, "status": UNVERIFIED, "verification_method": "SESSION_OVERSUBSCRIBED",
+                "affinity_score": 0.00, "bridge_device_id": None, "reported_neighbors": claimed, "mutuals": mu,
+                "remarks": f"Surplus submission ({n} submitted > {total_enrolled} enrolled) - Teacher check",
+            })
         elif pair_direct:
             partner = nodes[1] if i == 0 else nodes[0]
-            results.append(_row(
-                u, VERIFIED, "DIRECT_CONNECTION", 1.00, None,
-                lists[u], mu,
-                f"Two-submitter session: mutual edge with [{partner}] - verified (two-phone test)",
-            ))
+            results.append({
+                "ble_device_id": u, "status": VERIFIED, "verification_method": "DIRECT_CONNECTION",
+                "affinity_score": 1.00, "bridge_device_id": None, "reported_neighbors": claimed, "mutuals": mu,
+                "remarks": f"Two-submitter session: mutual edge with [{partner}] - verified (two-phone test)",
+            })
         elif i in verified_direct:
-            results.append(_row(
-                u, VERIFIED, "DIRECT_CONNECTION", 1.00, None,
-                lists[u], mu,
-                f"Core-verified mesh ({len(mu)} mutuals, "
-                f"{(in_mask[i] & (core_mask_final & ~(1 << i))).bit_count()} in-core)",
-            ))
+            results.append({
+                "ble_device_id": u, "status": VERIFIED, "verification_method": "DIRECT_CONNECTION",
+                "affinity_score": 1.00, "bridge_device_id": None, "reported_neighbors": claimed, "mutuals": mu,
+                "remarks": (
+                    f"Core-verified mesh ({len(mu)} mutuals, "
+                    f"{(in_mask[i] & (core_mask_final & ~(1 << i))).bit_count()} in-core)"
+                ),
+            })
         elif i in bridge_info:
             b_node, cs = bridge_info[i]
-            results.append(_row(
-                u, VERIFIED, "BRIDGE_CONNECTION", 1.00, b_node,
-                lists[u], mu,
-                f"Verified via core-bridge through [{b_node}] with [{', '.join(cs)}]",
-            ))
+            results.append({
+                "ble_device_id": u, "status": VERIFIED, "verification_method": "BRIDGE_CONNECTION",
+                "affinity_score": 1.00, "bridge_device_id": b_node, "reported_neighbors": claimed, "mutuals": mu,
+                "remarks": f"Verified via core-bridge through [{b_node}] with [{', '.join(cs)}]",
+            })
         elif i in ambiguous_nodes:
-            results.append(_row(
-                u, UNVERIFIED, "AMBIGUOUS_ANCHOR", 0.00, None, lists[u], mu,
-                f"Equal-size verified clusters tied for main classroom (size {max_room_size}) - Teacher check{over_note}",
-            ))
+            results.append({
+                "ble_device_id": u, "status": UNVERIFIED, "verification_method": "AMBIGUOUS_ANCHOR",
+                "affinity_score": 0.00, "bridge_device_id": None, "reported_neighbors": claimed, "mutuals": mu,
+                "remarks": f"Equal-size verified clusters tied for main classroom (size {max_room_size}) - Teacher check{over_note}",
+            })
         elif (i in outside_clique or i in core_set) and i not in below_thresh_core:
-            results.append(_row(
-                u, UNVERIFIED, "MESH_UNANCHORED", 0.00, None, lists[u], mu,
-                f"Cluster could not be anchored to the main class - Teacher check{over_note}",
-            ))
-        elif len(mu) == 0:
+            results.append({
+                "ble_device_id": u, "status": UNVERIFIED, "verification_method": "MESH_UNANCHORED",
+                "affinity_score": 0.00, "bridge_device_id": None, "reported_neighbors": claimed, "mutuals": mu,
+                "remarks": f"Cluster could not be anchored to the main class - Teacher check{over_note}",
+            })
+        elif not mu:
             rescuers = verified_in_claims.get(u, [])
             if len(rescuers) >= 3:
-                results.append(_row(
-                    u, UNVERIFIED, "PEER_WITNESS", 0.00, None, lists[u], mu,
-                    f"Reported present by [{', '.join(rescuers)}] but core link insufficient - Teacher check{over_note}",
-                ))
+                results.append({
+                    "ble_device_id": u, "status": UNVERIFIED, "verification_method": "PEER_WITNESS",
+                    "affinity_score": 0.00, "bridge_device_id": None, "reported_neighbors": claimed, "mutuals": mu,
+                    "remarks": f"Reported present by [{', '.join(rescuers)}] but core link insufficient - Teacher check{over_note}",
+                })
             else:
-                results.append(_row(
-                    u, UNVERIFIED, "NONE", 0.00, None, lists[u], mu,
-                    f"Submitted report with insufficient classroom embedding - Teacher check{over_note}",
-                ))
+                results.append({
+                    "ble_device_id": u, "status": UNVERIFIED, "verification_method": "NONE",
+                    "affinity_score": 0.00, "bridge_device_id": None, "reported_neighbors": claimed, "mutuals": mu,
+                    "remarks": f"Submitted report with insufficient classroom embedding - Teacher check{over_note}",
+                })
         else:
-            results.append(_row(
-                u, UNVERIFIED, "BELOW_THRESHOLD", 0.00, None, lists[u], mu,
-                f"Core support below threshold ({len(mu)} mutuals) - Teacher check{over_note}",
-            ))
+            results.append({
+                "ble_device_id": u, "status": UNVERIFIED, "verification_method": "BELOW_THRESHOLD",
+                "affinity_score": 0.00, "bridge_device_id": None, "reported_neighbors": claimed, "mutuals": mu,
+                "remarks": f"Core support below threshold ({len(mu)} mutuals) - Teacher check{over_note}",
+            })
 
-    witness_map: dict[str, list[str]] = {}
-    for u in nodes:
-        for peer in lists[u]:
-            if peer not in idx:
-                witness_map.setdefault(peer, []).append(u)
-    for offline_id, witnesses in sorted(witness_map.items()):
-        strong_witnesses = [w for w in witnesses if w in witness_authority]
-        if len(strong_witnesses) >= 3:
-            results.append(_row(
-                offline_id, UNVERIFIED, "PEER_WITNESS", 0.00,
-                strong_witnesses[0], [], witnesses,
-                f"Reported seen by {len(strong_witnesses)} verified peers but never submitted - Teacher check",
-            ))
+    if witness_map and witness_authority:
+        for offline_id, witnesses in sorted(witness_map.items()):
+            strong_witnesses = [w for w in witnesses if w in witness_authority]
+            if len(strong_witnesses) >= 3:
+                results.append(_row(
+                    offline_id, UNVERIFIED, "PEER_WITNESS", 0.00,
+                    strong_witnesses[0], [], witnesses,
+                    f"Reported seen by {len(strong_witnesses)} verified peers but never submitted - Teacher check",
+                ))
 
     return results

@@ -95,7 +95,7 @@ class Course(Base):
     periods_l: Mapped[Optional[int]] = mapped_column(Integer, default=3, nullable=True)
     periods_t: Mapped[Optional[int]] = mapped_column(Integer, default=1, nullable=True)
     periods_p: Mapped[Optional[int]] = mapped_column(Integer, default=0, nullable=True)
-    # Bounded dynamic BLE neighbor RSSI floor [-86, -78] dBm tuned per course.
+    # Bounded dynamic BLE neighbor RSSI floor [-88, -84] dBm tuned per course.
     rssi_cutoff: Mapped[int] = mapped_column(Integer, default=-86, nullable=False, server_default="-86")
     rssi_calibrated_session_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
