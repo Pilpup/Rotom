@@ -1,3 +1,5 @@
+// Session History
+
 package com.college.feature.attendance
 
 import com.college.core.ui.components.AppDivider
@@ -20,7 +22,6 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -35,7 +36,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.FilterList
-import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -61,6 +61,7 @@ import com.college.core.ui.components.GlassJewelBadge
 import java.text.SimpleDateFormat
 import java.util.Locale
 
+// Timestamp Parsers — ThreadLocal isolates non-thread-safe SimpleDateFormat instances per thread
 private val UTC_ZONE: java.util.TimeZone = java.util.TimeZone.getTimeZone("UTC")
 private val SESSION_PATTERNS = listOf(
     "yyyy-MM-dd'T'HH:mm:ss.SSSSSS",
@@ -87,10 +88,10 @@ private val SESSION_OUT_DATE = object : java.lang.ThreadLocal<SimpleDateFormat>(
         SimpleDateFormat("dd MMM yyyy", Locale.getDefault())
 }
 
+// Timestamp Format — parses UTC server strings and formats in the device timezone
 internal fun formatSessionDateTime(raw: String?): String {
     if (raw.isNullOrBlank()) return "Past Session"
     val trimmed = raw.trim()
-    // Server timestamps are UTC (trailing Z or +00:00); parse in UTC, format in device timezone.
     val clean = trimmed.replace("Z", "").replace("+00:00", "")
     val parsers = SESSION_PARSERS.get().orEmpty()
     for (i in SESSION_PATTERNS.indices) {
@@ -101,13 +102,12 @@ internal fun formatSessionDateTime(raw: String?): String {
                 if (out != null) return out.format(parsed)
             }
         } catch (_: Exception) {
-            // Evaluates subsequent date pattern on mismatch
         }
     }
     return trimmed
 }
 
-// Filter dialog for past attendance sessions
+// Filter Dialog — reads program, class type, and semester bounds from active college config
 @Composable
 internal fun OlderSessionsFilterDialog(
     selectedCourse: String?,
@@ -156,7 +156,6 @@ internal fun OlderSessionsFilterDialog(
                         .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
-                    // Course program filter section (driven dynamically by college profile)
                     val cfg = com.college.core.network.SessionManager.default.currentUser?.collegeConfig
                     val filterPrograms = remember(cfg) {
                         cfg?.programOptions()?.takeIf { it.isNotEmpty() } ?: listOf("B-Tech", "BCA")
@@ -211,7 +210,6 @@ internal fun OlderSessionsFilterDialog(
                         }
                     }
 
-                    // Class type filter section
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
                             text = "Class Type",
@@ -254,7 +252,6 @@ internal fun OlderSessionsFilterDialog(
                         }
                     }
 
-                    // Academic semester filter section
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
                             text = "Semester",
@@ -341,7 +338,7 @@ internal fun OlderSessionsFilterDialog(
     }
 }
 
-// Past attendance session list sorted by latest first with top filters and bottom search
+// History List — hides cancelled and expired sessions so teachers only see completed logs
 @Composable
 internal fun OlderSessionsView(
     pastSessions: List<AttendanceSessionResponse>,
@@ -428,7 +425,7 @@ internal fun OlderSessionsView(
                     .verticalEdgeFade(topEdgeHeight = 18.dp, bottomEdgeHeight = 72.dp),
                 contentPadding = PaddingValues(top = 18.dp, bottom = 84.dp)
             ) {
-                // Filter bar at the top with Filter button and All option
+                // Filter Bar
                 item(key = "filter_bar") {
                     val accent = AppTheme.colors.featureOlderSessions
                     Row(
@@ -438,7 +435,6 @@ internal fun OlderSessionsView(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        // Filter dialog button
                         GlassSurface(
                             shape = RoundedCornerShape(20.dp),
                             onClick = { showFilterDialog = true },
@@ -469,7 +465,6 @@ internal fun OlderSessionsView(
                             }
                         }
 
-                        // All chip to display all sessions or reset active filters
                         val isAllSelected = activeFilterCount == 0 && searchQuery.isBlank()
                         GlassSurface(
                             shape = RoundedCornerShape(20.dp),
@@ -500,7 +495,7 @@ internal fun OlderSessionsView(
                     }
                 }
 
-                // Active search banner with clear action
+                // Search Banner
                 if (searchQuery.isNotBlank()) {
                     item(key = "search_banner") {
                         Row(
@@ -526,7 +521,7 @@ internal fun OlderSessionsView(
                     }
                 }
 
-                // Connected lazy slices forming a single grouped glass island for past sessions
+                // Session List
                 if (filteredSessions.isEmpty()) {
                     item(key = "sessions_empty") {
                         GlassSurface(
@@ -565,7 +560,6 @@ internal fun OlderSessionsView(
                                     AppDivider(glass = true, startIndent = 18.dp)
                                 }
 
-                                // Single session row displaying only date and time
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -592,7 +586,7 @@ internal fun OlderSessionsView(
                 }
             }
 
-            // Floating search pill pinned at bottom
+            // Search Pill
             AppSearchPill(
                 value = searchQuery,
                 onValueChange = { searchQuery = it },
@@ -618,7 +612,7 @@ internal fun OlderSessionsView(
     }
 }
 
-// Detailed roster and breakdown view for a selected attendance session
+// Session Details
 @Composable
 internal fun SessionDetailScreen(
     session: AttendanceSessionResponse,
@@ -655,6 +649,7 @@ internal fun SessionDetailScreen(
             .verticalEdgeFade(topEdgeHeight = 18.dp, bottomEdgeHeight = 44.dp),
         contentPadding = PaddingValues(top = 18.dp, bottom = 48.dp)
     ) {
+        // Academic Card
         item(key = "session_academic_details") {
             val dotParts = { items: List<String> ->
                 items.map { it.trim() }
@@ -697,8 +692,8 @@ internal fun SessionDetailScreen(
             }
         }
 
+        // Roster Header
         item(key = "attendance_list_header") {
-            // Attendance list title with Export action
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -726,7 +721,7 @@ internal fun SessionDetailScreen(
             }
         }
 
-        // Lazy connected student roster slices preserving unified single-island look
+        // Student Roster
         if (isRosterLoading) {
             val skeletonCount = 5
             items(count = skeletonCount, key = { "roster_skeleton_$it" }) { index ->
@@ -805,7 +800,6 @@ internal fun SessionDetailScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            // Translucent crystal badge with status glow & live orb-reactive border
                             GlassJewelBadge(
                                 accent = statusColor,
                                 size = 34.dp
@@ -819,7 +813,6 @@ internal fun SessionDetailScreen(
                                 )
                             }
 
-                            // Student name
                             Text(
                                 text = studentName,
                                 fontSize = 14.sp,
@@ -841,6 +834,7 @@ internal fun SessionDetailScreen(
     }
 }
 
+// Skeleton Pulse
 @Composable
 private fun rememberSkeletonPulse(): Float {
     val transition = rememberInfiniteTransition(label = "attendance_skeleton")
@@ -856,6 +850,7 @@ private fun rememberSkeletonPulse(): Float {
     return pulse
 }
 
+// History Skeleton
 @Composable
 private fun SessionHistorySkeletonRow(
     index: Int,
@@ -908,6 +903,7 @@ private fun SessionHistorySkeletonRow(
     }
 }
 
+// Roster Skeleton
 @Composable
 private fun SessionRosterSkeletonRow(
     index: Int,
@@ -975,6 +971,7 @@ private fun SessionRosterSkeletonRow(
     }
 }
 
+// Academic Metadata
 @Immutable
 internal data class SessionAcademicDetails(
     val classType: String,
@@ -987,6 +984,7 @@ internal data class SessionAcademicDetails(
     val topicCovered: String
 )
 
+// History Row
 @Immutable
 private data class SessionHistoryUiRow(
     val session: AttendanceSessionResponse,
@@ -994,11 +992,12 @@ private data class SessionHistoryUiRow(
     val formattedDate: String
 )
 
+// Metadata Patterns
 private val SEMESTER_REGEX_1 = Regex("Semester\\s*\\d", RegexOption.IGNORE_CASE)
 private val SEMESTER_REGEX_2 = Regex("Sem\\s*\\d", RegexOption.IGNORE_CASE)
 private val UNIT_REGEX = Regex("Unit\\s*\\d", RegexOption.IGNORE_CASE)
 
-// Extracts a clean subject name from course name metadata or course code
+// Subject Parser — strips class-type prefixes so legacy concatenated course names resolve cleanly
 internal fun extractSubjectName(rawCourseName: String?, courseCode: String?): String {
     val raw = rawCourseName?.trim().orEmpty()
     if (raw.isBlank()) return courseCode?.trim()?.takeIf { it.isNotBlank() } ?: "NONE"
@@ -1020,7 +1019,7 @@ internal fun extractSubjectName(rawCourseName: String?, courseCode: String?): St
     return if (isClassTypeOnly) "NONE" else raw
 }
 
-// Parses and reconstructs academic session fields from session response metadata
+// Details Parser — falls back to legacy courseName parsing when structured fields are absent
 internal fun getSessionAcademicDetails(session: AttendanceSessionResponse): SessionAcademicDetails {
     val courseProg = session.courseProgram?.takeIf { it.isNotBlank() }
         ?: session.eligibilityProgram?.takeIf { it.isNotBlank() }

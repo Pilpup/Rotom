@@ -1,3 +1,5 @@
+# College Service
+
 from __future__ import annotations
 
 import csv
@@ -50,6 +52,7 @@ from app.schemas.college import (
 ARCHIVES_ROOT = Path(__file__).resolve().parents[2] / "archives"
 
 
+# Term Code
 def _clean_term_code(raw: Optional[str], fallback_num: int) -> str:
     if not raw:
         return f"TERM-{fallback_num}"
@@ -57,6 +60,7 @@ def _clean_term_code(raw: Optional[str], fallback_num: int) -> str:
     return (cleaned or f"TERM-{fallback_num}")[:40]
 
 
+# Config Normalization
 def _normalize_config(config_obj) -> dict:
     if config_obj is None:
         return default_academic_config_copy()
@@ -65,6 +69,7 @@ def _normalize_config(config_obj) -> dict:
     return dict(config_obj)
 
 
+# Public Response
 async def to_public_college_response(db: AsyncSession, college: College) -> CollegePublicResponse:
     active_term = None
     if college.active_term_id is not None:
@@ -83,6 +88,7 @@ async def to_public_college_response(db: AsyncSession, college: College) -> Coll
     )
 
 
+# Admin Response
 async def to_admin_college_response(db: AsyncSession, college: College) -> CollegeAdminResponse:
     active_term = None
     if college.active_term_id is not None:
@@ -133,6 +139,7 @@ async def to_admin_college_response(db: AsyncSession, college: College) -> Colle
     )
 
 
+# Create College
 async def create_college(db: AsyncSession, payload: CollegeCreateRequest) -> College:
     code = normalize_college_code(payload.code)
     if not code or len(code) < 2:
@@ -175,6 +182,7 @@ async def create_college(db: AsyncSession, payload: CollegeCreateRequest) -> Col
     return college
 
 
+# Update College
 async def update_college(db: AsyncSession, code: str, payload: CollegeUpdateRequest) -> College:
     norm_code = normalize_college_code(code)
     college = (await db.execute(select(College).where(College.code == norm_code))).scalars().first()
@@ -200,7 +208,9 @@ async def update_college(db: AsyncSession, code: str, payload: CollegeUpdateRequ
     return college
 
 
+# Pack Import
 async def import_college_pack(db: AsyncSession, pack: CollegeImportPack) -> CollegeImportResult:
+    # College Upsert
     code = normalize_college_code(pack.college.code)
     if not code or len(code) < 2:
         raise HTTPException(status_code=400, detail="College code must contain at least 2 letters/digits")
@@ -222,6 +232,7 @@ async def import_college_pack(db: AsyncSession, pack: CollegeImportPack) -> Coll
         )
         await db.refresh(college)
 
+    # User Upsert
     users_created = 0
     users_updated = 0
     email_to_user: dict[str, User] = {}
@@ -270,6 +281,7 @@ async def import_college_pack(db: AsyncSession, pack: CollegeImportPack) -> Coll
                 existing_u.section = u_spec.section
             users_updated += 1
 
+    # Course Upsert — requires an active term so imported courses bind to a semester
     courses_created = 0
     courses_updated = 0
     if pack.courses:
@@ -376,6 +388,7 @@ async def import_college_pack(db: AsyncSession, pack: CollegeImportPack) -> Coll
                     else:
                         topic.topic_name = t_spec.topic_name.strip()
 
+    # Book Upsert
     books_created = 0
     books_updated = 0
     for b_spec in pack.books:
@@ -430,7 +443,9 @@ async def import_college_pack(db: AsyncSession, pack: CollegeImportPack) -> Coll
     )
 
 
+# Pack Export
 async def export_college_pack(db: AsyncSession, college_code: str) -> dict:
+    # College Lookup
     norm_code = normalize_college_code(college_code)
     college = (await db.execute(select(College).where(College.code == norm_code))).scalars().first()
     if not college:
@@ -442,6 +457,7 @@ async def export_college_pack(db: AsyncSession, college_code: str) -> dict:
             await db.execute(select(AcademicTerm).where(AcademicTerm.id == college.active_term_id))
         ).scalars().first()
 
+    # Course Export
     courses_payload = []
     if active_term:
         courses = (
@@ -496,6 +512,7 @@ async def export_college_pack(db: AsyncSession, college_code: str) -> dict:
                 }
             )
 
+    # Book Export
     books = (await db.execute(select(Book).where(Book.college_id == college.id))).scalars().all()
     books_payload = [
         {
@@ -530,6 +547,7 @@ async def export_college_pack(db: AsyncSession, college_code: str) -> dict:
     }
 
 
+# End Semester
 async def end_college_semester(
     db: AsyncSession,
     college_code: str,
@@ -554,7 +572,7 @@ async def end_college_semester(
         raise HTTPException(status_code=404, detail="Active term not found")
 
     now = datetime.now(timezone.utc)
-    # Gracefully complete any dangling ACTIVE attendance sessions in the ending term.
+    # Session Closeout
     await db.execute(
         update(AttendanceSession)
         .where(
@@ -566,6 +584,7 @@ async def end_college_semester(
     )
     await db.flush()
 
+    # Term Archive
     summary = await compute_term_archive_summary(db, college.id, term.id)
     if notes:
         summary["notes"] = notes.strip()
@@ -582,6 +601,7 @@ async def end_college_semester(
     await db.refresh(term)
     await db.refresh(college)
 
+    # Archive File
     archive_file_rel: Optional[str] = None
     if write_archive_file:
         bundle = await build_term_archive_payload(db, college, term, viewer_user=None)
@@ -599,6 +619,7 @@ async def end_college_semester(
     )
 
 
+# Program Max Semester
 def _program_max_semester(college: College, program_name: Optional[str]) -> int:
     cfg = college.academic_config or {}
     programs = cfg.get("programs") or []
@@ -612,6 +633,7 @@ def _program_max_semester(college: College, program_name: Optional[str]) -> int:
     return max(counts) if counts else 8
 
 
+# Start Semester
 async def start_college_semester(
     db: AsyncSession,
     college_code: str,
@@ -640,7 +662,7 @@ async def start_college_semester(
     next_num = max_num + 1
     term_code = _clean_term_code(payload.code, next_num)
 
-    # Ensure no term code collision within college
+    # Duplicate Check
     dup_code = (
         await db.execute(
             select(AcademicTerm).where(
@@ -652,6 +674,7 @@ async def start_college_semester(
     if dup_code:
         raise HTTPException(status_code=409, detail=f"Term code '{term_code}' already exists for '{college.code}'")
 
+    # Term Activation
     now = datetime.now(timezone.utc)
     new_term = AcademicTerm(
         id=uuid.uuid4(),
@@ -669,6 +692,7 @@ async def start_college_semester(
     college.active_term_id = new_term.id
     college.updated_at = now
 
+    # Student Promotion
     students_promoted = 0
     if payload.promote_students:
         students = (
@@ -688,6 +712,7 @@ async def start_college_semester(
                 stu.semester = stu.semester + 1
                 students_promoted += 1
 
+    # Course Carryover
     courses_carried = 0
     if payload.carry_courses:
         prev_term = (
@@ -770,12 +795,14 @@ async def start_college_semester(
     )
 
 
+# Archive Payload
 async def build_term_archive_payload(
     db: AsyncSession,
     college: College,
     term: AcademicTerm,
     viewer_user: Optional[User] = None,
 ) -> TermArchiveResponse:
+    # Course Scope
     courses = (
         await db.execute(
             select(Course)
@@ -812,8 +839,8 @@ async def build_term_archive_payload(
                     )
                 )
             ).scalars().all()
+            # Session Eligibility — matches records or eligible semester and department
             student_status_by_session = {r.session_id: r.status for r in stu_records}
-        # Only return sessions where this student actually has a record OR matches their class
         stu_dept_norm = dept_key(viewer_user.department)
         filtered_sessions = []
         for s in sessions:
@@ -851,14 +878,13 @@ async def build_term_archive_payload(
         for s in sessions
     ]
 
+    # Leave Scope — restricts leaves by role and HOD department
     leave_stmt = (
         select(LeaveApplication)
         .where(LeaveApplication.college_id == college.id, LeaveApplication.term_id == term.id)
         .order_by(LeaveApplication.created_at.desc())
     )
-    if viewer_user and role == "STUDENT":
-        leave_stmt = leave_stmt.where(LeaveApplication.student_id == viewer_user.id)
-    elif viewer_user and role in ("TEACHER", "STAFF") and role not in ("HOD", "DEVELOPER", "ADMIN"):
+    if viewer_user and role in ("STUDENT", "TEACHER", "STAFF"):
         leave_stmt = leave_stmt.where(LeaveApplication.student_id == viewer_user.id)
 
     leaves = (await db.execute(leave_stmt)).scalars().all()
@@ -918,6 +944,7 @@ async def build_term_archive_payload(
     )
 
 
+# CSV Export
 async def build_term_csv_export(
     db: AsyncSession,
     college: College,

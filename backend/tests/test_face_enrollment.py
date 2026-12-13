@@ -1,19 +1,22 @@
+# Enrollment Tests
+
 import math
 import uuid
 from datetime import datetime, timedelta, timezone
 
+import cv2
 import numpy as np
 import pytest
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
+from app.models.attendance import Base, FaceEnrollment, User
 from app.services import face_enrollment as fe
+from app.services.face_engine import FaceMatchingEngine
 
 
+# DB Fixture
 @pytest.fixture
 async def db_session():
-    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
-
-    from app.models.attendance import Base
-
     engine = create_async_engine("sqlite+aiosqlite:///:memory:", echo=False)
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
@@ -23,10 +26,10 @@ async def db_session():
     await engine.dispose()
 
 
+# Student Factory
 @pytest.fixture
 async def make_student(db_session):
-    from app.models.attendance import User
-
+    # Create Student
     async def _make() -> uuid.UUID:
         sid = uuid.uuid4()
         db_session.add(
@@ -45,8 +48,7 @@ async def make_student(db_session):
     return _make
 
 
-# Deterministic pseudo-embeddings. `identity` pulls the vector toward a fixed
-# base direction, giving a known cosine relationship between captures.
+# Synthetic Embedding
 def _vec(seed: int, identity: float = 0.0, dim: int = 512) -> np.ndarray:
     rng = np.random.default_rng(seed)
     v = rng.standard_normal(dim).astype(np.float32)
@@ -57,12 +59,14 @@ def _vec(seed: int, identity: float = 0.0, dim: int = 512) -> np.ndarray:
     return (v / n).reshape(1, dim)
 
 
+# Basis Vector
 def _base(dim: int = 512) -> np.ndarray:
     v = np.zeros(dim, dtype=np.float32)
     v[0] = 1.0
     return v
 
 
+# Spread References
 def _spread_refs(seed: int, base_weight: float, n: int = 5, dim: int = 512) -> list[dict]:
     rng = np.random.default_rng(seed)
     refs = []
@@ -76,6 +80,7 @@ def _spread_refs(seed: int, base_weight: float, n: int = 5, dim: int = 512) -> l
     return refs
 
 
+# Set References
 def _set_refs(row, refs) -> None:
     row.embeddings = refs
     row.ref_count = len(refs)
@@ -83,6 +88,7 @@ def _set_refs(row, refs) -> None:
     row.distinct_days = ["2026-01-01", "2026-01-02"]
 
 
+# Harvest Cap
 @pytest.mark.anyio
 async def test_harvest_stores_metadata_and_caps_refs(db_session, make_student):
     sid = await make_student()
@@ -102,29 +108,27 @@ async def test_harvest_stores_metadata_and_caps_refs(db_session, make_student):
     assert row.expires_at is not None
 
 
+# Outlier Rejection
 @pytest.mark.anyio
 async def test_outlier_capture_is_rejected(db_session, make_student):
     sid = await make_student()
     await fe.harvest(db_session, sid, _vec(10, identity=0.9))
-    # A completely different direction (orthogonal identity) must be rejected.
     remark = await fe.harvest(db_session, sid, _vec(99, identity=0.0))
     row = await fe.load_enrollment(db_session, sid)
     assert remark is None
     assert row.ref_count == 1
 
 
+# Adaptive Threshold
 @pytest.mark.anyio
 async def test_adaptive_threshold_tight_vs_wide(db_session, make_student):
     sid_tight = await make_student()
     sid_wide = await make_student()
-    from app.models.attendance import FaceEnrollment
     tight = FaceEnrollment(student_id=sid_tight)
     wide = FaceEnrollment(student_id=sid_wide)
     db_session.add_all([tight, wide])
 
-    # Tight refs: pairwise cos ~1 -> gate clamps at the adaptive ceiling.
     _set_refs(tight, [{"vec": (_base() + 0.001 * np.random.default_rng(i).standard_normal(512)).tolist()} for i in range(5)])
-    # Wide refs: pairwise cos ~0.58 -> gate strictly between floor (0.50) and ceiling (0.54).
     _set_refs(wide, _spread_refs(seed=7, base_weight=0.58))
 
     t_tight = fe.adaptive_threshold(tight)
@@ -135,14 +139,13 @@ async def test_adaptive_threshold_tight_vs_wide(db_session, make_student):
     assert fe.T_MIN <= fe.adaptive_threshold(None) <= fe.adaptive_ceiling()
 
 
+# Sigma Floor — prevents threshold from collapsing onto mean similarity
 @pytest.mark.anyio
 async def test_sigma_floor_prevents_threshold_equals_mu(monkeypatch, db_session, make_student):
     sid = await make_student()
-    from app.models.attendance import FaceEnrollment
     row = FaceEnrollment(student_id=sid)
     db_session.add(row)
     _set_refs(row, _spread_refs(seed=3, base_weight=0.60))
-    # Disable the placeholder uplift cap so the sigma floor itself is measured.
     monkeypatch.setattr(fe, "ADAPTIVE_MAX_UPLIFT", 1.0)
     monkeypatch.setattr(fe, "T_MAX", 1.0)
     monkeypatch.setattr(fe, "_cos", lambda a, b: 0.60)
@@ -151,16 +154,16 @@ async def test_sigma_floor_prevents_threshold_equals_mu(monkeypatch, db_session,
     )
 
 
+# Threshold Enforcement
 @pytest.mark.anyio
 async def test_verify_respects_adaptive_threshold(monkeypatch, db_session, make_student):
     sid = await make_student()
-    from app.models.attendance import FaceEnrollment
     row = FaceEnrollment(student_id=sid)
     db_session.add(row)
     _set_refs(row, [{"vec": _base().tolist()} for _ in range(5)])
     monkeypatch.setattr(fe, "adaptive_threshold", lambda row: 0.70)
 
-    # Cosine 0.65 vs the base ref: below gate -> no match.
+    # Below Threshold
     noise = _vec(42, identity=0.0).flatten()
     query = 0.65 * _base() + math.sqrt(1 - 0.65 ** 2) * noise
     matched, best, threshold = await fe.verify_1to1(db_session, sid, query.reshape(1, -1))
@@ -168,7 +171,7 @@ async def test_verify_respects_adaptive_threshold(monkeypatch, db_session, make_
     assert threshold == 0.70
     assert best == pytest.approx(0.65, abs=0.02)
 
-    # Cosine 0.80 -> match, and returned score is unchanged.
+    # Above Threshold
     noise2 = _vec(43, identity=0.0).flatten()
     query2 = 0.80 * _base() + math.sqrt(1 - 0.80 ** 2) * noise2
     matched2, best2, _ = await fe.verify_1to1(db_session, sid, query2.reshape(1, -1))
@@ -176,25 +179,27 @@ async def test_verify_respects_adaptive_threshold(monkeypatch, db_session, make_
     assert best2 == pytest.approx(0.80, abs=0.02)
 
 
+# Adaptation Gate
 @pytest.mark.anyio
 async def test_adaptation_gate_never_below_verification():
     assert fe.adaptation_gate(0.70) == 0.70
     assert fe.adaptation_gate(0.45) == fe.ADAPT_STRONG_SIMILARITY
 
 
+# Centroid EWMA — updates once per day from previous day's highest-quality capture
 @pytest.mark.anyio
 async def test_centroid_updates_once_per_day_with_best_capture(db_session, make_student, monkeypatch):
     sid = await make_student()
     current = {"dt": datetime(2026, 3, 1, 9, 0, tzinfo=timezone.utc)}
     monkeypatch.setattr(fe, "_utc_now", lambda: current["dt"])
 
+    # Initial Capture
     first = _vec(500, identity=0.9)
     await fe.harvest(db_session, sid, first, meta={"face_px": 100.0})
     centroid_after_first = list((await fe.load_enrollment(db_session, sid)).centroid)
     assert centroid_after_first == pytest.approx(first.flatten().tolist(), abs=1e-6)
 
-    # Five more same-day captures, increasing quality. Centroid stays put;
-    # pending holds the best-quality capture.
+    # Same-Day Pending
     best = first
     for i in range(5):
         v = _vec(501 + i, identity=0.9)
@@ -204,7 +209,7 @@ async def test_centroid_updates_once_per_day_with_best_capture(db_session, make_
     assert row.centroid == pytest.approx(centroid_after_first, abs=1e-6)
     assert row.pending_vec == pytest.approx(best.flatten().tolist(), abs=1e-6)
 
-    # Next day: exactly one EWMA update, using the previous day's best capture.
+    # Next-Day Blend
     pending_before = list(row.pending_vec)
     current["dt"] = datetime(2026, 3, 2, 9, 0, tzinfo=timezone.utc)
     await fe.harvest(db_session, sid, _vec(600, identity=0.9), meta={"face_px": 50.0})
@@ -219,6 +224,7 @@ async def test_centroid_updates_once_per_day_with_best_capture(db_session, make_
     assert row.centroid_day == "2026-03-02"
 
 
+# Flip Readiness
 @pytest.mark.anyio
 async def test_no_picture_cap_six_sessions_per_day_flips_after_two_days(db_session, make_student, monkeypatch):
     sid = await make_student()
@@ -226,14 +232,15 @@ async def test_no_picture_cap_six_sessions_per_day_flips_after_two_days(db_sessi
     monkeypatch.setattr(fe, "_utc_now", lambda: current["dt"])
     for day in (1, 2):
         current["dt"] = datetime(2026, 4, day, 8, 0, tzinfo=timezone.utc)
-        for i in range(6):  # 4-6 classes/day: all six may harvest
+        for i in range(6):
             assert await fe.harvest(db_session, sid, _vec(700 + day * 10 + i, identity=0.9)) is not None
     row = await fe.load_enrollment(db_session, sid)
-    assert row.ref_count == fe.MAX_EXEMPLARS  # set bounded, admissions not
+    assert row.ref_count == fe.MAX_EXEMPLARS
     assert row.ref_days == 2
     assert fe.is_flip_ready(row)
 
 
+# Dimension Reset — model head width change invalidates old reference vectors
 @pytest.mark.anyio
 async def test_head_width_change_resets_references(db_session, make_student):
     sid = await make_student()
@@ -244,6 +251,7 @@ async def test_head_width_change_resets_references(db_session, make_student):
     assert len(row.embeddings[0]["vec"]) == 512
 
 
+# Expiry Purge
 @pytest.mark.anyio
 async def test_expired_enrollment_is_purged(db_session, make_student):
     sid = await make_student()
@@ -253,14 +261,12 @@ async def test_expired_enrollment_is_purged(db_session, make_student):
     assert await fe.load_enrollment(db_session, sid) is None
 
 
+# SFace Bounds
 @pytest.mark.anyio
 async def test_sface_128d_uses_calibrated_bounds_and_adaptation_gate(db_session, make_student):
     sid = await make_student()
-    from app.models.attendance import FaceEnrollment
-
     row = FaceEnrollment(student_id=sid)
     db_session.add(row)
-    # Near-identical 128-d refs clamp to SFace ceiling (0.44), not ArcFace ceiling (0.58).
     _set_refs(
         row,
         [{"vec": (_base(128) + 0.001 * np.random.default_rng(i).standard_normal(128)).tolist()} for i in range(5)],
@@ -271,30 +277,28 @@ async def test_sface_128d_uses_calibrated_bounds_and_adaptation_gate(db_session,
     assert fe.adaptation_gate(t_sface, vec_dim=128) == fe.SFACE_ADAPT_STRONG_SIMILARITY
 
 
+# Snapshot Mismatch
 @pytest.mark.anyio
 async def test_snapshot_bypasses_1to1_on_head_width_mismatch(db_session, make_student):
     sid = await make_student()
-    from app.models.attendance import FaceEnrollment
-
     row = FaceEnrollment(student_id=sid)
     db_session.add(row)
     _set_refs(row, [{"vec": _base(128).tolist()} for _ in range(5)])
     row.centroid = _base(128).tolist()
     await db_session.commit()
 
-    # Same dim -> active 1:1 profile returned (with centroid).
     profile_128 = fe.snapshot_verification_profile(row, expected_dim=128)
     assert profile_128 is not None
     assert profile_128[2] is not None
 
-    # Head swapped to ArcFace 512-d -> must bypass stale 1:1 so harvest() can reset.
     assert fe.snapshot_verification_profile(row, expected_dim=512) is None
 
 
+# Quality Eviction
 @pytest.mark.anyio
 async def test_harvest_rejects_degraded_metadata_and_evicts_outliers_first(db_session, make_student):
     sid = await make_student()
-    # Degraded frames (CLAHE rescue, blurry, tiny face, extreme yaw, underexposed) must not enroll.
+    # Degraded Rejection
     assert await fe.harvest(db_session, sid, _vec(1, identity=0.9), meta={"face_px": 15000.0, "was_rescued": True, "blur": 80.0, "yaw": 0.05, "exposure": 120.0}) is None
     assert await fe.harvest(db_session, sid, _vec(2, identity=0.9), meta={"face_px": 15000.0, "was_rescued": False, "blur": 5.0, "yaw": 0.05, "exposure": 120.0}) is None
     assert await fe.harvest(db_session, sid, _vec(3, identity=0.9), meta={"face_px": 1500.0, "was_rescued": False, "blur": 80.0, "yaw": 0.05, "exposure": 120.0}) is None
@@ -302,15 +306,12 @@ async def test_harvest_rejects_degraded_metadata_and_evicts_outliers_first(db_se
     assert await fe.harvest(db_session, sid, _vec(5, identity=0.9), meta={"face_px": 15000.0, "was_rescued": False, "blur": 80.0, "yaw": 0.05, "exposure": 10.0}) is None
     assert await fe.load_enrollment(db_session, sid) is None
 
-    # Crispness/frontality ranking prefers crisp frames over slightly larger blurry ones.
+    # Quality Scoring
     sharp_q = fe._capture_quality_score(16000.0, 120.0, 0.05)
     blurry_big_q = fe._capture_quality_score(24000.0, 20.0, 0.25)
     assert sharp_q > blurry_big_q
 
-    # Seed 4 clean healthy captures + 1 isolated bad ref directly in DB, then harvest 1 clean capture:
-    # the isolated outlier (mean_sim < OUTLIER_MIN_SIMILARITY) must be evicted and centroid re-anchored.
-    from app.models.attendance import FaceEnrollment
-
+    # Outlier Eviction
     row = FaceEnrollment(student_id=sid)
     db_session.add(row)
     healthy = [{"vec": _vec(10 + i, identity=0.95).flatten().tolist(), "day": "2026-01-01", "quality": 20000.0, "blur": 50.0, "yaw": 0.05, "exposure": 120.0, "created_at": "2026-01-01T00:00:00+00:00"} for i in range(4)]
@@ -325,38 +326,41 @@ async def test_harvest_rejects_degraded_metadata_and_evicts_outliers_first(db_se
     assert remark is not None
     updated = await fe.load_enrollment(db_session, sid)
     assert all(ref["vec"] != outlier_vec for ref in updated.embeddings)
-    # Centroid is re-anchored away from the evicted outlier.
     assert fe._cos(updated.centroid, outlier_vec) < 0.50
 
 
+# CLAHE Rescue — keeps unenhanced image for embedding so lighting boost does not distort features
 def test_clahe_rescue_keeps_natural_image_for_embedding():
-    import cv2 as _cv2
-    from app.services.face_engine import FaceMatchingEngine
-
-    # Dim textured frame (mean ~32 >= 18) where detector only fires after CLAHE rescue.
     rng = np.random.default_rng(11)
     img = (rng.integers(24, 42, size=(48, 48, 3))).astype(np.uint8)
-    png_bytes = _cv2.imencode(".png", img)[1].tobytes()
+    png_bytes = cv2.imencode(".png", img)[1].tobytes()
     fake_face = np.array([[2, 2, 28, 28, 8, 6, 20, 6, 14, 14, 8, 22, 20, 22, 0.9]], dtype=np.float32)
 
     seen = {}
 
+    # Fake Detector
     class _FakeDetector:
+        # Init Counter
         def __init__(self):
             self.calls = 0
 
+        # Input Size
         def setInputSize(self, size):
             pass
 
+        # Rescue Detection
         def detect(self, image):
             self.calls += 1
             return None, (None if self.calls == 1 else fake_face)
 
+    # Fake Recognizer
     class _FakeRecognizer:
+        # Align Crop
         def alignCrop(self, image, face):
             seen["mean"] = float(np.mean(image))
             return image[0:16, 0:16]
 
+        # Feature Vector
         def feature(self, aligned):
             return np.ones((1, 128), dtype=np.float32)
 
@@ -371,11 +375,10 @@ def test_clahe_rescue_keeps_natural_image_for_embedding():
     assert seen["mean"] == pytest.approx(float(np.mean(img)), abs=1.0)
 
 
+# Centroid Fallback
 @pytest.mark.anyio
 async def test_verify_1to1_uses_centroid_alongside_exemplars(db_session, make_student):
     sid = await make_student()
-    from app.models.attendance import FaceEnrollment
-
     row = FaceEnrollment(student_id=sid)
     db_session.add(row)
     other = _vec(77, identity=0.0).flatten().tolist()

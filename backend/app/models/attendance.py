@@ -1,18 +1,36 @@
-import uuid
+# Attendance Models
+
 from datetime import date, datetime, timezone
 from typing import Optional
+import uuid
 
-from sqlalchemy import Boolean, CheckConstraint, Date, DateTime, Float, ForeignKey, Index, Integer, JSON, LargeBinary, Numeric, String, Text, UniqueConstraint, text
+from sqlalchemy import (
+    Boolean,
+    CheckConstraint,
+    Date,
+    DateTime,
+    Float,
+    ForeignKey,
+    Index,
+    Integer,
+    JSON,
+    LargeBinary,
+    Numeric,
+    String,
+    Text,
+    UniqueConstraint,
+    text,
+)
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 
-# Base declarative class for all SQLAlchemy database models
+# Declarative Base
 class Base(DeclarativeBase):
     pass
 
 
-# User account record for students, teachers, and administrators
+# User Model
 class User(Base):
     __tablename__ = "users"
 
@@ -30,10 +48,7 @@ class User(Base):
     semester: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     section: Mapped[Optional[str]] = mapped_column(String(10), nullable=True)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
-    # R7: bumped on server-side logout. Every token embeds the account's
-    # version at issue time and is rejected on mismatch; the DDL adds the
-    # column as NOT NULL DEFAULT 0, and a MISSING claim is treated as v0 so
-    # pre-feature tokens keep working after deploy.
+    # Logout Revocation — incremented on logout to invalidate prior JWTs
     token_version: Mapped[int] = mapped_column(Integer, default=0, nullable=False, server_default="0")
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
@@ -45,14 +60,8 @@ class User(Base):
     )
 
 
+# Profile Photo — stored separately so image bytes stay off User queries
 class UserProfilePhoto(Base):
-    """Owner-only, fixed-ratio avatar plus the palette used by the UI.
-
-    Stored in a separate table so the hot `users` row (loaded on every
-    authenticated request) never carries image bytes. Original uploads are
-    discarded; only a tiny processed 1:1 JPEG lives here.
-    """
-
     __tablename__ = "user_profile_photos"
 
     user_id: Mapped[uuid.UUID] = mapped_column(
@@ -60,19 +69,18 @@ class UserProfilePhoto(Base):
     )
     data: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
     mime: Mapped[str] = mapped_column(String(32), nullable=False, default="image/jpeg")
-    # Content hash prefix: cache-busting URL version + ETag.
+    # Content Hash — cache-busting ETag prefix
     etag: Mapped[str] = mapped_column(String(32), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
     )
-    # Three colors (hex #RRGGBB) quantized at upload time so clients never
-    # decode an image to derive a background palette.
+    # Quantized Palette — three #RRGGBB colors extracted at upload time
     color_primary: Mapped[str] = mapped_column(String(7), nullable=False)
     color_secondary: Mapped[str] = mapped_column(String(7), nullable=False)
     color_tertiary: Mapped[str] = mapped_column(String(7), nullable=False)
 
 
-# Academic course metadata assigned to instructor
+# Course Model
 class Course(Base):
     __tablename__ = "courses"
 
@@ -95,7 +103,7 @@ class Course(Base):
     periods_l: Mapped[Optional[int]] = mapped_column(Integer, default=3, nullable=True)
     periods_t: Mapped[Optional[int]] = mapped_column(Integer, default=1, nullable=True)
     periods_p: Mapped[Optional[int]] = mapped_column(Integer, default=0, nullable=True)
-    # Bounded dynamic BLE neighbor RSSI floor [-88, -84] dBm tuned per course.
+    # RSSI Cutoff — per-course BLE threshold updated by calibration
     rssi_cutoff: Mapped[int] = mapped_column(Integer, default=-86, nullable=False, server_default="-86")
     rssi_calibrated_session_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
@@ -113,7 +121,7 @@ class Course(Base):
     )
 
 
-# Syllabus unit or module for an academic course
+# Course Unit
 class CourseUnit(Base):
     __tablename__ = "course_units"
 
@@ -138,7 +146,7 @@ class CourseUnit(Base):
     )
 
 
-# Individual syllabus topic or experiment inside a course unit
+# Unit Topic
 class UnitTopic(Base):
     __tablename__ = "unit_topics"
 
@@ -159,7 +167,7 @@ class UnitTopic(Base):
     unit: Mapped["CourseUnit"] = relationship(back_populates="topics")
 
 
-# Attendance session initiated by instructor for class verification
+# Attendance Session
 class AttendanceSession(Base):
     __tablename__ = "attendance_sessions"
 
@@ -173,12 +181,9 @@ class AttendanceSession(Base):
     course_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("courses.id"))
     teacher_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id"))
     session_token: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
-    # H5: canonical salt is server-generated (high entropy). Wire salt for the
-    # BLE beacon is derived deterministically; widened from 8 to hold canonical.
+    # Session Salt — server secret used to derive BLE beacon salts
     session_salt: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
-    # Eligibility snapshot ("what class is this session FOR") set once at
-    # creation from the teacher's selection or the course row. The student
-    # gate compares in-memory at submit — no per-check-in joins.
+    # Eligibility Snapshot — captured at creation so later profile edits do not alter history
     eligibility_program: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
     eligibility_department: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
     eligibility_semester: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
@@ -191,22 +196,15 @@ class AttendanceSession(Base):
         DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
     )
     ended_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
-    # 40s wall-clock timeline (10s cold-start + 30s active countdown):
-    # game_starts_at = T0 + 10s, game_ends_at = T0 + 32s (null on legacy sessions).
     game_starts_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     game_ends_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
-    # Set in the same transaction as committed audit verdicts; null means no audit ran.
     audit_run_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     total_enrolled: Mapped[int] = mapped_column(default=0)
     total_verified: Mapped[int] = mapped_column(default=0)
-    # Honest-counter rename (was total_spoofers): this is the session's
-    # UNVERIFIED count — every attendance record that did not end VERIFIED
-    # (witnessed offline students, isolated, spoofers, proxy flags). The old
-    # name promised "spoofers" but the flag statuses are a superset.
     total_unverified: Mapped[int] = mapped_column(default=0)
     rssi_cutoff: Mapped[int] = mapped_column(Integer, default=-86, nullable=False, server_default="-86")
 
-    # Composite indexes for instructor session listings and query acceleration
+    # Session Indexes — enforces unique active token per college
     __table_args__ = (
         Index("ix_attendance_sessions_teacher_started", "teacher_id", "started_at"),
         Index("ix_attendance_sessions_course_started", "course_id", "started_at"),
@@ -221,15 +219,12 @@ class AttendanceSession(Base):
         ),
     )
 
-    # One-to-many relationship linking session to audited student records
-    # Keep lazy="select" so hot-path session lookups (/join, /submit-neighbors,
-    # background scheduler) never hydrate all classmates' rows implicitly.
     records: Mapped[list["AttendanceRecord"]] = relationship(
         back_populates="session", cascade="all, delete-orphan", lazy="select"
     )
 
 
-# Final audited attendance record for an individual student in a session
+# Attendance Record
 class AttendanceRecord(Base):
     __tablename__ = "attendance_records"
 
@@ -251,13 +246,11 @@ class AttendanceRecord(Base):
         JSON().with_variant(JSONB, "postgresql"), default=list
     )
     remarks: Mapped[Optional[str]] = mapped_column(String, nullable=True)
-    # Chimp cognitive challenge score (client-attested, gated at submit)
     game_score: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     recorded_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
     )
 
-    # Indexes and unique constraints per session
     __table_args__ = (
         Index("ix_attendance_records_session_status", "session_id", "status"),
         Index("ix_attendance_records_session_student", "session_id", "student_id"),
@@ -266,33 +259,24 @@ class AttendanceRecord(Base):
         UniqueConstraint("session_id", "student_id", name="unique_session_student"),
     )
 
-    # Many-to-one relationship linking record back to parent attendance session
     session: Mapped["AttendanceSession"] = relationship(back_populates="records")
 
 
+# Face Enrollment
 class FaceEnrollment(Base):
     __tablename__ = "face_enrollments"
 
-    # F1 (docs/future_plans.md): passive 1:1 face-verification references.
-    # Stores ONLY embedding descriptors — never images. Embeddings are
-    # harvested from quality-gated, auto-verified daily captures (teacher
-    # overrides of face-flagged submissions are explicitly excluded: that
-    # channel also clears suspect proxies and would poison the template).
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     student_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), ForeignKey("users.id"), nullable=False, unique=True
     )
-    # 3-5 exemplar records: {vec, day, quality, yaw, exposure, created_at}.
-    # Only descriptors are stored — never images. Width follows the active
-    # engine head (128 SFace / 512 ArcFace).
     embeddings: Mapped[Optional[list]] = mapped_column(
         JSON().with_variant(JSONB, "postgresql"), nullable=True
     )
     centroid: Mapped[Optional[list]] = mapped_column(
         JSON().with_variant(JSONB, "postgresql"), nullable=True
     )
-    # Bounded adaptation: centroid updates at most once per UTC day, using the
-    # best-quality capture of the previous day (held in pending_* until then).
+    # Centroid Candidate — stages one daily update for next-day promotion
     centroid_day: Mapped[Optional[str]] = mapped_column(String(10), nullable=True)
     pending_vec: Mapped[Optional[list]] = mapped_column(
         JSON().with_variant(JSONB, "postgresql"), nullable=True
@@ -314,6 +298,7 @@ class FaceEnrollment(Base):
     )
 
 
+# Email OTP
 class EmailOTP(Base):
     __tablename__ = "email_otps"
 
@@ -334,12 +319,7 @@ class EmailOTP(Base):
     )
 
 
-# Leave application: student -> department HOD workflow. The explicit
-# from/to date range IS the duration (whole calendar days, inclusive);
-# finalize later marks covered students "LEAVE" instead of "ABSENT".
-# Department is a snapshot of the student's department at submit time
-# (uppercased) so HOD queue matching never shifts if the account's department
-# is edited later.
+# Leave Application
 class LeaveApplication(Base):
     __tablename__ = "leave_applications"
 
@@ -353,8 +333,7 @@ class LeaveApplication(Base):
     student_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), ForeignKey("users.id"), nullable=False
     )
-    # Width 100 mirrors User.department (String(100)) — a narrower column 500s
-    # on commit for students with long department names.
+    # Department Snapshot — uppercased at submission for consistent HOD filtering
     department: Mapped[str] = mapped_column(String(100), nullable=False)
     from_date: Mapped[date] = mapped_column(Date, nullable=False)
     to_date: Mapped[date] = mapped_column(Date, nullable=False)
@@ -379,10 +358,6 @@ class LeaveApplication(Base):
         Index("ix_leave_apps_dept_status", "department", "status"),
         Index("ix_leave_apps_student_created", "student_id", "created_at"),
         Index("ix_leave_college_term_status", "college_id", "term_id", "status"),
-        # Declared in the ORM so Base.metadata.create_all (which runs BEFORE
-        # POSTGRES_SCHEMA_SYNC_BLOCK) produces the same guarded table the sync
-        # block's CREATE TABLE IF NOT EXISTS expects — on a fresh Postgres DB
-        # the sync block's no-op must not leave the guards missing.
         CheckConstraint("to_date >= from_date", name="ck_leave_apps_dates"),
         CheckConstraint(
             "status IN ('PENDING', 'APPROVED', 'REJECTED')",
@@ -391,7 +366,7 @@ class LeaveApplication(Base):
     )
 
 
-# Binary proof/attachment stored separately so list queries never pull up-to-1MB BLOBs.
+# Leave Attachment — stored separately so binary payloads stay off list queries
 class LeaveApplicationAttachment(Base):
     __tablename__ = "leave_application_attachments"
 

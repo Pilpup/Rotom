@@ -1,3 +1,5 @@
+// Glass Date Picker
+
 package com.college.core.ui.components
 
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -51,6 +53,7 @@ import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Locale
 
+// Preallocated Formatters — avoids per-cell SimpleDateFormat and string allocations
 private val MONTH_YEAR_FORMAT = object : ThreadLocal<SimpleDateFormat>() {
     override fun initialValue(): SimpleDateFormat = SimpleDateFormat("MMMM yyyy", Locale.US).apply {
         timeZone = UtcIsoDateFormat.UTC_ZONE
@@ -61,7 +64,7 @@ private val WEEKDAY_HEADERS = listOf("S", "M", "T", "W", "T", "F", "S")
 private val DAY_LABELS = Array(32) { day -> day.toString() }
 private const val MILLIS_PER_DAY = 86_400_000L
 
-/** Builds 7-day UTC-midnight calendar weeks for (year, monthZeroBased), filtering past dates. */
+// Calendar Grid — filters out weeks completely before minDateUtcMillis
 fun buildCalendarWeeksForMonth(
     year: Int,
     monthZeroBased: Int,
@@ -87,10 +90,7 @@ fun buildCalendarWeeksForMonth(
     return slots.chunked(7).filter { week -> week.any { it != null } }
 }
 
-/**
- * Translucent glass date picker supporting optional bounds, dimmed Sundays,
- * and long-press multi-select without per-cell Date formatting allocations.
- */
+// Date Picker Popup — supports single, long-press multi, and tap-multi without per-cell allocations
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun MinimalGlassDatePickerPopup(
@@ -107,6 +107,7 @@ fun MinimalGlassDatePickerPopup(
     onConfirmDates: (Set<Long>) -> Unit = {},
     onDismiss: () -> Unit
 ) {
+    // Picker State — clamps initial month to [min, max] so out-of-range dates never open
     val utc = remember { UtcIsoDateFormat.UTC_ZONE }
     val minCal = remember(minDateUtcMillis) {
         minDateUtcMillis?.let { Calendar.getInstance(utc).apply { timeInMillis = it } }
@@ -159,6 +160,7 @@ fun MinimalGlassDatePickerPopup(
     }
     val accent = profileAccentColor()
     val colors = AppTheme.colors
+    // Popup Positioning
     val density = LocalDensity.current
     val positionProvider = remember(density) {
         object : PopupPositionProvider {
@@ -200,6 +202,7 @@ fun MinimalGlassDatePickerPopup(
                     .padding(horizontal = 18.dp, vertical = 18.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
+                // Month Header
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -261,6 +264,7 @@ fun MinimalGlassDatePickerPopup(
                     }
                 }
 
+                // Weekday Row
                 Row(modifier = Modifier.fillMaxWidth()) {
                     WEEKDAY_HEADERS.forEachIndexed { colIdx, dayInitial ->
                         val isSundayHeader = graySundays && colIdx == 0
@@ -278,6 +282,7 @@ fun MinimalGlassDatePickerPopup(
                     }
                 }
 
+                // Day Grid — derives day number from UTC midnight offset to avoid Calendar per cell
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     weeks.forEach { week ->
                         Row(modifier = Modifier.fillMaxWidth()) {
@@ -373,6 +378,7 @@ fun MinimalGlassDatePickerPopup(
                     }
                 }
 
+                // Multi-Select Footer
                 if (tapMultiSelect || (allowMultiSelect && isMultiMode)) {
                     GlassDivider()
                     val canConfirm = tapMultiSelect || draftDates.isNotEmpty()

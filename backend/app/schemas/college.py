@@ -1,3 +1,5 @@
+# College Schemas
+
 from __future__ import annotations
 
 from datetime import datetime
@@ -7,23 +9,27 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field
 
 
+# Branch Config
 class BranchConfigSchema(BaseModel):
     code: str = Field(..., min_length=1, max_length=32)
     name: str = Field(..., min_length=1, max_length=120)
 
 
+# Program Config
 class ProgramConfigSchema(BaseModel):
     name: str = Field(..., min_length=1, max_length=50)
     semester_count: int = Field(default=8, ge=1, le=20)
     branches: list[BranchConfigSchema] = Field(default_factory=list)
 
 
+# Roll Rule
 class RollNumberRuleSchema(BaseModel):
     regex: Optional[str] = Field(default=None, max_length=256)
     example: Optional[str] = Field(default=None, max_length=64)
     hint: Optional[str] = Field(default=None, max_length=200)
 
 
+# Academic Config
 class CollegeAcademicConfigSchema(BaseModel):
     programs: list[ProgramConfigSchema] = Field(default_factory=list)
     roll_number_rule: Optional[RollNumberRuleSchema] = None
@@ -32,6 +38,7 @@ class CollegeAcademicConfigSchema(BaseModel):
     batch_types: list[str] = Field(default_factory=lambda: ["Lecture", "Lab", "Tutorial"])
 
 
+# Term Response
 class AcademicTermResponse(BaseModel):
     id: UUID
     college_id: UUID
@@ -46,6 +53,7 @@ class AcademicTermResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
+# College Public
 class CollegePublicResponse(BaseModel):
     id: UUID
     code: str
@@ -57,6 +65,7 @@ class CollegePublicResponse(BaseModel):
     academic_config: dict[str, Any]
 
 
+# College Admin
 class CollegeAdminResponse(BaseModel):
     id: UUID
     code: str
@@ -75,6 +84,7 @@ class CollegeAdminResponse(BaseModel):
     created_at: datetime
 
 
+# College Create
 class CollegeCreateRequest(BaseModel):
     code: str = Field(..., min_length=2, max_length=32)
     name: str = Field(..., min_length=2, max_length=200)
@@ -87,6 +97,7 @@ class CollegeCreateRequest(BaseModel):
     start_paused: bool = False
 
 
+# College Update
 class CollegeUpdateRequest(BaseModel):
     name: Optional[str] = Field(default=None, min_length=2, max_length=200)
     short_name: Optional[str] = Field(default=None, max_length=64)
@@ -96,11 +107,13 @@ class CollegeUpdateRequest(BaseModel):
     is_active: Optional[bool] = None
 
 
+# Import Topic
 class ImportTopicSpec(BaseModel):
     topic_order: int = Field(..., ge=1)
     topic_name: str = Field(..., min_length=1)
 
 
+# Import Unit
 class ImportUnitSpec(BaseModel):
     unit_number: int = Field(..., ge=1)
     unit_title: str = Field(..., min_length=1, max_length=255)
@@ -108,6 +121,7 @@ class ImportUnitSpec(BaseModel):
     topics: list[ImportTopicSpec] = Field(default_factory=list)
 
 
+# Import Course
 class ImportCourseSpec(BaseModel):
     course_code: str = Field(..., min_length=2, max_length=30)
     course_name: str = Field(..., min_length=2, max_length=200)
@@ -124,6 +138,7 @@ class ImportCourseSpec(BaseModel):
     units: list[ImportUnitSpec] = Field(default_factory=list)
 
 
+# Import User
 class ImportUserSpec(BaseModel):
     email: str = Field(..., min_length=3, max_length=255)
     name: str = Field(..., min_length=2, max_length=120)
@@ -136,6 +151,7 @@ class ImportUserSpec(BaseModel):
     section: Optional[str] = Field(default=None, max_length=10)
 
 
+# Import Book
 class ImportBookSpec(BaseModel):
     title: str = Field(..., min_length=1, max_length=255)
     author: str = Field(..., min_length=1, max_length=255)
@@ -149,6 +165,7 @@ class ImportBookSpec(BaseModel):
     table_of_contents: Optional[str] = None
 
 
+# Import Pack
 class CollegeImportPack(BaseModel):
     college: CollegeCreateRequest
     courses: list[ImportCourseSpec] = Field(default_factory=list)
@@ -156,6 +173,7 @@ class CollegeImportPack(BaseModel):
     books: list[ImportBookSpec] = Field(default_factory=list)
 
 
+# Import Result
 class CollegeImportResult(BaseModel):
     college: CollegePublicResponse
     courses_created: int = 0
@@ -166,11 +184,13 @@ class CollegeImportResult(BaseModel):
     books_updated: int = 0
 
 
+# End Semester
 class EndSemesterRequest(BaseModel):
     notes: Optional[str] = Field(default=None, max_length=500)
     write_archive_file: bool = True
 
 
+# End Response
 class EndSemesterResponse(BaseModel):
     college_code: str
     semester_status: str
@@ -178,6 +198,7 @@ class EndSemesterResponse(BaseModel):
     archive_file: Optional[str] = None
 
 
+# Start Semester
 class StartSemesterRequest(BaseModel):
     name: str = Field(..., min_length=2, max_length=120)
     code: Optional[str] = Field(default=None, max_length=40)
@@ -185,6 +206,7 @@ class StartSemesterRequest(BaseModel):
     carry_courses: bool = False
 
 
+# Start Response
 class StartSemesterResponse(BaseModel):
     college_code: str
     semester_status: str
@@ -193,6 +215,7 @@ class StartSemesterResponse(BaseModel):
     courses_carried: int = 0
 
 
+# Archived Course
 class ArchivedCourseItem(BaseModel):
     id: UUID
     course_code: str
@@ -202,6 +225,7 @@ class ArchivedCourseItem(BaseModel):
     semester: Optional[int] = None
 
 
+# Archived Session
 class ArchivedSessionItem(BaseModel):
     id: UUID
     course_id: UUID
@@ -224,6 +248,7 @@ class ArchivedSessionItem(BaseModel):
     student_status: Optional[str] = None
 
 
+# Archived Leave
 class ArchivedLeaveItem(BaseModel):
     id: UUID
     student_id: UUID
@@ -238,6 +263,7 @@ class ArchivedLeaveItem(BaseModel):
     created_at: datetime
 
 
+# Term Archive
 class TermArchiveResponse(BaseModel):
     college_code: str
     college_name: str

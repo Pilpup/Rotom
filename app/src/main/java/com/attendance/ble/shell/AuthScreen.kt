@@ -1,3 +1,5 @@
+// Auth Screen
+
 package com.attendance.ble.shell
 
 import android.view.HapticFeedbackConstants
@@ -59,7 +61,6 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.outlined.Backspace
 import androidx.compose.material.icons.filled.Visibility
@@ -142,13 +143,14 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
-// Authentication flow steps
+// Auth Steps
 private enum class AuthStep {
     CREDENTIALS,
     OTP_VERIFICATION,
     REGISTER_PROFILE
 }
 
+// OTP Status
 private enum class OtpVisualStatus {
     IDLE,
     VERIFYING,
@@ -156,7 +158,7 @@ private enum class OtpVisualStatus {
     ERROR
 }
 
-// Dedicated full-screen authentication interface
+// Auth Flow
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
 fun AuthScreen(
@@ -192,8 +194,7 @@ fun AuthScreen(
         }
     }
 
-    // BOOKMARK(college-auth): Approach #3 — automatically resolve college from student/faculty
-    // institutional email domain when `email_domains` are configured; fall back to default college.
+    // College Lookup — resolves from email domain first and falls back to default college
     val activeEmailDomain = remember(emailInput, pendingEmail) {
         val candidate = pendingEmail.ifBlank { emailInput }.trim().lowercase()
         candidate.substringAfter("@", "").trim()
@@ -208,6 +209,7 @@ fun AuthScreen(
         }
     }
 
+    // OTP Verification — defers session commit until the success wave finishes
     fun submitOtpVerification(rawCode: String) {
         val code = rawCode.trim()
         if (code.length != 6 || isAuthLoading || otpStatus == OtpVisualStatus.SUCCESS) return
@@ -285,7 +287,7 @@ fun AuthScreen(
         }
     }
 
-    // Sequential 1-second left-to-right green digit wave; only commit session / advance after completion.
+    // Success Wave — commits session or advances only after the 6-digit wave finishes
     LaunchedEffect(otpStatus) {
         if (otpStatus == OtpVisualStatus.SUCCESS) {
             verifiedBoxCount = 0
@@ -314,9 +316,8 @@ fun AuthScreen(
         }
     }
 
+    // Resend Cooldown — cancels prior job so repeated taps cannot double-tick
     fun startCooldownTimer() {
-        // Cancel any previous loop: a second invocation must not spawn a second
-        // ticker decrementing the same state twice as fast.
         cooldownJob?.cancel()
         resendCooldown = 45
         cooldownJob = scope.launch {
@@ -365,7 +366,7 @@ fun AuthScreen(
     val fieldColors = appTextFieldColors(glass = true)
     val formScrollState = rememberScrollState()
     val density = LocalDensity.current
-    // Read IME visibility & animation target before BoxWithConstraints(.imePadding()) consumes it
+    // IME Tracking — reads insets before imePadding consumes them to glide the submit pill cleanly
     val imeBottomPx = WindowInsets.ime.getBottom(density)
     val imeTargetBottomPx = WindowInsets.imeAnimationTarget.getBottom(density)
     val isImeVisible = imeBottomPx > 0
@@ -393,7 +394,7 @@ fun AuthScreen(
     }
     val dockPillAboveIme = isImeSettledOpen
 
-    // Live registration format validation driven by selected college's academic rules
+    // Field Validation
     val cleanPassword = passwordInput.trimEnd()
     val studentRollError = if (selectedRole == Role.STUDENT) {
         if (activeCollegeConfig.rollNumberRule?.regex != null) {
@@ -454,12 +455,13 @@ fun AuthScreen(
         ) { step ->
         when (step) {
         AuthStep.CREDENTIALS -> {
+            // Credentials Step
             val headerState = rememberCollapsingHeaderState(
                 expandedHeight = viewingAreaHeight,
                 collapsedHeight = 56.dp
             )
 
-            // Snap the header up when the keyboard opens on Sign In or Register, and keep it snapped up.
+            // Header Collapse — snaps header up on keyboard open and keeps it collapsed
             LaunchedEffect(isImeVisible) {
                 if (isImeVisible) {
                     headerState.collapseIfExpanded(authHeaderCollapseSpec)
@@ -477,6 +479,7 @@ fun AuthScreen(
                 emailError == null &&
                 passwordError == null
 
+            // Sign In
             fun submitSignIn() {
                 val email = normalizedEmail
                 val password = sanitizePasswordSubmit(passwordInput)
@@ -515,6 +518,7 @@ fun AuthScreen(
                 }
             }
 
+            // Register Phase 1
             fun submitRegisterPhase1() {
                 if (!registerFormValid || isAuthLoading) return
                 focusManager.clearFocus()
@@ -586,10 +590,10 @@ fun AuthScreen(
                     glowColor = crystalAccent,
                     onPillClick = onCredsSubmit,
                     topContent = {
-                        // Matches HomeScreen's 14.dp gap under viewingAreaHeight and clears verticalEdgeFade top fade cleanly.
+                        // Top Spacer — triggers the 14.dp column gap so content clears verticalEdgeFade
                         Spacer(modifier = Modifier.height(0.dp))
 
-                        // Sliding Crystal Glass segmented mode switcher
+                        // Mode Switcher
                         GlassSurface(
                             shape = RoundedCornerShape(28.dp),
                             modifier = Modifier.fillMaxWidth()
@@ -619,7 +623,7 @@ fun AuthScreen(
                                     label = "auth_register_tab_color"
                                 )
 
-                                // Sliding frosted indicator pill (borderless, concentric 24.dp inside 28.dp card)
+                                // Indicator Pill
                                 GlassSurface(
                                     shape = RoundedCornerShape(24.dp),
                                     nested = true,
@@ -690,10 +694,7 @@ fun AuthScreen(
                     animateCardSize = false,
                     cardContent = {
                         val fieldShape = RoundedCornerShape(18.dp)
-                        // BOOKMARK(college-auth): Approach #3 — no manual college picker on Sign In/Register;
-                        // college will be resolved automatically from institutional email domain later.
-                        // Register has one extra field (Full Name) above Email & Password; explicit internal
-                        // spacing prevents Column spacedBy from snapping 12.dp when exiting composition.
+                        // Credential Fields — explicit bottom padding avoids spacedBy snapping 12.dp when Full Name exits
                         AnimatedVisibility(
                             visible = isRegisterMode,
                             enter = expandVertically(
@@ -826,6 +827,7 @@ fun AuthScreen(
             }
         }
         AuthStep.OTP_VERIFICATION -> {
+            // OTP Step
             BackHandler(enabled = otpStatus != OtpVisualStatus.SUCCESS) {
                 currentStep = AuthStep.CREDENTIALS
                 authErrorText = null
@@ -835,7 +837,6 @@ fun AuthScreen(
             }
 
             Box(modifier = Modifier.fillMaxSize()) {
-                // OTP step: card above, Telegram-style Crystal Glass keypad docked below.
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
@@ -886,7 +887,7 @@ fun AuthScreen(
                                         shakeOffset.animateTo(target, tween(45))
                                     }
                                     delay(140L)
-                                    // Only clear if the user has not already started entering a fresh code
+                                    // Error Reset — skips clearing if the user already started typing a new code
                                     if (otpStatus == OtpVisualStatus.ERROR) {
                                         otpInput = ""
                                         otpStatus = OtpVisualStatus.IDLE
@@ -1027,7 +1028,7 @@ fun AuthScreen(
                                 }
                             }
 
-                            // Resend timer or action
+                            // Resend Control
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.Center,
@@ -1134,7 +1135,7 @@ fun AuthScreen(
             }
         }
         AuthStep.REGISTER_PROFILE -> {
-            // Registration Phase 2: Role & academic/staff details after email OTP verification.
+            // Profile Step
             val profileHeaderState = rememberCollapsingHeaderState(
                 expandedHeight = viewingAreaHeight,
                 collapsedHeight = 56.dp
@@ -1200,6 +1201,7 @@ fun AuthScreen(
                 isAcademicValid &&
                 isSecretValid
 
+            // Profile Submit
             val submitProfileCompletion = {
                 view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                 focusManager.clearFocus()
@@ -1337,6 +1339,7 @@ fun AuthScreen(
                                         ?: "Enter roll number"
                                     val rollExampleLen = activeCollegeConfig.rollNumberRule?.example?.length ?: 16
                                     if (numericOnlyRoll) {
+                                        // Roll Input — disables system IME because a custom numpad handles numeric rolls
                                         @Suppress("DEPRECATION")
                                         CompositionLocalProvider(LocalTextInputService provides null) {
                                             AppTextField(
@@ -1591,10 +1594,7 @@ fun AuthScreen(
     }
 }
 
-/**
- * Scrollable form body with a single oval submit pill that sits docked above the keyboard
- * when open and immediately glides up to sit under the island card the moment IME dismiss begins.
- */
+// Gliding Form — keeps one submit pill docked above the IME and glides it inline on dismiss
 @Composable
 private fun AuthFormWithGlidingPill(
     headerSpacerHeight: Dp,
@@ -1754,6 +1754,7 @@ private fun AuthFormWithGlidingPill(
     }
 }
 
+// Pill Snapshot
 private data class PillPositionSnapshot(
     val visible: Boolean,
     val dockedAboveIme: Boolean,
@@ -1761,10 +1762,7 @@ private data class PillPositionSnapshot(
     val ready: Boolean
 )
 
-/**
- * Bouncy animated visibility wrapper for oval submit pills (used inline under the island
- * when the keyboard is closed, and docked above the keyboard on the right when open).
- */
+// Pill Visibility
 @Composable
 private fun AuthSubmitPillVisibility(
     visible: Boolean,
@@ -1800,9 +1798,7 @@ private fun AuthSubmitPillVisibility(
     }
 }
 
-/**
- * Springy Liquid Glass oval submit pill (`"Next ->"`, `"Verify ->"`, `"Done ->"`).
- */
+// Submit Pill
 @Composable
 private fun AuthSubmitButton(
     label: String,
@@ -1859,6 +1855,7 @@ private fun AuthSubmitButton(
     }
 }
 
+// Error Banner
 @Composable
 private fun AuthErrorText(errorText: String?, topPadding: Dp = 0.dp) {
     AnimatedVisibility(
@@ -1884,6 +1881,7 @@ private fun AuthErrorText(errorText: String?, topPadding: Dp = 0.dp) {
     }
 }
 
+// Field Error
 @Composable
 private fun InlineFieldError(message: String) {
     Text(
@@ -1895,13 +1893,13 @@ private fun InlineFieldError(message: String) {
     )
 }
 
-// Strips trailing spaces added by Android autofill/paste while keeping intentional manual typing smooth.
+// Password Sanitizer — strips trailing spaces from autofill or paste without breaking typing
 private fun sanitizePasswordEdit(previous: String, incoming: String): String =
     if (incoming.length - previous.length > 1) incoming.trimEnd() else incoming
 
 private fun sanitizePasswordSubmit(raw: String): String = raw.trimEnd()
 
-// Minimal Crystal Glass 4x3 numeric keypad matching the live background mesh.
+// OTP Keypad
 @Composable
 private fun CrystalGlassOtpKeypad(
     enabled: Boolean,
@@ -1983,6 +1981,7 @@ private fun CrystalGlassOtpKeypad(
     }
 }
 
+// Keypad Key
 @Composable
 private fun OtpDigitKey(
     digit: Char,
@@ -2015,8 +2014,7 @@ private fun OtpDigitKey(
     }
 }
 
-// ---- Registration format validation helpers -------------------------------
-
+// Email Helpers
 private fun normalizeCollegeEmail(raw: String, emailDomains: List<String> = emptyList()): String {
     val trimmed = raw.trim()
     val preferredDomain = emailDomains.firstOrNull()?.trim()?.takeIf { it.isNotEmpty() } ?: "gmail.com"

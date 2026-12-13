@@ -1,24 +1,20 @@
 #!/usr/bin/env python3
-"""
-Seed script for UTU B.Tech CSE Semester III Syllabus.
-Populates courses, course_units, and unit_topics.
-Safe to run multiple times (idempotent upserts).
-"""
+# Syllabus Seeder
 
 import argparse
 import asyncio
 import uuid
-from typing import List, Dict, Any
+from typing import Any, Dict, List
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
-# Import models
-from app.database import clean_asyncpg_url
 from app.config import settings
+from app.database import clean_asyncpg_url
 from app.models.attendance import Base, Course, CourseUnit, UnitTopic
 
 
+# Syllabus Catalog
 SEMESTER_3_DATA: List[Dict[str, Any]] = [
     {
         "code": "AHT-006",
@@ -579,14 +575,16 @@ SEMESTER_3_DATA: List[Dict[str, Any]] = [
     }
 ]
 
-# Prune unselected optional courses (retaining Digital Electronics, UHV, Python Programming)
+# Optional Filter — excludes unoffered electives from the catalog
 SEMESTER_3_DATA = [
     c for c in SEMESTER_3_DATA
     if c["code"] not in ("AHT-006", "AHT-007", "CST-006")
 ]
 
 
+# Database Seeder
 async def seed_semester_3(db_url: str):
+    # Engine Setup
     clean_url = clean_asyncpg_url(db_url)
     is_postgres = clean_url.startswith("postgresql")
     connect_args = {
@@ -601,6 +599,7 @@ async def seed_semester_3(db_url: str):
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
 
+    # Syllabus Upsert
     async with async_session() as session:
         print(f"Beginning syllabus seeding for 3rd Semester ({len(SEMESTER_3_DATA)} courses)...")
         inserted_courses = 0
@@ -609,7 +608,6 @@ async def seed_semester_3(db_url: str):
 
         for c_data in SEMESTER_3_DATA:
             code = c_data["code"]
-            # Find or create Course
             res = await session.execute(select(Course).where(Course.course_code == code))
             course = res.scalars().first()
 

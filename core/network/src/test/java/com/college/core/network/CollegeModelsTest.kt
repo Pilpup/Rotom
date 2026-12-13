@@ -1,3 +1,4 @@
+// College Model Tests
 package com.college.core.network
 
 import com.college.core.model.BranchConfig
@@ -14,8 +15,10 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
+// Model Tests
 class CollegeModelsTest {
 
+    // Academic Config
     @Test
     fun collegeAcademicConfig_filtersProgramsBranchesAndValidatesRollPattern() {
         val cfg = CollegeAcademicConfig(
@@ -53,6 +56,7 @@ class CollegeModelsTest {
         assertEquals("Enter your roll number", cfg.rollRuleError("   "))
     }
 
+    // Cache Isolation
     @Test
     fun user_isSemesterPausedAndTermScopedCacheKeyIsolatesCollegesAndTerms() {
         val activeUser = User(

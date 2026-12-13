@@ -1,3 +1,5 @@
+# Library Schemas
+
 from datetime import datetime
 from typing import Optional
 from uuid import UUID
@@ -5,7 +7,7 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
-# Request payload for cataloguing a new library book
+# Book Create
 class BookCreateRequest(BaseModel):
     title: str = Field(..., min_length=1, max_length=255)
     author: str = Field(..., min_length=1, max_length=255)
@@ -17,7 +19,7 @@ class BookCreateRequest(BaseModel):
     overview: Optional[str] = Field(None, max_length=5000)
     table_of_contents: Optional[str] = Field(None, max_length=20000)
 
-    # Strips whitespace from ISBN
+    # ISBN Trimmer
     @field_validator("isbn", mode="before")
     @classmethod
     def clean_isbn(cls, v: str) -> str:
@@ -26,7 +28,7 @@ class BookCreateRequest(BaseModel):
         return v
 
 
-# Request payload for updating library book details and inventory
+# Book Update
 class BookUpdateRequest(BaseModel):
     title: Optional[str] = Field(None, min_length=1, max_length=255)
     author: Optional[str] = Field(None, min_length=1, max_length=255)
@@ -39,7 +41,7 @@ class BookUpdateRequest(BaseModel):
     overview: Optional[str] = Field(None, max_length=5000)
     table_of_contents: Optional[str] = Field(None, max_length=20000)
 
-    # Strips whitespace from ISBN
+    # ISBN Trimmer
     @field_validator("isbn", mode="before")
     @classmethod
     def clean_isbn(cls, v: Optional[str]) -> Optional[str]:
@@ -47,7 +49,7 @@ class BookUpdateRequest(BaseModel):
             return v.strip()
         return v
 
-    # Validates that available copies do not exceed total stock
+    # Stock Bounds
     @model_validator(mode="after")
     def validate_stock_bounds(self):
         total = self.total_copies
@@ -57,7 +59,7 @@ class BookUpdateRequest(BaseModel):
         return self
 
 
-# Public library book response schema
+# Book Response
 class BookResponse(BaseModel):
     id: UUID
     title: str
@@ -75,7 +77,7 @@ class BookResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
-# External book metadata lookup response
+# Book Lookup
 class BookLookupResponse(BaseModel):
     title: str
     author: str

@@ -1,3 +1,5 @@
+// Graph Engine
+
 package com.college.feature.attendance
 
 import com.college.feature.attendance.network.GraphEngineStatusResponse
@@ -7,8 +9,10 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
 
+// Gson Suite
 class GraphEngineGsonTest {
 
+    // Engine Models
     @Test
     fun gsonRoundTripsGraphEngineModelsWithBackendFieldNames() {
         val gson = Gson()

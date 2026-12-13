@@ -1,3 +1,4 @@
+// Collapsing Header
 package com.college.core.ui.components
 
 import androidx.compose.animation.AnimatedContent
@@ -74,11 +75,13 @@ import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
+// Collapse Progress
 internal fun computeCollapseProgress(offsetPx: Float, maxCollapsePx: Float): Float {
     if (maxCollapsePx <= 0.5f) return 0f
     return (offsetPx / maxCollapsePx).coerceIn(0f, 1f)
 }
 
+// Fling Snap
 internal fun resolveFlingSnapTarget(
     progress: Float,
     velocityY: Float,
@@ -94,12 +97,11 @@ internal fun resolveFlingSnapTarget(
     }
 }
 
+// Float Lerp
 private fun lerpFloat(start: Float, stop: Float, fraction: Float): Float =
     start + (stop - start) * fraction
 
-/**
- * Coordinates scroll-driven One UI header collapse across any child LazyColumn or vertically scrollable pane.
- */
+// Header State — coordinates scroll-driven header collapse across scrollable panes
 @Stable
 class CollapsingHeaderState(
     private val scope: CoroutineScope,
@@ -124,6 +126,7 @@ class CollapsingHeaderState(
     val currentHeightPx: Float
         get() = (expandedHeightPx - collapseOffsetPx).coerceAtLeast(collapsedHeightPx)
 
+    // Bounds Sync
     fun updateBounds(newExpandedPx: Float, newCollapsedPx: Float) {
         val oldProgress = progress
         expandedHeightPx = newExpandedPx
@@ -151,6 +154,7 @@ class CollapsingHeaderState(
         return true
     }
 
+    // Drag Math
     internal fun onDragDelta(deltaY: Float): Float {
         if (maxCollapsePx <= 0.5f) return 0f
         if (deltaY < 0f && collapseOffsetPx < maxCollapsePx) {
@@ -181,6 +185,7 @@ class CollapsingHeaderState(
         }
     }
 
+    // Settle Animation
     private fun animateTo(
         targetPx: Float,
         spec: SpringSpec<Float> = spring(
@@ -203,6 +208,7 @@ class CollapsingHeaderState(
         }
     }
 
+    // Nested Scroll
     val nestedScrollConnection: NestedScrollConnection = object : NestedScrollConnection {
         override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
             if (source != NestedScrollSource.Drag) return Offset.Zero
@@ -227,6 +233,7 @@ class CollapsingHeaderState(
     }
 }
 
+// Remember Header
 @Composable
 fun rememberCollapsingHeaderState(
     expandedHeight: Dp,
@@ -250,10 +257,7 @@ fun rememberCollapsingHeaderState(
     return state
 }
 
-/**
- * Samsung One UI collapsible header container where the centered hero heading glides smoothly
- * along a curve to dock right next to the top-left Back button, with zero top background overlay.
- */
+// Collapsing Scaffold — drives title glide inside graphicsLayer so scroll frames skip recomposition
 @Composable
 fun CollapsingHeaderScaffold(
     title: String,
@@ -275,6 +279,7 @@ fun CollapsingHeaderScaffold(
     val heroScrollDispatcher = remember { NestedScrollDispatcher() }
     val passThroughNestedConnection = remember { object : NestedScrollConnection {} }
 
+    // Drag Forwarding
     val heroDraggableState = rememberDraggableState { delta ->
         if (delta < 0f) {
             val consumed = state.onDragDelta(delta)
@@ -305,7 +310,7 @@ fun CollapsingHeaderScaffold(
             derivedStateOf { state.currentHeightPx > collapsedHeightPx + 4f }
         }
 
-        // Relayout-only body placement: collapses/expands height without recomposing child screens on scroll
+        // Body Layout — resizes height in layout pass so scroll skips body recomposition
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -327,7 +332,7 @@ fun CollapsingHeaderScaffold(
             content(0.dp)
         }
 
-        // Invisible drag catch over the expanded hero zone so swiping the header area collapses or pulls to refresh
+        // Drag Catch — captures vertical swipes over the expanded header zone
         if (hasDragZone) {
             Box(
                 modifier = Modifier
@@ -355,7 +360,7 @@ fun CollapsingHeaderScaffold(
             )
         }
 
-        // Pure One UI Glide: compute trajectory inside graphicsLayer so scroll frames skip recomposition
+        // Title Glide — animates position and scale in graphicsLayer to skip recomposition
         val expandedCenterX = maxWidthPx * 0.5f
         val compactScale = 20f / 30f
 
@@ -410,7 +415,7 @@ fun CollapsingHeaderScaffold(
             )
         }
 
-        // Fixed top action strip ("<-" on left, optional tools on right)
+        // Action Strip
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -432,9 +437,7 @@ fun CollapsingHeaderScaffold(
     }
 }
 
-/**
- * Tactile back navigation button that nudges the arrow leftward when pressed/clicked.
- */
+// Back Button
 @Composable
 fun AnimatedBackButton(
     onClick: () -> Unit,
@@ -477,11 +480,7 @@ fun AnimatedBackButton(
     }
 }
 
-/**
- * Cached edge-only alpha-destination fade along top and bottom boundaries of a scroll viewport:
- * the unmasked middle renders straight to the framebuffer with zero offscreen FBO overhead,
- * isolating DstIn offscreen layers strictly to the narrow top/bottom crop strips.
- */
+// Edge Fade — isolates DstIn offscreen layers to edge strips so the middle renders directly
 fun Modifier.verticalEdgeFade(
     topEdgeHeight: Dp = 18.dp,
     bottomEdgeHeight: Dp = 44.dp

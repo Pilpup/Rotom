@@ -1,3 +1,5 @@
+// Home Shell
+
 package com.attendance.ble.shell
 
 import android.os.Build
@@ -36,7 +38,6 @@ import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
@@ -52,7 +53,6 @@ import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Person
-import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -76,10 +76,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalView
-import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -128,15 +126,13 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-// Main dashboard home screen
+// Home Screen
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun HomeScreen(
     user: User?,
     onNavigate: (String) -> Unit,
-    // R8: sign-out is routed through the ViewModel logout so the server-side
-    // token revocation (chunk 7 route) actually fires; the direct endSession
-    // fallback keeps the shell usable standalone
+    // Sign-out Hook — routes through ViewModel for server token revocation while keeping standalone fallback
     onRequestSignOut: (() -> Unit)? = null
 ) {
     var showAccountDialog by remember { mutableStateOf(false) }
@@ -150,9 +146,7 @@ fun HomeScreen(
     var showPhotoPreview by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
 
-    // R8 (review §3.3): the unmasked account is collected state now — the old
-    // direct getter re-parsed Gson JSON from prefs on every recomposition and
-    // could render a stale developer badge.
+    // Unmasked Account — collected as state to avoid re-parsing prefs JSON on recomposition and stale badges
     val realUser by SessionManager.default.realUser.collectAsState()
 
     val colors = AppTheme.colors
@@ -181,9 +175,7 @@ fun HomeScreen(
                         onNavigate(AttendanceDashboardCard.TEACHER_STUDENTS_ROUTE)
                     }
                 )
-                // HOD-only: the department queue endpoint rejects every other
-                // role with 403 ("Only the HOD can view leave applications"),
-                // so teachers landing here only ever saw an error banner.
+                // Leave Approvals — restricted to HOD because queue endpoint returns 403 for all other roles
                 if (user.hasRole(Role.HOD)) {
                     add(
                         FeatureItem("Leave Approvals", Icons.Default.EventAvailable, colors.featureLeaveApprovals) {
@@ -235,7 +227,7 @@ fun HomeScreen(
         val viewingAreaHeight = (screenHeight * 0.28f).coerceIn(180.dp, 250.dp)
         val homeScrollState = rememberScrollState()
 
-        // Main content column shifted down for one-handed reach without scrolling
+        // Scrollable Content — top viewing area shifts cards down for one-handed reach
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -244,7 +236,7 @@ fun HomeScreen(
                 .verticalScroll(homeScrollState),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            // Viewing area displaying Rotom title
+            // Hero Header
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -269,7 +261,7 @@ fun HomeScreen(
                 Role.DEVELOPER -> "Developer"
             }
 
-            // User account profile card opening account modal when authenticated or auth screen when logged out
+            // Profile Card
             AppProfileCard(
                 name = user?.name ?: "Account",
                 subtitle = if (user != null) {
@@ -292,8 +284,7 @@ fun HomeScreen(
                 }
             )
 
-            // Campus features card group rendered as connected slices so pressing/holding
-            // any item shrinks that slice horizontally inside the island (matching Older Sessions).
+            // Feature List — connected card slices animate independently on press
             Column(modifier = Modifier.fillMaxWidth()) {
                 if (visibleFeatures.isEmpty()) {
                     GlassSurface(
@@ -379,7 +370,7 @@ fun HomeScreen(
                 }
             }
 
-            // Expandable application information group
+            // About Card — 3 rapid taps open graph engine selector for attendance staff
             val aboutChevronRotation by animateFloatAsState(
                 targetValue = if (isAboutExpanded) 180f else 0f,
                 animationSpec = tween(durationMillis = 150),
@@ -483,7 +474,7 @@ fun HomeScreen(
                         ) {
                             GlassDivider(modifier = Modifier.padding(bottom = 12.dp))
 
-                            // Gratitude message (5 taps or long-press opens hidden server URL override)
+                            // Server Override — hidden 5-tap or long-press opens temporary URL dialog
                             val secretInteraction = remember { MutableInteractionSource() }
                             Text(
                                 text = "Thank you for using our app",
@@ -511,11 +502,11 @@ fun HomeScreen(
                 }
             }
 
-            // Bottom clearance above floating search bar
+            // Search Clearance — keeps bottom card clear of floating search pill
             Spacer(modifier = Modifier.height(72.dp))
         }
 
-        // Floating search pill pinned at bottom
+        // Search Pill
         AppSearchPill(
             value = searchQuery,
             onValueChange = { searchQuery = it },
@@ -525,7 +516,7 @@ fun HomeScreen(
         )
     }
 
-    // Modal dialogs
+    // Modal Dialogs
     if (showAccountDialog) {
         PokemonTrainerCardDialog(
             user = user,
@@ -576,7 +567,7 @@ fun HomeScreen(
     }
 }
 
-// Pokemon 2D Game inspired Trainer Card modal popup with hold-to-drag sign-out drop zone
+// Trainer Dialog — hold-and-drag card modal with top drop zone for sign-out
 @Composable
 private fun PokemonTrainerCardDialog(
     user: User?,
@@ -607,6 +598,7 @@ private fun PokemonTrainerCardDialog(
         label = "trainer_card_drag_scale"
     )
 
+    // Photo Actions
     fun uploadPhoto(bytes: ByteArray) {
         isUploading = true
         photoError = null
@@ -723,7 +715,7 @@ private fun PokemonTrainerCardDialog(
         ) {
             val dropThresholdPx = -(constraints.maxHeight * 0.35f)
 
-            // Constant-enabled sibling dismiss layer so drag state changes never reset pointer modifiers
+            // Backdrop Dismiss — constant-enabled sibling prevents drag state changes from resetting pointer modifiers
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -735,14 +727,13 @@ private fun PokemonTrainerCardDialog(
                     }
             )
 
-            // Reactive red ambient occlusion glow along top edge while holding & dragging up
+            // Danger Glow
             TopDangerAmbientOverlay(
                 visible = isDraggingCard,
                 pullFraction = { ((-dragController.offset.y) / (-dropThresholdPx)).coerceIn(0f, 1f) }
             )
 
-            // Centered draggable trainer card: pointerInput stays on the stationary outer Box
-            // while translation/scale animate strictly on the inner graphicsLayer Box.
+            // Draggable Card — pointerInput stays on stationary outer Box while inner graphicsLayer animates
             Column(
                 modifier = Modifier
                     .align(Alignment.Center)
@@ -760,7 +751,7 @@ private fun PokemonTrainerCardDialog(
                                 val down = awaitFirstDown(requireUnconsumed = false)
                                 if (isAvatarTouched) return@awaitEachGesture
 
-                                // Signed-out guests just tap to dismiss cleanly
+                                // Guest Tap — signed-out users cannot drag to sign out, so any tap dismisses
                                 if (user == null) {
                                     while (true) {
                                         val event = awaitPointerEvent()
@@ -773,7 +764,7 @@ private fun PokemonTrainerCardDialog(
                                     return@awaitEachGesture
                                 }
 
-                                // Forgiving 260ms hold (with 24.dp thumb-wobble tolerance) vs quick tap-to-dismiss
+                                // Hold Gesture — distinguishes 260ms hold-to-drag from tap-to-dismiss with 24.dp wobble tolerance
                                 val holdMs = 260L
                                 val maxPreHoldSlopPx = 24.dp.toPx()
                                 val startTimeMs = System.currentTimeMillis()
@@ -915,10 +906,7 @@ private fun PokemonTrainerCardDialog(
 }
 
 
-// DEVELOPER-only acting-role selector: wears a role on the client lens so
-// developer accounts can preview student, teacher and staff flows end to end.
-// Server-side sees the real account (DEVELOPER clears require_* everywhere),
-// so no student data holes open — this is purely a UI lens.
+// Dev Role Dialog — client-only UI lens for previewing roles while server still authorizes real DEVELOPER account
 @Composable
 private fun DevActingDialog(onDismiss: () -> Unit) {
     val colors = AppTheme.colors
@@ -1035,6 +1023,7 @@ private fun DevActingDialog(onDismiss: () -> Unit) {
     }
 }
 
+// Server URL Dialog
 @Composable
 private fun TemporaryServerUrlDialog(onDismiss: () -> Unit) {
     val colors = AppTheme.colors
@@ -1147,6 +1136,7 @@ private fun TemporaryServerUrlDialog(onDismiss: () -> Unit) {
     }
 }
 
+// Engine Option
 private data class GraphEngineOption(
     val version: String,
     val title: String,
@@ -1158,6 +1148,7 @@ private val GRAPH_ENGINE_OPTIONS = listOf(
     GraphEngineOption("3.1", "Graph Engine v3.1", "Legacy Louvain mesh baseline")
 )
 
+// Graph Engine
 @Composable
 private fun GraphEngineDialog(onDismiss: () -> Unit) {
     val colors = AppTheme.colors
@@ -1368,7 +1359,7 @@ private fun GraphEngineDialog(onDismiss: () -> Unit) {
     }
 }
 
-// Feature item for the campus features island
+// Feature Item
 private data class FeatureItem(
     val title: String,
     val icon: ImageVector,

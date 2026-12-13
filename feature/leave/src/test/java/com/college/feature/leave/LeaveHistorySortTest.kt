@@ -1,11 +1,14 @@
+// Sort Tests
 package com.college.feature.leave
 
 import com.college.feature.leave.network.LeaveApplicationResponse
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
+// History Sort
 class LeaveHistorySortTest {
 
+    // Pending Priority
     @Test
     fun sortLeaveHistoryApplications_pinsPendingOnTopNewestFirst() {
         val apps = listOf(

@@ -1,3 +1,5 @@
+// Glass Slice Tests
+
 package com.college.core.ui.components
 
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -8,8 +10,10 @@ import androidx.compose.ui.unit.dp
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
+// Glass Slice Tests
 class GlassSliceMathTest {
 
+    // Slice Edge Mapping
     @Test
     fun connectedSliceEdge_mapsListIndices() {
         assertEquals(GlassSliceEdge.STANDALONE, connectedSliceEdge(0, 0))
@@ -19,6 +23,7 @@ class GlassSliceMathTest {
         assertEquals(GlassSliceEdge.BOTTOM, connectedSliceEdge(2, 3))
     }
 
+    // Seam Mask Flags
     @Test
     fun sliceMaskForEdge_controlsTopAndBottomHairlineSeam() {
         assertEquals(SliceMaskFlags(0f, 0f), sliceMaskForEdge(GlassSliceEdge.STANDALONE))
@@ -27,6 +32,7 @@ class GlassSliceMathTest {
         assertEquals(SliceMaskFlags(1f, 0f), sliceMaskForEdge(GlassSliceEdge.BOTTOM))
     }
 
+    // Radius Extraction
     @Test
     fun extractGlassCornerRadii_respectsSlicesLayoutDirectionAndClamping() {
         val density = Density(2f)
@@ -79,7 +85,6 @@ class GlassSliceMathTest {
             sliceEdge = GlassSliceEdge.BOTTOM,
             fallbackCornerPx = 16f
         )
-        // maxR = min(50, 30) * 0.5 = 15f
         assertEquals(GlassCornerRadii(0f, 0f, 15f, 15f), bottomClamped)
 
         val rect = extractGlassCornerRadii(

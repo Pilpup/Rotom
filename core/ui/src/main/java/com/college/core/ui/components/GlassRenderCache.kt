@@ -1,3 +1,4 @@
+// Glass Cache
 package com.college.core.ui.components
 
 import android.graphics.Bitmap
@@ -34,15 +35,14 @@ private const val GRADIENT_WIDTH = 16
 private const val SCRIM_PIXELS = 256
 private const val MAX_PALETTE_CACHE_ENTRIES = 2
 
+// Color Parse
 internal fun paletteColor(value: String?): Color? = try {
     if (value.isNullOrBlank()) null else Color(android.graphics.Color.parseColor(value))
 } catch (_: Exception) {
     null
 }
 
-// Compose's default lerp interpolates in Oklab and can produce tiny negative
-// channels when one stop has alpha 0 — Android then throws "outside the range
-// for Oklab". Plain sRGB channel mixing is exact, cheap and always valid.
+// Channel Mix — uses sRGB instead of Oklab lerp to avoid negative-channel throws near zero alpha
 internal fun mixArgb(from: Int, to: Int, fraction: Float): Int {
     val t = fraction.coerceIn(0f, 1f)
     fun channel(a: Int, b: Int): Int =
@@ -55,14 +55,14 @@ internal fun mixArgb(from: Int, to: Int, fraction: Float): Int {
     )
 }
 
+// Hex Parse
 internal fun parseHex(value: String?, fallback: Color): Color = try {
     if (value.isNullOrBlank()) fallback else Color(android.graphics.Color.parseColor(value))
 } catch (_: Exception) {
     fallback
 }
 
-// Push extracted colors slightly more vivid: artwork palettes are often muted
-// once reduced to 3 average colors, but the glow wants saturated light.
+// Glow Boost — saturates muted extracted palettes so mesh orbs glow clearly
 private fun vivid(color: Color): Color {
     val hsv = FloatArray(3)
     android.graphics.Color.colorToHSV(color.toArgb(), hsv)
@@ -71,7 +71,7 @@ private fun vivid(color: Color): Color {
     return Color(android.graphics.Color.HSVToColor(hsv))
 }
 
-// Deterministic triangular dither noise in [-0.5, 0.5] to break up 8-bit color banding.
+// Triangular Dither — breaks up 8-bit gradient banding
 private fun triDither(x: Int, y: Int): Float {
     var h1 = (x * 374761393) xor (y * 668265263)
     h1 = (h1 xor (h1 ushr 13)) * 1274126177
@@ -83,6 +83,7 @@ private fun triDither(x: Int, y: Int): Float {
     return (n1 - n2) * 0.5f
 }
 
+// Gaussian Blob
 private fun buildGaussianBlob(
     color: Color,
     sizePx: Int,
@@ -106,7 +107,7 @@ private fun buildGaussianBlob(
             if (r2 >= 1f) continue
 
             val dist = sqrt(r2)
-            // Smoothstep edge taper from r=0.45..1.0 so the outer rim hits 0 seamlessly without cutoff rings
+            // Edge Taper — smooths outer rim to zero to prevent cutoff rings
             val edgeT = ((dist - 0.55f) / 0.45f).coerceIn(0f, 1f)
             val edgeMask = 1f - edgeT * edgeT * (3f - 2f * edgeT)
             val gaussian = exp(-falloff * r2) * edgeMask
@@ -122,8 +123,10 @@ private fun buildGaussianBlob(
     return bitmap.asImageBitmap()
 }
 
+// Float Mix
 private fun floatChannelMix(a: Float, b: Float, t: Float): Float = a + (b - a) * t
 
+// Gradient Base
 private fun buildGradientBase(palette: List<Color>, background: Color): ImageBitmap {
     val width = GRADIENT_WIDTH
     val height = SCRIM_PIXELS
@@ -165,6 +168,7 @@ private fun buildGradientBase(palette: List<Color>, background: Color): ImageBit
     return bitmap.asImageBitmap()
 }
 
+// Scrim Bitmap
 private fun buildScrim(background: Color): ImageBitmap {
     val width = GRADIENT_WIDTH
     val height = SCRIM_PIXELS
@@ -193,6 +197,7 @@ private fun buildScrim(background: Color): ImageBitmap {
     return bitmap.asImageBitmap()
 }
 
+// Grain Bitmap
 private fun buildGrain(maxAlphaByte: Int, seed: Int): ImageBitmap {
     val pixels = IntArray(NOISE_PIXELS * NOISE_PIXELS)
     val random = Random(seed)
@@ -206,51 +211,14 @@ private fun buildGrain(maxAlphaByte: Int, seed: Int): ImageBitmap {
     return bitmap.asImageBitmap()
 }
 
-// Process-lifetime grain overlay and shared gradient brushes across glass surfaces.
-// Never evicted so ShaderBrushes always reference a live bitmap.
+// Static Assets — retained for process lifetime so ShaderBrushes never reference evicted bitmaps
 internal object GlassStaticAssets {
-    // Film grain overlay reduced 10% (22 -> 20) for cleaner RenderThread budget while preserving glass texture.
     val bgNoiseBrush: ShaderBrush by lazy {
         ShaderBrush(ImageShader(buildGrain(20, 1337), TileMode.Repeated, TileMode.Repeated))
     }
 
-    private val rimDarkNested by lazy { buildRimBrush(isDark = true, nested = true) }
-    private val rimDarkOuter by lazy { buildRimBrush(isDark = true, nested = false) }
-    private val rimLightNested by lazy { buildRimBrush(isDark = false, nested = true) }
-    private val rimLightOuter by lazy { buildRimBrush(isDark = false, nested = false) }
-
-    private val glossDarkNested by lazy { buildTopGlossBrush(isDark = true, nested = true) }
-    private val glossDarkOuter by lazy { buildTopGlossBrush(isDark = true, nested = false) }
-    private val glossLightNested by lazy { buildTopGlossBrush(isDark = false, nested = true) }
-    private val glossLightOuter by lazy { buildTopGlossBrush(isDark = false, nested = false) }
-
     val pressSpotDark: Brush by lazy { buildUnitSpotBrush(isDark = true) }
     val pressSpotLight: Brush by lazy { buildUnitSpotBrush(isDark = false) }
-
-    fun rimBrush(isDark: Boolean, nested: Boolean): Brush = when {
-        isDark && nested -> rimDarkNested
-        isDark -> rimDarkOuter
-        nested -> rimLightNested
-        else -> rimLightOuter
-    }
-
-    fun topGlossBrush(isDark: Boolean, nested: Boolean): Brush = when {
-        isDark && nested -> glossDarkNested
-        isDark -> glossDarkOuter
-        nested -> glossLightNested
-        else -> glossLightOuter
-    }
-
-    private fun buildRimBrush(isDark: Boolean, nested: Boolean): Brush = Brush.verticalGradient(
-        0.00f to Color.White.copy(alpha = if (isDark) (if (nested) 0.45f else 0.55f) else 0.85f),
-        0.48f to Color.White.copy(alpha = if (isDark) 0.14f else 0.30f),
-        1.00f to Color.White.copy(alpha = if (isDark) 0.28f else 0.50f)
-    )
-
-    private fun buildTopGlossBrush(isDark: Boolean, nested: Boolean): Brush = Brush.verticalGradient(
-        0f to Color.White.copy(alpha = if (isDark) (if (nested) 0.08f else 0.05f) else 0.18f),
-        0.26f to Color.Transparent
-    )
 
     private fun buildUnitSpotBrush(isDark: Boolean): Brush = Brush.radialGradient(
         0.00f to Color.White.copy(alpha = if (isDark) 0.11f else 0.18f),
@@ -261,6 +229,7 @@ internal object GlassStaticAssets {
     )
 }
 
+// Cache Key
 internal data class MeshCacheKey(
     val primary: String?,
     val secondary: String?,
@@ -270,6 +239,7 @@ internal data class MeshCacheKey(
     val includeCpuMeshes: Boolean
 )
 
+// Palette Assets
 internal class PaletteMeshAssets(
     val nodeColors: List<Color>,
     val orbColorsRgb: FloatArray,
@@ -283,6 +253,7 @@ internal class PaletteMeshAssets(
     val accentColor: Color
 )
 
+// RGB Writer
 private fun Color.writeRgbTo(out: FloatArray, offset: Int) {
     val argb = this.toArgb()
     out[offset] = android.graphics.Color.red(argb) / 255f
@@ -290,8 +261,7 @@ private fun Color.writeRgbTo(out: FloatArray, offset: Int) {
     out[offset + 2] = android.graphics.Color.blue(argb) / 255f
 }
 
-// Bounded cache (max 2 active theme/palette bundles) so scrolling lists and expanding cards
-// allocate 0 bitmaps while old profile photo palettes never accumulate in memory.
+// Render Cache — caps active palette bundles at 2 to prevent bitmap churn and memory growth
 internal object GlassRenderCache {
     private val cache = object : LinkedHashMap<MeshCacheKey, PaletteMeshAssets>(4, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<MeshCacheKey, PaletteMeshAssets>?): Boolean {
@@ -332,7 +302,7 @@ internal object GlassRenderCache {
         synchronized(this) {
             cache[key]?.let { return it }
             if (!includeCpuMeshes) {
-                // Fast path for divider/accent lookups when CPU bitmaps are already cached
+                // Reuse Entry — avoids rebuilding palette assets when CPU meshes are already cached
                 cache[key.copy(includeCpuMeshes = true)]?.let { return it }
             }
         }
@@ -400,22 +370,19 @@ internal object GlassRenderCache {
     }
 }
 
-// Clear cached palette bitmaps on sign-out or profile palette replacement.
+// Cache Reset
 fun clearGlassCache() {
     GlassRenderCache.clear()
 }
 
-/**
- * Pre-warms process-lifetime grain texture and AGSL shader capability checks off the main thread
- * during Application startup so Frame 1 does not stall generating noise bitmaps or probing shaders.
- */
+// Asset Warmup — preloads grain texture and shader probes off the hot first-frame path
 fun warmUpGlassAssets() {
     GlassStaticAssets.bgNoiseBrush
     LiquidMeshCapability.isSupported
     TransparentGlassCapability.isSupported
 }
 
-// Draw the animated drifting mesh aligned to screen coordinates directly inside any DrawScope.
+// CPU Mesh
 internal fun DrawScope.drawMeshLayer(
     base: ImageBitmap,
     blobs: List<ImageBitmap>,

@@ -1,3 +1,5 @@
+// Date Formatter — ThreadLocal UTC yyyy-MM-dd for bare calendar dates without timezone shift
+
 package com.college.core.model
 
 import java.text.ParseException
@@ -7,11 +9,6 @@ import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
 
-/**
- * Thread-cached parser/formatter for bare wire calendar dates (`yyyy-MM-dd`) pinned to UTC.
- * Only for calendar-date strings without time-of-day components; display timestamp formatters
- * with device-local timezones remain scoped to their respective feature screens.
- */
 object UtcIsoDateFormat {
     val UTC_ZONE: TimeZone = TimeZone.getTimeZone("UTC")
 
@@ -28,6 +25,7 @@ object UtcIsoDateFormat {
         }
     }
 
+    // Date Parsing
     fun parseDate(raw: String?): Date? {
         if (raw.isNullOrBlank()) return null
         return try {
@@ -37,20 +35,25 @@ object UtcIsoDateFormat {
         }
     }
 
+    // Millis Parsing
     fun parseMillis(raw: String?): Long? = parseDate(raw)?.time
 
+    // Date Formatting
     fun formatDate(date: Date): String = threadFormat.get()?.format(date).orEmpty()
 
+    // Millis Formatting
     fun formatMillis(millis: Long?): String {
         if (millis == null) return ""
         return formatDate(Date(millis))
     }
 
+    // Display Date
     fun prettyDate(rawIso: String): String {
         val millis = parseMillis(rawIso) ?: return rawIso
         return prettyFormat.get()?.format(Date(millis)) ?: rawIso
     }
 
+    // Today Midnight — projects local calendar date onto UTC midnight
     fun todayUtcMidnightMillis(): Long {
         val local = Calendar.getInstance()
         return Calendar.getInstance(UTC_ZONE).apply {
@@ -60,6 +63,7 @@ object UtcIsoDateFormat {
         }.timeInMillis
     }
 
+    // Range Overlap
     fun rangesOverlap(aFrom: Long, aTo: Long, bFrom: Long, bTo: Long): Boolean =
         !(aTo < bFrom || aFrom > bTo)
 }

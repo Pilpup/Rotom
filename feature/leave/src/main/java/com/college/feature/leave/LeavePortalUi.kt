@@ -1,3 +1,4 @@
+// Leave Portal
 package com.college.feature.leave
 
 import android.content.ActivityNotFoundException
@@ -33,7 +34,6 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -52,7 +52,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -92,14 +91,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -156,17 +152,7 @@ import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
 
-// ---------------------------------------------------------------------------
-// Timezone-safe date helpers.
-//
-// Material3's date picker emits UTC-midnight millis, and the wire format is a
-// bare calendar date ("YYYY-MM-DD"). Everything here treats those values as
-// LOCAL CALENDAR DATES — no default-timezone instantiation, no UTC offset
-// shifts — so a range picked on the phone is never off by one day when
-// compared against the server's dates.
-// ---------------------------------------------------------------------------
-
-// Thread-cached display/timestamp formatters; bare yyyy-MM-dd UTC dates delegate to UtcIsoDateFormat.
+// Date Formatters — thread-cached and UTC-midnight aligned so phone timezones never shift calendar dates
 private val LEAVE_TS_PATTERNS = listOf(
     "yyyy-MM-dd'T'HH:mm:ss.SSSXXX",
     "yyyy-MM-dd'T'HH:mm:ssXXX",
@@ -182,10 +168,10 @@ private val PRETTY_LEAVE_TS_FORMAT = object : ThreadLocal<SimpleDateFormat>() {
 }
 private val LEAVE_MILLI_REGEX = Regex("\\.(\\d{3})\\d*")
 
-// Today's local calendar date projected to UTC-midnight millis — lower bound for selectable leave dates.
+// Today Millis
 fun todayUtcMidnightMillis(): Long = UtcIsoDateFormat.todayUtcMidnightMillis()
 
-// Builds 7-day calendar weeks for (year, monthZeroBased), filtering dates before minDateUtcMillis.
+// Calendar Weeks
 internal fun buildCalendarWeeksForMonth(
     year: Int,
     monthZeroBased: Int,
@@ -196,20 +182,20 @@ internal fun buildCalendarWeeksForMonth(
     minDateUtcMillis = minDateUtcMillis
 )
 
-// Parses a wire date ("YYYY-MM-DD") into UTC-midnight millis, or null when malformed.
+// Date Parsing
 fun parseLeaveDate(raw: String?): Long? = UtcIsoDateFormat.parseMillis(raw)
 
+// Date Format
 fun formatLeaveDate(millis: Long?): String = UtcIsoDateFormat.formatMillis(millis)
 
-// Interval intersection between a stored [from,to] and a candidate [from,to].
+// Range Overlap
 fun leaveRangesOverlap(aFrom: Long, aTo: Long, bFrom: Long, bTo: Long): Boolean =
     UtcIsoDateFormat.rangesOverlap(aFrom, aTo, bFrom, bTo)
 
-// "2026-11-13" -> "13 Nov 2026" for card display
+// Date Display
 fun prettyLeaveDate(isoDate: String): String = UtcIsoDateFormat.prettyDate(isoDate)
 
-// Renders an ISO timestamp from the API as "13 Nov 2026, 9:41 AM". On any
-// surprise format the raw text is shown instead of crashing.
+// Timestamp Display — falls back to raw truncated text so unexpected API formats never crash
 fun prettyLeaveTimestamp(iso: String?): String {
     if (iso.isNullOrBlank()) return ""
     val normalized = iso.replace("Z", "+00:00")
@@ -220,7 +206,6 @@ fun prettyLeaveTimestamp(iso: String?): String {
             val parsed = parser.parse(withMilli) ?: continue
             return PRETTY_LEAVE_TS_FORMAT.get()?.format(parsed).orEmpty()
         } catch (_: ParseException) {
-            // try next pattern
         }
     }
     return normalized.take(16).replace("T", " ")
@@ -231,6 +216,7 @@ private const val MIN_REASON_LENGTH = 3
 internal const val MAX_LEAVE_ATTACHMENT_BYTES = 1_000_000
 private const val MILLIS_PER_DAY = 86_400_000L
 
+// Effective Dates
 private fun effectiveLeaveMillisSet(app: LeaveApplicationResponse): Set<Long> {
     val discrete = app.selectedDates?.mapNotNull(::parseLeaveDate)?.toSet()
     if (!discrete.isNullOrEmpty()) return discrete
@@ -246,6 +232,7 @@ private fun effectiveLeaveMillisSet(app: LeaveApplicationResponse): Set<Long> {
     return result
 }
 
+// Consecutive Check
 private fun areConsecutiveUtcMillis(sortedMillis: List<Long>): Boolean {
     if (sortedMillis.size <= 1) return true
     for (i in 1 until sortedMillis.size) {
@@ -254,6 +241,7 @@ private fun areConsecutiveUtcMillis(sortedMillis: List<Long>): Boolean {
     return true
 }
 
+// Date Label
 internal fun formatSelectedLeaveDatesLabel(sortedMillis: List<Long>): String {
     if (sortedMillis.isEmpty()) return "Select Date"
     if (sortedMillis.size == 1) {
@@ -293,6 +281,7 @@ internal fun formatSelectedLeaveDatesLabel(sortedMillis: List<Long>): String {
     return "${sortedMillis.size} dates selected"
 }
 
+// MIME Sniffing
 private fun sniffLeaveAttachmentMime(bytes: ByteArray): String? {
     if (bytes.size >= 5 &&
         bytes[0] == '%'.code.toByte() &&
@@ -325,11 +314,13 @@ private fun sniffLeaveAttachmentMime(bytes: ByteArray): String? {
     return null
 }
 
+// Size Formatting
 private fun formatAttachmentSize(bytes: Int): String = when {
     bytes < 1024 -> "$bytes B"
     else -> "${((bytes + 512) / 1024).coerceAtLeast(1)} KB"
 }
 
+// Attachment Name
 private fun resolveUriDisplayName(context: Context, uri: Uri, mime: String): String {
     val queried = try {
         context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
@@ -348,6 +339,7 @@ private fun resolveUriDisplayName(context: Context, uri: Uri, mime: String): Str
     return "attachment.$ext"
 }
 
+// Attachment Reader — caps reads below 1 MB before Base64 encoding to limit memory
 private fun readLeaveAttachmentDraft(context: Context, uri: Uri): Result<LeaveAttachmentDraft> {
     return try {
         val declaredLen = context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { it.length } ?: -1L
@@ -390,11 +382,7 @@ private fun readLeaveAttachmentDraft(context: Context, uri: Uri): Result<LeaveAt
     }
 }
 
-// ---------------------------------------------------------------------------
-// Leave application form: multi-date selection ("Select Date" plain trigger),
-// overlap prevention, reason input (collapses header on focus), optional <1MB
-// image/PDF attachment next to Submit ("Attach"), and inline error feedback.
-// ---------------------------------------------------------------------------
+// Leave Form
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LeaveApplicationForm(
@@ -426,6 +414,7 @@ fun LeaveApplicationForm(
         formatSelectedLeaveDatesLabel(selectedMillisSorted)
     }
 
+    // Attachment Picker
     val pickAttachmentLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
@@ -444,8 +433,7 @@ fun LeaveApplicationForm(
         }
     }
 
-    // Overlap prevention against the student's own live (PENDING/APPROVED)
-    // requests — compares exact selected date sets so non-contiguous gaps remain valid.
+    // Overlap Check — compares exact date sets so non-contiguous gaps stay selectable
     val overlapWith: LeaveApplicationResponse? = remember(applications, selectedDatesSet) {
         if (selectedDatesSet.isEmpty()) {
             null
@@ -495,7 +483,7 @@ fun LeaveApplicationForm(
                 modifier = Modifier.padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                // --- Plain date trigger ("Select Date", no pill) ----------------
+                // Date Trigger
                 var dateRowWidthPx by remember { mutableIntStateOf(0) }
                 Box(
                     modifier = Modifier
@@ -557,7 +545,7 @@ fun LeaveApplicationForm(
                     }
                 }
 
-                // --- Inline overlap error ---------------------------------------
+                // Overlap Error
                 if (overlapWith != null) {
                     Text(
                         text = "Overlapping with other applications :(",
@@ -567,7 +555,7 @@ fun LeaveApplicationForm(
                     )
                 }
 
-                // --- Applicant reason (required) ---------------------------------
+                // Reason Input
                 GlassSurface(
                     shape = RoundedCornerShape(28.dp),
                     border = if (reasonError != null) {
@@ -622,7 +610,7 @@ fun LeaveApplicationForm(
                     )
                 }
 
-                // --- Optional attachment preview / error -------------------------
+                // Attachment Preview
                 val currentAttachment = attachment
                 if (currentAttachment != null) {
                     Row(
@@ -679,7 +667,7 @@ fun LeaveApplicationForm(
                     )
                 }
 
-                // --- Submission error banner -------------------------------------
+                // Error Banner
                 if (!message.isNullOrBlank()) {
                     Surface(
                         shape = RoundedCornerShape(18.dp),
@@ -700,7 +688,7 @@ fun LeaveApplicationForm(
                     }
                 }
 
-                // Clear form fields ONLY after a successful submission (keep fields intact on error)
+                // Form Reset — clears fields only on successful submit so errors preserve user input
                 var wasSubmitting by remember { mutableStateOf(false) }
                 LaunchedEffect(isSubmitting, message) {
                     if (wasSubmitting && !isSubmitting && message.isNullOrBlank()) {
@@ -712,7 +700,7 @@ fun LeaveApplicationForm(
                     wasSubmitting = isSubmitting
                 }
 
-                // --- Action Row: plain "Attach" trigger + "Submit application" pill ---
+                // Submit Actions
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -778,6 +766,7 @@ fun LeaveApplicationForm(
     }
 }
 
+// Attachment Viewer — caches downloads locally and previews images in-app to avoid FileProvider trips
 @Composable
 internal fun LeaveAttachmentActionRow(
     app: LeaveApplicationResponse,
@@ -886,6 +875,7 @@ internal fun LeaveAttachmentActionRow(
         )
     }
 
+    // Image Preview
     val activeBitmap = previewImage
     if (activeBitmap != null) {
         Dialog(
@@ -923,7 +913,7 @@ internal fun LeaveAttachmentActionRow(
     }
 }
 
-// Coordinates hold-and-drag-to-top cancellation for pending leave application cards.
+// Drag State
 @Stable
 internal class LeaveHistoryDragState(
     val overlayScope: CoroutineScope
@@ -938,11 +928,13 @@ internal class LeaveHistoryDragState(
     var dismissedCardIds by mutableStateOf<Set<String>>(emptySet())
 }
 
+// Card Bounds
 private class CardLayoutBounds {
     var posInRoot: Offset = Offset.Zero
     var size: IntSize = IntSize.Zero
 }
 
+// History Sort
 internal fun sortLeaveHistoryApplications(
     applications: List<LeaveApplicationResponse>
 ): List<LeaveApplicationResponse> = applications.sortedWith(
@@ -951,10 +943,7 @@ internal fun sortLeaveHistoryApplications(
     }.thenByDescending { it.createdAt ?: "" }
 )
 
-// ---------------------------------------------------------------------------
-// Leave history: list of applications with expandable status/feedback, and
-// hold-to-drag-to-top cancellation/deletion from the database.
-// ---------------------------------------------------------------------------
+// Leave History
 @Composable
 internal fun LeaveHistoryTracker(
     applications: List<LeaveApplicationResponse>,
@@ -965,7 +954,6 @@ internal fun LeaveHistoryTracker(
     dropZoneCenterY: Float,
     modifier: Modifier = Modifier
 ) {
-    // Pending applications always stay on top, newest first within each group
     val ordered = remember(applications) {
         sortLeaveHistoryApplications(applications)
     }
@@ -979,6 +967,7 @@ internal fun LeaveHistoryTracker(
     val exitingIds = remember { mutableStateMapOf<String, Boolean>() }
     val exitingHiddenIds = remember { mutableStateMapOf<String, Boolean>() }
 
+    // List Transitions — retains removed items briefly at their old index so exit animations stay anchored
     LaunchedEffect(ordered, isLoading) {
         if (isLoading && ordered.isEmpty()) return@LaunchedEffect
 
@@ -993,7 +982,7 @@ internal fun LeaveHistoryTracker(
         val addedIds = currentIds - prevIds
         val removedIds = prevIds - currentIds - exitingIds.keys
 
-        // Keep cancelled items in their old index briefly so their slot collapses smoothly.
+        // Keep cancelled items at their old index briefly so slot collapse does not jump.
         val merged = ordered.toMutableList()
         for (oldIdx in renderedItems.indices) {
             val oldItem = renderedItems[oldIdx]
@@ -1063,6 +1052,7 @@ internal fun LeaveHistoryTracker(
                 color = AppTheme.colors.textPrimary
             )
 
+            // Loading Skeleton
             if (showSkeleton) {
                 val skeletonTransition = rememberInfiniteTransition(label = "leave_skeleton")
                 val skeletonAlphaState = skeletonTransition.animateFloat(
@@ -1079,6 +1069,7 @@ internal fun LeaveHistoryTracker(
                     LeaveSkeletonCard(alphaState = skeletonAlphaState)
                 }
             } else {
+                // Application List
                 renderedItems.forEach { app ->
                     key(app.id) {
                         val isExiting = exitingIds.containsKey(app.id)
@@ -1125,8 +1116,7 @@ internal fun LeaveHistoryTracker(
     }
 }
 
-// One history entry: date range, status badge, applicant reason, and expandable
-// reviewer feedback. Only pending cards can be held and dragged to the top edge to cancel.
+// History Card — intercepts raw pointer events after a 260ms hold so pending cards drag-cancel without breaking scroll
 @Composable
 private fun LeaveHistoryCard(
     app: LeaveApplicationResponse,
@@ -1155,6 +1145,7 @@ private fun LeaveHistoryCard(
                     val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
                     if (dragState.floatingApp != null) return@awaitEachGesture
 
+                    // Hold Gesture
                     val holdMs = 260L
                     val maxPreHoldSlopPx = 12.dp.toPx()
                     val minUpwardTravelPx = 48.dp.toPx()
@@ -1177,6 +1168,7 @@ private fun LeaveHistoryCard(
 
                     if (aborted || dragState.floatingApp != null) return@awaitEachGesture
 
+                    // Drag Cancel
                     down.consume()
                     dragState.cardTopLeftInRoot = bounds.posInRoot
                     dragState.cardSize = bounds.size
@@ -1257,6 +1249,7 @@ private fun LeaveHistoryCard(
     }
 }
 
+// Card Content
 @Composable
 internal fun LeaveHistoryCardContent(
     app: LeaveApplicationResponse,
@@ -1296,7 +1289,7 @@ internal fun LeaveHistoryCardContent(
                 .glassStatusAccent(statusAccent)
                 .padding(16.dp)
         ) {
-            // Header: date range with status badge and expand chevron
+            // Card Header
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1326,7 +1319,7 @@ internal fun LeaveHistoryCardContent(
                 }
             }
 
-            // Reason and optional reviewer feedback reveal only when the application is pressed
+            // Expandable Details
             AnimatedVisibility(
                 visible = detailsExpanded && hasExpandableDetails,
                 enter = expandVertically(tween(220, easing = FastOutSlowInEasing)) + fadeIn(tween(180)),
@@ -1351,6 +1344,7 @@ internal fun LeaveHistoryCardContent(
                         )
                     }
 
+                    // Reviewer Feedback
                     if (hasFeedback) {
                         val feedbackShape = RoundedCornerShape(16.dp)
                         val feedbackModifier = Modifier.fillMaxWidth()
@@ -1444,7 +1438,7 @@ internal fun LeaveHistoryCardContent(
     }
 }
 
-// Clean plain-text status matching HOD Leave Approvals styling across the entire leave flow
+// Status Badge
 @Composable
 internal fun LeaveStatusBadge(status: String) {
     val upper = status.uppercase(Locale.US)
@@ -1462,7 +1456,7 @@ internal fun LeaveStatusBadge(status: String) {
     )
 }
 
-// Pulsing glassy placeholder card shown while history loads
+// Skeleton Card
 @Composable
 private fun LeaveSkeletonCard(alphaState: State<Float>) {
     GlassSurface(
@@ -1495,6 +1489,7 @@ private fun LeaveSkeletonCard(alphaState: State<Float>) {
     }
 }
 
+// Letter Formats
 private val SHORT_DAY_MONTH_FORMAT = object : ThreadLocal<SimpleDateFormat>() {
     override fun initialValue(): SimpleDateFormat = SimpleDateFormat("d MMM", Locale.US).apply {
         timeZone = TimeZone.getTimeZone("UTC")
@@ -1509,7 +1504,7 @@ private val SHORT_DAY_MONTH_YEAR_FORMAT = object : ThreadLocal<SimpleDateFormat>
 private fun formatSingleLetterDate(millis: Long, fallbackIso: String): String =
     SHORT_DAY_MONTH_YEAR_FORMAT.get()?.format(Date(millis)) ?: prettyLeaveDate(fallbackIso)
 
-// Formats a smart natural-language leave duration from student's selected dates or From/To ISO dates.
+// Leave Span
 internal fun formatSmartLeaveSpan(
     fromIso: String,
     toIso: String,
@@ -1545,8 +1540,7 @@ internal fun formatSmartLeaveSpan(
     return "for $days days from $span"
 }
 
-// Composes a formal natural-language leave body with the student's reason on its own line,
-// followed cleanly on a new line by the leave request sentence without manual mid-sentence breaks.
+// Letter Body
 internal fun formatSmartLeaveLetterBody(
     reason: String,
     fromIso: String,
@@ -1565,8 +1559,7 @@ internal fun formatSmartLeaveLetterBody(
     return if (cleanedReason.isEmpty()) requestLine else "$cleanedReason\n$requestLine"
 }
 
-// Binds the date range portion ("<first> to <second>") with non-breaking spaces for display
-// so soft wrapping never tears between the first date and "to <second>".
+// Non-breaking Dates — binds date range words with NBSP so soft wrapping never splits a range
 private fun formatDisplayLetterBody(
     reason: String,
     fromIso: String,
@@ -1581,7 +1574,7 @@ private fun formatDisplayLetterBody(
     return prefix + dateRange
 }
 
-// Derives student's year label ("1st Year".."4th Year") from semester (or fallback 2-digit admission prefix).
+// Year Label
 internal fun formatStudentYearLabel(semester: Int?, rollNumber: String? = null): String? {
     val yearNumber = when {
         semester != null && semester >= 1 -> (semester + 1) / 2
@@ -1604,11 +1597,7 @@ internal fun formatStudentYearLabel(semester: Int?, rollNumber: String? = null):
     }
 }
 
-// ---------------------------------------------------------------------------
-// HOD review modal styled as a clean formal leave application letter.
-// Pressing Approve submits immediately; pressing Reject reveals the required
-// feedback box without repeating any letter fields twice.
-// ---------------------------------------------------------------------------
+// Review Dialog
 @Composable
 fun LeaveReviewDialog(
     app: LeaveApplicationResponse,
@@ -1657,8 +1646,7 @@ fun LeaveReviewDialog(
     ) {
         DialogDimEffect(0.32f)
 
-        // Fixed full-screen overlay inside the Dialog window prevents Android's WindowManager
-        // from synchronously resizing/re-centering the OS window surface during expand/collapse.
+        // Dialog Overlay — full-screen box stops WindowManager from resizing the window during reject box animations
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -1690,7 +1678,7 @@ fun LeaveReviewDialog(
                         .padding(28.dp),
                     verticalArrangement = Arrangement.spacedBy(16.dp)
                 ) {
-                // Formal recipient salutation (clean white lettering throughout)
+                // Salutation
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
                         text = "To,",
@@ -1710,7 +1698,7 @@ fun LeaveReviewDialog(
                     )
                 }
 
-                // Letter body (reason followed smartly by selected dates)
+                // Letter Content
                 Text(
                     text = letterBody,
                     fontSize = 14.5.sp,
@@ -1725,7 +1713,7 @@ fun LeaveReviewDialog(
                     )
                 }
 
-                // Student sign-off
+                // Sign-off
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
                         text = "Thank you,",
@@ -1758,7 +1746,7 @@ fun LeaveReviewDialog(
                 if (isPendingReviewable) {
                     GlassDivider()
 
-                    // Defer clearing input until after collapse completes so text doesn't jump mid-exit
+                    // Reject Input — delays clearing text until collapse finishes so the field does not jump
                     LaunchedEffect(showRejectFeedback) {
                         if (!showRejectFeedback && comment.isNotEmpty()) {
                             delay(220)
@@ -1833,7 +1821,7 @@ fun LeaveReviewDialog(
                             }
                         }
 
-                        // Single shared GlassGlowButton instance so glow, color & label crossfade in place without snapping
+                        // Review Actions — single shared button so glow and label crossfade without snapping
                         GlassGlowButton(
                             onClick = {
                                 if (showRejectFeedback) {

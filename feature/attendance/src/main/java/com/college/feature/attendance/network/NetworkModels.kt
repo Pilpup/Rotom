@@ -3,7 +3,7 @@ package com.college.feature.attendance.network
 import androidx.compose.runtime.Immutable
 import com.google.gson.annotations.SerializedName
 
-// Course & Session models
+// Course DTOs
 data class CourseCreateRequest(
     @SerializedName("course_code") val courseCode: String,
     @SerializedName("course_name") val courseName: String
@@ -25,13 +25,12 @@ data class CourseUnitResponse(
     @SerializedName("topics") val topics: List<UnitTopicResponse> = emptyList()
 )
 
+// Course Response — program/semester stay Strings because Gson coerces server ints leniently
 @Immutable
 data class CourseResponse(
     val id: String,
     @SerializedName("course_code") val courseCode: String,
     @SerializedName("course_name") val courseName: String,
-    // Class identity for the eligibility gate + beacon tag. Server course rows
-    // serialize an int, Gson coerces it leniently into this String.
     @SerializedName("program") val program: String? = null,
     @SerializedName("department") val department: String? = null,
     @SerializedName("semester") val semester: String? = null,
@@ -40,6 +39,7 @@ data class CourseResponse(
     @SerializedName("units") val units: List<CourseUnitResponse> = emptyList()
 )
 
+// Session Create — teacher-declared class identity anchors the eligibility snapshot
 data class SessionCreateRequest(
     @SerializedName("course_id") val courseId: String? = null,
     @SerializedName("session_token") val sessionToken: String,
@@ -47,7 +47,6 @@ data class SessionCreateRequest(
     @SerializedName("total_enrolled") val totalEnrolled: Int = 0,
     @SerializedName("course_code") val courseCode: String? = null,
     @SerializedName("course_name") val courseName: String? = null,
-    // Teacher-declared class identity — eligibility snapshot source of truth
     @SerializedName("course_program") val courseProgram: String? = null,
     @SerializedName("course_semester") val courseSemester: Int? = null,
     @SerializedName("class_type") val classType: String? = null,
@@ -81,6 +80,7 @@ data class ManualSessionCreateRequest(
     @SerializedName("present_student_ids") val presentStudentIds: List<String> = emptyList()
 )
 
+// Attendance Record
 @Immutable
 data class AttendanceRecordItem(
     val id: String? = null,
@@ -91,10 +91,10 @@ data class AttendanceRecordItem(
     @SerializedName("roll_number") val rollNumber: String? = null,
     @SerializedName("student_name") val studentName: String? = null,
     @SerializedName("student_id") val studentId: String? = null,
-    // Chimp cognitive challenge score (client-attested, server-gated)
     @SerializedName("game_score") val gameScore: Int? = null
 )
 
+// Flagged Faces
 @Immutable
 data class FlaggedPairItem(
     @SerializedName("student_a_key") val studentAKey: String? = null,
@@ -130,11 +130,11 @@ data class RecordOverrideRequest(
     val remarks: String? = "Verified by instructor"
 )
 
+// Session Response — carries canonical salt and derived BLE wire salt
 @Immutable
 data class AttendanceSessionResponse(
     val id: String,
     @SerializedName("session_token") val sessionToken: String,
-    // H5: canonical (server-generated) and derived wire salt for BLE beacon.
     @SerializedName("session_salt") val sessionSalt: String? = null,
     @SerializedName("session_wire_salt") val sessionWireSalt: String? = null,
     val status: String,
@@ -158,6 +158,7 @@ data class AttendanceSessionResponse(
     @SerializedName("eligibility_semester") val eligibilitySemester: Int? = null
 )
 
+// Join Session
 data class SessionJoinRequest(
     @SerializedName("session_salt") val sessionSalt: String
 )
@@ -175,21 +176,16 @@ data class EligibleSessionCountResponse(
     @SerializedName("eligible_count") val eligibleCount: Int = 0
 )
 
-data class FacePrecheckRequest(
-    @SerializedName("session_salt") val sessionSalt: String? = null,
-    @SerializedName("face_image_base64") val faceImageBase64: String? = null
-)
-
 data class FacePrecheckResponse(
     @SerializedName("face_verified") val faceVerified: Boolean = false,
     @SerializedName("is_duplicate") val isDuplicate: Boolean = false,
     val reason: String? = null
 )
 
-// Payload when posting BLE mesh graph
+// Mesh Audit
 class MeshAuditRunRequest()
 
-// Payload when student submits their top neighbors directly
+// Neighbor Report
 data class SubmitNeighborsRequest(
     @SerializedName("student_id") val studentId: String? = null,
     val neighbors: List<String>,
@@ -202,6 +198,7 @@ data class SubmitNeighborsRequest(
     @SerializedName("game_score") val gameScore: Int? = null
 )
 
+// Student Heatmap
 @Immutable
 data class StudentHeatmapSessionItem(
     @SerializedName("session_id") val sessionId: String,
@@ -272,6 +269,7 @@ data class StudentHeatmapResponse(
     @SerializedName("course_views") val courseViews: Map<String, StudentHeatmapCourseView> = emptyMap()
 )
 
+// Teacher Summary
 @Immutable
 data class TeacherStudentSummaryItem(
     @SerializedName("student_id") val studentId: String,
@@ -288,6 +286,7 @@ data class TeacherStudentSummaryItem(
     @SerializedName("attendance_percentage") val attendancePercentage: Double? = null
 )
 
+// Checklist State
 enum class ChecklistMarkState {
     UNMARKED,
     TICKED,
@@ -300,6 +299,7 @@ enum class ChecklistMarkState {
     }
 }
 
+// Saved Column — transient nullable caches avoid by lazy because Gson uses Unsafe and skips delegates
 @Immutable
 data class SavedListColumn(
     @SerializedName("id") val id: String,
@@ -307,8 +307,6 @@ data class SavedListColumn(
     @SerializedName("ticked_ids") val tickedIds: List<String>? = emptyList(),
     @SerializedName("marked_ids") val markedIds: List<String>? = emptyList()
 ) {
-    // Transient nullable caches instead of Kotlin `by lazy`: Gson constructs DTOs via Unsafe
-    // bypassing delegate initialization.
     @Transient
     @Volatile
     private var cachedTickedSet: Set<String>? = null
@@ -330,6 +328,7 @@ data class SavedListColumn(
     }
 }
 
+// Saved List
 @Immutable
 data class SavedStudentList(
     @SerializedName("id") val id: String,
@@ -382,6 +381,7 @@ data class SavedStudentList(
     }
 }
 
+// Graph Engine
 data class GraphEngineSwitchRequest(
     @SerializedName("version") val version: String? = null
 )

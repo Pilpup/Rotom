@@ -1,3 +1,5 @@
+// Teacher Students
+
 package com.college.feature.attendance
 
 import android.view.HapticFeedbackConstants
@@ -67,7 +69,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -97,6 +98,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.college.core.ui.components.AppDivider
 import com.college.core.ui.components.AppSearchPill
+import com.college.core.ui.components.DialogDimEffect
 import com.college.core.ui.components.GlassDropdownField
 import com.college.core.ui.components.GlassGlowButton
 import com.college.core.ui.components.GlassJewelBadge
@@ -109,7 +111,6 @@ import com.college.core.ui.components.connectedSliceEdge
 import com.college.core.ui.components.glassStatusAccent
 import com.college.core.ui.components.oneUiSpringClickable
 import com.college.core.ui.components.profileAccentColor
-import com.college.core.ui.components.recordFrostedScrollBackdrop
 import com.college.core.ui.components.rememberLatchedPressedState
 import com.college.core.ui.components.verticalEdgeFade
 import com.college.core.ui.theme.AppTheme
@@ -124,6 +125,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
+// Screen Stages
 private enum class TeacherStudentsStage {
     PICKER,
     CHECKLIST,
@@ -131,10 +133,12 @@ private enum class TeacherStudentsStage {
     HEATMAP
 }
 
+// Card Bounds
 internal class SavedListLayoutBounds {
     var posInRoot: Offset = Offset.Zero
     var size: IntSize = IntSize.Zero
 
+    // Hit Test
     fun containsPoint(pt: Offset): Boolean {
         if (size.width <= 0 || size.height <= 0) return false
         return Rect(
@@ -146,6 +150,7 @@ internal class SavedListLayoutBounds {
     }
 }
 
+// Drag State — hosted above AnimatedContent so floating drag overlays survive stage transitions
 @Stable
 internal class TeacherListsDragState(
     val overlayScope: CoroutineScope
@@ -163,6 +168,7 @@ internal class TeacherListsDragState(
     val itemSnapshotById = mutableStateMapOf<String, SavedStudentList>()
 }
 
+// Branch Label
 internal fun shortBranchLabel(department: String): String {
     val trimmed = department.trim()
     if (trimmed.isEmpty()) return ""
@@ -185,6 +191,7 @@ internal fun shortBranchLabel(department: String): String {
     }
 }
 
+// Class Heading
 internal fun formatTeacherStudentsClassHeading(
     program: String,
     department: String,
@@ -199,6 +206,7 @@ internal fun formatTeacherStudentsClassHeading(
         .ifBlank { "Students" }
 }
 
+// List Subtitle
 internal fun formatSavedListSubtitle(listItem: SavedStudentList): String {
     val coursePart = listItem.program.trim()
     val branchPart = shortBranchLabel(listItem.department)
@@ -209,6 +217,7 @@ internal fun formatSavedListSubtitle(listItem: SavedStudentList): String {
         .joinToString(" · ")
 }
 
+// Students Screen
 @Composable
 internal fun TeacherStudentsView(
     availableCourses: List<CourseResponse>,
@@ -252,7 +261,7 @@ internal fun TeacherStudentsView(
         else -> TeacherStudentsStage.PICKER
     }
 
-    // Keep last loaded heatmap briefly during backward exit fade so no skeleton flashes for 80ms.
+    // Exit Snapshot — preserves last heatmap and checklist during exit fade so skeletons do not flash
     var lastHeatmapForExit by remember { mutableStateOf<StudentHeatmapResponse?>(null) }
     LaunchedEffect(selectedStudent, studentHeatmap) {
         if (selectedStudent == null) {
@@ -269,6 +278,7 @@ internal fun TeacherStudentsView(
         }
     }
 
+    // Stage Transition
     AnimatedContent(
         targetState = stage,
         modifier = Modifier.fillMaxSize(),
@@ -369,14 +379,14 @@ internal fun TeacherStudentsView(
                     onOpenSavedList = onOpenSavedList,
                     onAddSavedList = onAddSavedList,
                     onCombineSavedLists = onCombineSavedLists,
-                    onDeleteSavedList = onDeleteSavedList,
-                    onSnapHeaderUp = onSnapHeaderUp
+                    onDeleteSavedList = onDeleteSavedList
                 )
             }
         }
     }
 }
 
+// Class Picker
 @Composable
 private fun TeacherStudentClassPicker(
     availableCourses: List<CourseResponse>,
@@ -391,8 +401,7 @@ private fun TeacherStudentClassPicker(
     onOpenSavedList: (SavedStudentList) -> Unit,
     onAddSavedList: (name: String, program: String, department: String, semester: String, subjectName: String?, courseId: String?) -> Unit,
     onCombineSavedLists: (name: String, firstList: SavedStudentList, secondList: SavedStudentList) -> Unit,
-    onDeleteSavedList: (id: String) -> Unit,
-    onSnapHeaderUp: () -> Boolean
+    onDeleteSavedList: (id: String) -> Unit
 ) {
     val view = LocalView.current
     val haptic = LocalHapticFeedback.current
@@ -409,6 +418,7 @@ private fun TeacherStudentClassPicker(
 
     val latestDeleteList by rememberUpdatedState(onDeleteSavedList)
 
+    // Cascade Filters — clamps child selections to valid options when parent dropdowns change
     val programOptions = remember(availableCourses) {
         availableCourses.mapNotNull { it.program?.replace(".", "-")?.trim() }
             .filter { it.isNotBlank() }
@@ -453,7 +463,7 @@ private fun TeacherStudentClassPicker(
         if (semester !in semesterOptions) semester = semesterOptions.firstOrNull().orEmpty()
     }
 
-    // Keep drag bounds map in sync with current savedLists
+    // Bounds Sync — prunes removed list IDs so hit-testing never matches deleted cards
     LaunchedEffect(savedLists) {
         val validIds = savedLists.map { it.id }.toSet()
         dragState.itemBounds.keys.retainAll(validIds)
@@ -463,6 +473,7 @@ private fun TeacherStudentClassPicker(
 
     val canProceed = program.isNotBlank() && semester.isNotBlank()
 
+    // Picker Controls
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -506,7 +517,6 @@ private fun TeacherStudentClassPicker(
             maxDropdownHeight = 232.dp
         )
 
-        // Plain "Add list" trigger to the left of the "View Students" pill (matching Manual + Start Attendance)
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -566,7 +576,7 @@ private fun TeacherStudentClassPicker(
             }
         }
 
-        // "My lists" saved shortcuts / checklists section
+        // Saved Lists
         Spacer(modifier = Modifier.height(4.dp))
         Text(
             text = "My lists",
@@ -614,6 +624,7 @@ private fun TeacherStudentClassPicker(
                                 bounds.posInRoot = coords.positionInRoot()
                                 bounds.size = coords.size
                             }
+                            // Drag Gesture — uses Initial pass with hold delay so taps and scrolling pass through
                             .pointerInput(listItem.id, dropZoneCenterY) {
                                 awaitEachGesture {
                                     val down = awaitFirstDown(
@@ -781,6 +792,7 @@ private fun TeacherStudentClassPicker(
         Spacer(modifier = Modifier.height(16.dp))
     }
 
+    // List Dialogs
     if (showAddListDialog) {
         StudentListNameDialog(
             title = "Add list",
@@ -817,6 +829,7 @@ private fun TeacherStudentClassPicker(
     }
 }
 
+// List Card
 @Composable
 internal fun SavedListCardContent(
     listItem: SavedStudentList,
@@ -875,6 +888,7 @@ internal fun SavedListCardContent(
     }
 }
 
+// Name Dialog
 @Composable
 private fun StudentListNameDialog(
     title: String,
@@ -891,7 +905,7 @@ private fun StudentListNameDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
-        com.college.core.ui.components.DialogDimEffect(0.28f)
+        DialogDimEffect(0.28f)
 
         GlassSurface(
             shape = RoundedCornerShape(28.dp),
@@ -958,6 +972,7 @@ private fun StudentListNameDialog(
     }
 }
 
+// Checklist View
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun TeacherStudentChecklistView(
@@ -978,6 +993,7 @@ private fun TeacherStudentChecklistView(
     var searchQuery by remember { mutableStateOf("") }
     var showSortDialog by remember { mutableStateOf(false) }
 
+    // Sort Lock — single checklists stay in roll order while combined checklists allow custom sorting
     val isCombined = savedList.isCombinedList()
     val columns = remember(savedList) { savedList.effectiveColumns() }
     val activeSortOption = if (isCombined) sortOption else TeacherStudentSortOption.ROLL_ASC
@@ -1000,6 +1016,7 @@ private fun TeacherStudentChecklistView(
     val skeletonPulse = if (isLoading && students.isEmpty()) rememberStudentSkeletonPulse() else 0f
     val checklistListState = rememberLazyListState()
 
+    // Checklist Body
     Box(modifier = Modifier.fillMaxSize()) {
         LazyColumn(
             state = checklistListState,
@@ -1351,6 +1368,7 @@ private fun TeacherStudentChecklistView(
     }
 }
 
+// Student Roster
 @Composable
 private fun TeacherStudentRosterList(
     students: List<TeacherStudentSummaryItem>,
@@ -1383,6 +1401,7 @@ private fun TeacherStudentRosterList(
     val skeletonPulse = if (isLoading && students.isEmpty()) rememberStudentSkeletonPulse() else 0f
     val rosterListState = rememberLazyListState()
 
+    // Roster Body
     Box(modifier = Modifier.fillMaxSize()) {
         LazyColumn(
             state = rosterListState,
@@ -1512,6 +1531,7 @@ private fun TeacherStudentRosterList(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
+                                // Press Scale — skips graphicsLayer allocation when row is idle
                                 val badgeMod = if (rowPressed || badgeScale != 1f) {
                                     Modifier.graphicsLayer {
                                         scaleX = badgeScale
@@ -1579,6 +1599,7 @@ private fun TeacherStudentRosterList(
     }
 }
 
+// Sort Pill
 @Composable
 private fun TeacherStudentSortPill(
     isSortActive: Boolean,
@@ -1622,6 +1643,7 @@ private fun TeacherStudentSortPill(
     }
 }
 
+// Skeleton Pulse
 @Composable
 private fun rememberStudentSkeletonPulse(): Float {
     val transition = rememberInfiniteTransition(label = "students_list_skeleton")
@@ -1637,6 +1659,7 @@ private fun rememberStudentSkeletonPulse(): Float {
     return pulse
 }
 
+// Skeleton Row
 @Composable
 private fun TeacherStudentSkeletonRow(
     index: Int,
@@ -1715,6 +1738,7 @@ private fun TeacherStudentSkeletonRow(
     }
 }
 
+// Sort Dialog
 @Composable
 private fun TeacherStudentSortDialog(
     selectedOption: TeacherStudentSortOption,
@@ -1729,7 +1753,7 @@ private fun TeacherStudentSortDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
-        com.college.core.ui.components.DialogDimEffect(0.28f)
+        DialogDimEffect(0.28f)
 
         GlassSurface(
             shape = RoundedCornerShape(28.dp),

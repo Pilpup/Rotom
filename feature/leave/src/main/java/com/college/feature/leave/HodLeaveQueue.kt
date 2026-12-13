@@ -1,3 +1,4 @@
+// HOD Queue
 package com.college.feature.leave
 
 import androidx.compose.animation.core.LinearEasing
@@ -49,8 +50,7 @@ import com.college.core.ui.theme.AppTheme
 import com.college.feature.leave.network.LeaveApplicationResponse
 import java.util.Locale
 
-// HOD department leave queue: minimal preview rows (student name + status) in connected
-// glass slices; tapping any row opens the formatted leave application letter for review.
+// Queue View
 @Composable
 fun HodLeaveRequestsView(
     applications: List<LeaveApplicationResponse>,
@@ -66,6 +66,7 @@ fun HodLeaveRequestsView(
     var wasReviewing by remember { mutableStateOf(false) }
     val awaitingReview = reviewTarget != null
 
+    // Auto-Dismiss — keeps dialog open on failed review so HOD can retry
     LaunchedEffect(isReviewing, message) {
         if (wasReviewing && !isReviewing && awaitingReview) {
             val succeeded = message != null &&
@@ -87,6 +88,7 @@ fun HodLeaveRequestsView(
             applications
         }
     }
+    // Skeleton Pulse
     val accent = AppTheme.colors.featureLeaveApprovals
     val showSkeleton = isLoading && applications.isEmpty()
     val skeletonAlphaState: State<Float>? = if (showSkeleton) {
@@ -105,6 +107,7 @@ fun HodLeaveRequestsView(
     }
     val hodListState = rememberLazyListState()
 
+    // Request List
     LazyColumn(
         state = hodListState,
         modifier = modifier
@@ -233,6 +236,7 @@ fun HodLeaveRequestsView(
         }
     }
 
+    // Review Dialog — preserves live item updates during background refresh
     reviewTarget?.let { target ->
         val liveTarget = visibleApplications.firstOrNull { it.id == target.id }
             ?: applications.firstOrNull { it.id == target.id }
@@ -248,6 +252,7 @@ fun HodLeaveRequestsView(
     }
 }
 
+// Skeleton Row
 @Composable
 private fun HodLeaveSkeletonRow(index: Int, totalCount: Int, pulseState: State<Float>) {
     GlassSurface(
@@ -277,6 +282,7 @@ private fun HodLeaveSkeletonRow(index: Int, totalCount: Int, pulseState: State<F
     }
 }
 
+// Preview Row — hides full letter until tapped so queue stays scannable
 @Composable
 private fun DepartmentLeavePreviewRow(
     app: LeaveApplicationResponse,

@@ -1,3 +1,5 @@
+# Colleges Router
+
 import secrets
 from typing import Optional
 from uuid import UUID
@@ -43,6 +45,7 @@ from app.services.college_service import (
 router = APIRouter(tags=["Colleges & Terms"])
 
 
+# Admin Key — constant-time header check; returns 503 when ADMIN_API_KEY is unset
 def _require_admin_key(x_admin_key: Optional[str] = Header(default=None, alias="X-Admin-Key")) -> None:
     configured = (settings.ADMIN_API_KEY or "").strip()
     if not configured:
@@ -57,6 +60,7 @@ def _require_admin_key(x_admin_key: Optional[str] = Header(default=None, alias="
         )
 
 
+# Public Colleges
 @router.get("/colleges/public")
 async def list_public_colleges(
     request: Request,
@@ -74,6 +78,7 @@ async def list_public_colleges(
     )
 
 
+# My College
 @router.get("/colleges/me")
 async def get_my_college_profile(
     request: Request,
@@ -85,6 +90,7 @@ async def get_my_college_profile(
     return conditional_json_response(request, payload, CollegePublicResponse)
 
 
+# College Terms
 @router.get("/terms")
 async def list_college_terms(
     request: Request,
@@ -102,6 +108,7 @@ async def list_college_terms(
     return conditional_json_response(request, terms, list[AcademicTermResponse])
 
 
+# Term Archive
 @router.get("/terms/{term_id}/archive")
 async def get_term_archive(
     term_id: UUID,
@@ -125,6 +132,7 @@ async def get_term_archive(
     return conditional_json_response(request, payload, TermArchiveResponse)
 
 
+# Term Export
 @router.get("/terms/{term_id}/export")
 async def export_term_archive(
     term_id: UUID,
@@ -161,9 +169,7 @@ async def export_term_archive(
     )
 
 
-# ---- Admin College Profile & Semester Lifecycle API -----------------------
-
-
+# Admin List
 @router.get("/admin/colleges", response_model=list[CollegeAdminResponse])
 async def admin_list_colleges(
     _: None = Depends(_require_admin_key),
@@ -173,6 +179,7 @@ async def admin_list_colleges(
     return [await to_admin_college_response(db, c) for c in colleges]
 
 
+# Admin Create
 @router.post("/admin/colleges", response_model=CollegePublicResponse, status_code=201)
 async def admin_create_college(
     payload: CollegeCreateRequest,
@@ -183,6 +190,7 @@ async def admin_create_college(
     return await to_public_college_response(db, college)
 
 
+# Admin Update
 @router.patch("/admin/colleges/{code}", response_model=CollegePublicResponse)
 async def admin_update_college(
     code: str,
@@ -194,6 +202,7 @@ async def admin_update_college(
     return await to_public_college_response(db, college)
 
 
+# Admin Import
 @router.post("/admin/colleges/import", response_model=CollegeImportResult)
 async def admin_import_college_pack(
     pack: CollegeImportPack,
@@ -203,6 +212,7 @@ async def admin_import_college_pack(
     return await import_college_pack(db, pack)
 
 
+# Admin Export
 @router.get("/admin/colleges/{code}/export")
 async def admin_export_college_pack(
     code: str,
@@ -213,6 +223,7 @@ async def admin_export_college_pack(
     return await export_college_pack(db, norm_code)
 
 
+# End Semester
 @router.post("/admin/colleges/{code}/semester/end", response_model=EndSemesterResponse)
 async def admin_end_semester(
     code: str,
@@ -228,6 +239,7 @@ async def admin_end_semester(
     )
 
 
+# Start Semester
 @router.post("/admin/colleges/{code}/semester/start", response_model=StartSemesterResponse)
 async def admin_start_semester(
     code: str,

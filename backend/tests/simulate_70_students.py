@@ -1,43 +1,55 @@
+# Auditorium Simulation
+
 import math
 import random
 import time
 from typing import Callable, Dict, List, Set, Tuple
+
 from app.services.graph_engine import audit_classroom_mesh
 
+
+# Audit v3
 def audit_v3(reports):
     return audit_classroom_mesh(reports, engine_version="3.1")
 
+
+# Audit v4
 def audit_v4(reports):
     return audit_classroom_mesh(reports, engine_version="4.2")
 
+
+# Auditorium Simulator
 class AuditoriumClassroomSim:
+    # Simulation Config
     def __init__(self, seed: int = 42, rssi_cutoff: float = -82.0, max_cluster_spoofers: int = 4, include_relay_attack: bool = False):
         random.seed(seed)
-        self.tx_power_ref = -65.0       # Calibrated RSSI at 1m (ADVERTISE_TX_POWER_LOW)
-        self.path_loss_exp = 2.4        # Indoor classroom exponent
-        self.rssi_cutoff = rssi_cutoff  # Dynamic baseline RSSI threshold (-82 or -86 dBm)
+        self.tx_power_ref = -65.0
+        self.path_loss_exp = 2.4
+        self.rssi_cutoff = rssi_cutoff
         self.max_reported_neighbors = 64
         self.max_cluster_spoofers = max_cluster_spoofers
         self.include_relay_attack = include_relay_attack
 
+    # Classroom Setup
     def generate_classroom_and_spoofers(self, trial_idx: int) -> Tuple[Dict[str, Tuple[float, float]], Dict[str, dict], Set[str], Set[str]]:
         positions = {}
         phone_profiles = {}
         in_class_ids = set()
         spoofer_ids = set()
 
+        # Room Layout
         aisle1_w = random.uniform(1.6, 2.0)
         aisle2_w = random.uniform(1.6, 2.0)
         row_spacing = random.uniform(1.1, 1.25)
 
         col_x = [
-            0.5,                                    # Col 0: Left window seat (||)
-            1.3,                                    # Col 1: Left aisle seat  (||)
-            1.3 + aisle1_w,                         # Col 2: Center left seat (|||)
-            1.3 + aisle1_w + 0.8,                   # Col 3: Center mid seat  (|||)
-            1.3 + aisle1_w + 1.6,                   # Col 4: Center right seat(|||)
-            1.3 + aisle1_w + 1.6 + aisle2_w,        # Col 5: Right aisle seat (||)
-            1.3 + aisle1_w + 1.6 + aisle2_w + 0.8,  # Col 6: Right wall/door seat (||)
+            0.5,
+            1.3,
+            1.3 + aisle1_w,
+            1.3 + aisle1_w + 0.8,
+            1.3 + aisle1_w + 1.6,
+            1.3 + aisle1_w + 1.6 + aisle2_w,
+            1.3 + aisle1_w + 1.6 + aisle2_w + 0.8,
         ]
         room_x_max = col_x[6] + 0.9
 
@@ -49,7 +61,7 @@ class AuditoriumClassroomSim:
         else:
             target_students = random.randint(48, 57)
 
-        # Generate all 70 seat slots (10 rows x 7 cols)
+        # Seat Grid
         all_seats = []
         for r in range(10):
             y = 2.0 + r * row_spacing
@@ -58,7 +70,7 @@ class AuditoriumClassroomSim:
 
         occupied_seats = random.sample(all_seats, target_students)
 
-        # Assign students to seats with realistic hardware/human biases
+        # Student Profiles
         for idx, (r, c, x, y) in enumerate(occupied_seats, 1):
             sid = f"ST{idx:02d}"
             positions[sid] = (x, y)
@@ -69,20 +81,20 @@ class AuditoriumClassroomSim:
                 "is_offline": False,
                 "tx_bias": random.gauss(0, 2.2),
                 "rx_bias": random.gauss(0, 2.0),
-                "body_shield": random.choice([0.0, 0.0, 2.0, 4.0]), # phones held out playing Chimp Game
+                "body_shield": random.choice([0.0, 0.0, 2.0, 4.0]),
                 "is_spoofer": False,
                 "bank": bank,
                 "location_type": f"seat_r{r}_c{c}"
             }
 
-        # Offline students: 3 to 7 students per session
+        # Offline Students
         num_offline = random.randint(3, 7)
         offline_sids = random.sample(list(in_class_ids), min(num_offline, len(in_class_ids)))
         for sid in offline_sids:
             phone_profiles[sid]["is_offline"] = True
 
+        # Spoofer Placement
         spoofer_configs = [
-            # Scenario A: Outside Window cluster (3-4 students standing under classroom window)
             ("SP_WIN_1", -1.5, random.uniform(3.0, 6.0), "window_cluster", 10.0),
             ("SP_WIN_2", -1.8, random.uniform(3.5, 6.5), "window_cluster", 10.0),
             ("SP_WIN_3", -2.1, random.uniform(4.0, 7.0), "window_cluster", 10.0),
@@ -93,27 +105,18 @@ class AuditoriumClassroomSim:
             )
 
         spoofer_configs.extend([
-            # Scenario B: Hallway Door eavesdroppers (2-3 students outside front entry door)
             ("SP_DOOR_1", room_x_max + 1.0, random.uniform(1.8, 3.0), "hallway_door", 16.0),
             ("SP_DOOR_2", room_x_max + 1.4, random.uniform(2.2, 3.5), "hallway_door", 16.0),
-
-            # Scenario C: Corridor Walkers (2-3 students walking/colluding in hallway)
             ("SP_HALL_1", room_x_max + 1.2, random.uniform(5.5, 8.0), "hallway_walker", 16.0),
             ("SP_HALL_2", room_x_max + 1.5, random.uniform(6.5, 9.0), "hallway_walker", 16.0),
-
-            # Scenario D: Cafeteria clique (3-4 students 35m away exchanging mutual links)
             ("SP_CAF_1", 35.0, 30.0, "cafeteria_clique", 30.0),
             ("SP_CAF_2", 35.5, 30.3, "cafeteria_clique", 30.0),
             ("SP_CAF_3", 35.2, 30.6, "cafeteria_clique", 30.0),
-
-            # Scenario E: Parking lot / lone distant spoofer (50m away)
             ("SP_PARK_1", -30.0, -20.0, "parking_lot_lone", 30.0),
         ])
         if self.max_cluster_spoofers >= 4:
             spoofer_configs.append(("SP_CAF_4", 35.7, 30.1, "cafeteria_clique", 30.0))
         if self.include_relay_attack:
-            # Scenario F: Remote Telegram relay spoofer claiming 25 real classroom IDs
-            # (placed offsite so window cluster stays at max 4 cheaters; SP_WIN_4 also gets relay IDs)
             spoofer_configs.append(("SP_RELAY_1", 30.0, -25.0, "telegram_relay", 30.0))
 
         for sid, sx, sy, ltype, wall_loss in spoofer_configs:
@@ -132,6 +135,7 @@ class AuditoriumClassroomSim:
 
         return positions, phone_profiles, in_class_ids, spoofer_ids
 
+    # RSSI Model
     def compute_simulated_rssi(self, id_a: str, id_b: str, pos: Dict[str, Tuple[float, float]], profiles: Dict[str, dict]) -> float:
         xa, ya = pos[id_a]
         xb, yb = pos[id_b]
@@ -147,7 +151,7 @@ class AuditoriumClassroomSim:
         rssi -= profiles[id_a]["body_shield"]
         rssi -= profiles[id_b]["body_shield"]
 
-        # Ray crosses exterior wall or window
+        # Wall Attenuation
         a_is_spoofer = profiles[id_a]["is_spoofer"]
         b_is_spoofer = profiles[id_b]["is_spoofer"]
         if a_is_spoofer != b_is_spoofer:
@@ -155,17 +159,19 @@ class AuditoriumClassroomSim:
             wall_loss = spoofer_prof.get("wall_loss", 16.0)
             rssi -= wall_loss
 
-        # Multipath shadow fading N(0, 4.0 dB)
+        # Shadow Fading
         shadow_fading = random.gauss(0.0, 4.0)
         rssi += shadow_fading
 
         return rssi
 
+    # Report Generation
     def generate_reports(self, trial_idx: int):
         positions, profiles, in_class_ids, spoofer_ids = self.generate_classroom_and_spoofers(trial_idx)
         all_ids = list(positions.keys())
         reports: Dict[str, List[str]] = {}
 
+        # Neighbor Scanning
         for observer in all_ids:
             if profiles[observer]["is_offline"]:
                 continue
@@ -179,7 +185,7 @@ class AuditoriumClassroomSim:
                 if rssi >= self.rssi_cutoff:
                     drop_prob = 0.0
                     if rssi < -76.0:
-                        drop_prob = (rssi - (-76.0)) / (-6.0) * 0.40 # up to 40% loss
+                        drop_prob = (rssi - (-76.0)) / (-6.0) * 0.40
                     if random.random() > drop_prob:
                         observed_peers.append((target, rssi))
 
@@ -187,8 +193,8 @@ class AuditoriumClassroomSim:
             top_neighbors = [p[0] for p in observed_peers[:self.max_reported_neighbors]]
             reports[observer] = top_neighbors
 
+        # Relay Attack — injects real online student IDs to simulate off-site list sharing
         if "SP_RELAY_1" in reports:
-            # Remote relay spoofer + SP_WIN_4 receive 25 real online classmate IDs from an inside accomplice
             online_class = [cid for cid in in_class_ids if not profiles[cid]["is_offline"]]
             forged = random.sample(online_class, min(25, len(online_class)))
             for sp_target in ("SP_RELAY_1", "SP_WIN_4"):
@@ -200,6 +206,7 @@ class AuditoriumClassroomSim:
 
         return reports, positions, profiles, in_class_ids, spoofer_ids
 
+    # Audit Evaluation
     def evaluate_audit(self, reports, profiles, in_class_ids, spoofer_ids, audit_fn: Callable = audit_v3) -> dict:
         t0 = time.perf_counter()
         audit_results = audit_fn(reports)
@@ -216,6 +223,7 @@ class AuditoriumClassroomSim:
         quarantined_spoofers = 0
         rejected_spoofers = 0
 
+        # Spoofer Tallies
         spoofer_details = {}
         for spid in spoofer_ids:
             rec = res_map.get(spid)
@@ -240,6 +248,7 @@ class AuditoriumClassroomSim:
                 "remarks": rec["remarks"] if rec else "0 reports recorded"
             }
 
+        # Student Tallies
         in_class_details = {}
         for cid in in_class_ids:
             is_off = profiles[cid]["is_offline"]
@@ -286,16 +295,19 @@ class AuditoriumClassroomSim:
             "in_class_details": in_class_details
         }
 
+    # Single Trial
     def run_single_simulation(self, trial_idx: int, audit_fn: Callable = audit_v3) -> dict:
         reports, _, profiles, in_class_ids, spoofer_ids = self.generate_reports(trial_idx)
         return self.evaluate_audit(reports, profiles, in_class_ids, spoofer_ids, audit_fn=audit_fn)
 
 
+# Monte Carlo
 def run_monte_carlo(trials: int = 1000, rssi_cutoff: float = -82.0, max_cluster_spoofers: int = 4, include_relay_attack: bool = True, audit_fn: Callable = audit_v3, label: str = "BEFORE (v3.1)"):
     print("=================================================================")
     print(f"[{label}] {trials:,} MONTE CARLO AUDITORIUM SESSIONS | cutoff={rssi_cutoff} dBm | max_cluster={max_cluster_spoofers} | relay={include_relay_attack}")
     print("=================================================================")
 
+    # Aggregate Counters
     total_in_class = 0
     total_online_in_class = 0
     total_online_verified = 0
@@ -312,6 +324,7 @@ def run_monte_carlo(trials: int = 1000, rssi_cutoff: float = -82.0, max_cluster_
     breaches_by_type = {}
     quarantined_by_bank = {"LEFT": 0, "CENTER": 0, "RIGHT": 0}
 
+    # Trial Loop
     for trial in range(trials):
         sim = AuditoriumClassroomSim(
             seed=2000 + trial,
@@ -345,6 +358,7 @@ def run_monte_carlo(trials: int = 1000, rssi_cutoff: float = -82.0, max_cluster_
                 if bank in quarantined_by_bank:
                     quarantined_by_bank[bank] += 1
 
+    # Summary Output
     print(f"Avg Engine Time: {total_ms / trials:.3f} ms/session")
     print(f"CRITICAL SPOOFER BREACHES: {total_breaches} / {total_spoofers} ({total_breaches / total_spoofers * 100:.2f}%)")
     print(f"TOTAL SPOOFER CATCH RATE:  {(total_quarantined_spoofers + total_rejected_spoofers) / total_spoofers * 100:.2f}%")
@@ -367,6 +381,7 @@ def run_monte_carlo(trials: int = 1000, rssi_cutoff: float = -82.0, max_cluster_
     }
 
 
+# CLI Entrypoint
 if __name__ == "__main__":
     for cutoff in (-82.0, -86.0):
         run_monte_carlo(trials=500, rssi_cutoff=cutoff, max_cluster_spoofers=4, include_relay_attack=True, audit_fn=audit_v3, label=f"BEFORE v3.1 @ {cutoff}dBm")

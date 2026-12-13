@@ -1,3 +1,5 @@
+// Attendance Shell
+
 package com.college.feature.attendance
 
 import android.view.HapticFeedbackConstants
@@ -32,6 +34,7 @@ import com.college.feature.attendance.viewmodel.AttendanceViewModel
 import com.college.feature.attendance.viewmodel.StudentPhase
 import com.college.feature.attendance.viewmodel.TeacherViewMode
 
+// Screen Callbacks
 @Immutable
 data class AttendanceScreenCallbacks(
     val onStartTeacherSession: () -> Unit,
@@ -44,6 +47,7 @@ data class AttendanceScreenCallbacks(
     val onRequestPermissions: () -> Unit
 )
 
+// Attendance Screen
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AttendanceScreen(
@@ -56,7 +60,7 @@ fun AttendanceScreen(
     val isTeacherPrivileged = user.canTakeAttendance()
     val effectiveTeacherViewMode = teacherViewModeOverride ?: viewModel.teacherViewMode
 
-    // Student attendance portal
+    // Student Portal — students bypass teacher scaffold and drag overlays
     if (user.hasRole(Role.STUDENT) && !user.canTakeAttendance()) {
         if (user.isSemesterPaused()) {
             SemesterPausedAttendanceView(
@@ -89,6 +93,7 @@ fun AttendanceScreen(
         return
     }
 
+    // Exit Guard — requires two taps within 2s to cancel an active session
     val view = LocalView.current
     var confirmTeacherBackPending by remember { mutableStateOf(false) }
     LaunchedEffect(confirmTeacherBackPending, viewModel.isSessionActive) {
@@ -110,7 +115,7 @@ fun AttendanceScreen(
         }
     }
 
-    // Hardware/gesture back press resets student or teacher active session or inner browse steps
+    // Back Handler
     BackHandler(
         enabled = (user.hasRole(Role.STUDENT) && viewModel.studentPhase != StudentPhase.STANDBY) ||
             viewModel.isSessionActive ||
@@ -126,7 +131,7 @@ fun AttendanceScreen(
             viewModel.isManualMode -> viewModel.closeManualAttendance()
             viewModel.isSessionActive -> guardActiveSessionExit { viewModel.resetSession() }
             isTeacherPrivileged && viewModel.finalizedRecords.isNotEmpty() -> {
-                // Leaving Audit Results clears teacher state so re-entry is fresh
+                // Clear Results — resets teacher state so re-entry starts fresh
                 viewModel.clearTeacherResults()
                 onBack()
             }
@@ -149,6 +154,7 @@ fun AttendanceScreen(
         }
     }
 
+    // Screen Title
     val screenTitle = when {
         viewModel.selectedSessionForDetails != null -> "Session Details"
         viewModel.isManualMode -> "Manual Attendance"
@@ -176,6 +182,7 @@ fun AttendanceScreen(
         else -> "Attendance"
     }
 
+    // Scaffold Shell
     val dragScope = rememberCoroutineScope()
     val listsDragState = remember(dragScope) { TeacherListsDragState(dragScope) }
     val density = LocalDensity.current
@@ -213,6 +220,7 @@ fun AttendanceScreen(
             headerState.resetExpanded()
         }
 
+        // Top Back
         val handleTopBack: () -> Unit = {
             if (viewModel.selectedSessionForDetails != null) {
                 viewModel.selectedSessionForDetails = null
@@ -232,8 +240,6 @@ fun AttendanceScreen(
                     viewModel.showTeacherStudentsRoster -> viewModel.resetTeacherStudentsBrowse()
                     else -> onBack()
                 }
-            } else if (user.canTakeAttendance() && effectiveTeacherViewMode == TeacherViewMode.OLDER_SESSIONS) {
-                onBack()
             } else {
                 onBack()
             }
@@ -294,7 +300,7 @@ fun AttendanceScreen(
                 }
 
                 isTeacherPrivileged -> {
-                    // Refresh courses whenever entering teacher view
+                    // Course Sync
                     LaunchedEffect(Unit) {
                         viewModel.loadCourses()
                     }
@@ -427,7 +433,7 @@ fun AttendanceScreen(
         }
         }
 
-        // Top ambient red danger wash + lifted floating list card (matching LeaveApplicationScreen)
+        // Drag Overlay — renders lifted list card outside scaffold bounds
         TopDangerAmbientOverlay(
             visible = listsDragState.isDraggingCard,
             pullFraction = {
@@ -478,6 +484,7 @@ fun AttendanceScreen(
     }
 }
 
+// Semester Paused
 @Composable
 private fun SemesterPausedAttendanceView(
     onBack: () -> Unit

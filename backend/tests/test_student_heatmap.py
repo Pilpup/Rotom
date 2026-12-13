@@ -1,3 +1,4 @@
+# Student Heatmap
 import uuid
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
@@ -13,12 +14,14 @@ from app.models.attendance import AttendanceRecord, AttendanceSession, Base, Cou
 from app.routers.attendance import user_device_key
 
 
+# Test DB
 async def _setup_db():
     engine = create_async_engine("sqlite+aiosqlite:///:memory:", echo=False)
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
     session_factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
 
+    # DB Override
     async def override_get_db():
         async with session_factory() as s:
             yield s
@@ -27,6 +30,7 @@ async def _setup_db():
     return engine, session_factory
 
 
+# User Factory
 async def _create_user(
     session_factory,
     *,
@@ -58,6 +62,7 @@ async def _create_user(
         return u, token
 
 
+# Role Gating
 @pytest.mark.anyio
 async def test_student_heatmap_role_gating():
     engine, session_factory = await _setup_db()
@@ -78,6 +83,7 @@ async def test_student_heatmap_role_gating():
             session_factory, name="Dev", email="d.hm@univ.edu", role="DEVELOPER"
         )
 
+        # Access Checks
         transport = ASGITransport(app=app)
         async with AsyncClient(transport=transport, base_url="http://test") as client:
             r_unauth = await client.get("/api/v1/attendance/student/heatmap")
@@ -105,6 +111,7 @@ async def test_student_heatmap_role_gating():
         await engine.dispose()
 
 
+# Timezone Variants
 @pytest.mark.anyio
 async def test_student_heatmap_timezone_variants_and_ist_boundary():
     engine, session_factory = await _setup_db()
@@ -116,15 +123,15 @@ async def test_student_heatmap_timezone_variants_and_ist_boundary():
             session_factory, name="Std Tz", email="tz.s@univ.edu", role="STUDENT", roll_number="24CSE201"
         )
 
-        # Anchor at yesterday 18:30 UTC == today 00:00 IST.
+        # Midnight Boundary — 00:05 IST sits on the previous UTC day to catch UTC date leaks
         ist = ZoneInfo("Asia/Kolkata")
         now_ist = datetime.now(timezone.utc).astimezone(ist)
         today_ist_date = now_ist.date()
-        # Construct 18:30 UTC on the prior UTC calendar day (= today 00:00 IST)
         midnight_ist_utc = datetime(
             today_ist_date.year, today_ist_date.month, today_ist_date.day, 0, 5, tzinfo=ist
         ).astimezone(timezone.utc)
 
+        # Seed Session
         async with session_factory() as s:
             course = Course(
                 id=uuid.uuid4(),
@@ -151,6 +158,7 @@ async def test_student_heatmap_timezone_variants_and_ist_boundary():
             s.add_all([course, sess, rec])
             await s.commit()
 
+        # Zone Queries
         transport = ASGITransport(app=app)
         async with AsyncClient(transport=transport, base_url="http://test") as client:
             for params in (
@@ -183,6 +191,7 @@ async def test_student_heatmap_timezone_variants_and_ist_boundary():
         await engine.dispose()
 
 
+# Aggregation & Streaks
 @pytest.mark.anyio
 async def test_student_heatmap_normalization_levels_streaks_and_course_views():
     engine, session_factory = await _setup_db()
@@ -206,6 +215,7 @@ async def test_student_heatmap_normalization_levels_streaks_and_course_views():
             c2 = Course(id=uuid.uuid4(), course_code="CS-102", course_name="OS Lab", teacher_id=teacher.id, course_type="LAB")
             s.add_all([c1, c2])
 
+            # Session Helper
             def add_sess(cid, tok, started, st_sess, rec_status, vm="DIRECT_MUTUAL"):
                 sid = uuid.uuid4()
                 s.add(
@@ -229,28 +239,25 @@ async def test_student_heatmap_normalization_levels_streaks_and_course_views():
                     )
                 )
 
-            # Day -4: 1 unverified + 1 absent -> 2 ABSENT (streak=0)
+            # Seed History — spans absent, leave, present, and non-completed sessions across 5 days
             add_sess(c1.id, "S001", d4_ago, "COMPLETED", "UNVERIFIED")
             add_sess(c2.id, "S002", d4_ago + timedelta(hours=1), "COMPLETED", "COGNITIVE_CHALLENGE_FAILED")
 
-            # Day -3: 1 PRESENT (level 3 since ratio=1.0, present < 3) -> streak=1
             add_sess(c1.id, "S003", d3_ago, "COMPLETED", "VERIFIED")
 
-            # Day -2: LEAVE only -> streak stays 1 (neither extends nor breaks)
             add_sess(c1.id, "S004", d2_ago, "COMPLETED", "LEAVE", vm="LEAVE_APPROVAL")
 
-            # Day -1: 1 VERIFIED_PRESENT (CS-101) + 2 VERIFIED (CS-102) -> 3 PRESENT -> level 4, streak=2
             add_sess(c1.id, "S005", d1_ago, "COMPLETED", "VERIFIED_PRESENT")
             add_sess(c2.id, "S006", d1_ago + timedelta(hours=1), "COMPLETED", "VERIFIED")
             add_sess(c2.id, "S007", d1_ago + timedelta(hours=2), "COMPLETED", "VERIFIED")
 
-            # Today: non-COMPLETED sessions MUST be excluded
             add_sess(c1.id, "S008", d0, "ACTIVE", "VERIFIED")
             add_sess(c1.id, "S009", d0 + timedelta(minutes=5), "CANCELLED", "ABSENT")
             add_sess(c1.id, "S010", d0 + timedelta(minutes=10), "EXPIRED", "ABSENT")
 
             await s.commit()
 
+        # Heatmap Query
         transport = ASGITransport(app=app)
         async with AsyncClient(transport=transport, base_url="http://test") as client:
             res = await client.get(
@@ -261,7 +268,7 @@ async def test_student_heatmap_normalization_levels_streaks_and_course_views():
             assert res.status_code == 200, res.text
             body = res.json()
 
-            # Overall: 4 present, 2 absent, 1 leave -> 4/6 = 66.7%, streak=2, longest=2
+            # Summary & Levels
             summary = body["summary"]
             assert summary["total_sessions"] == 7
             assert summary["present_count"] == 4
@@ -278,7 +285,7 @@ async def test_student_heatmap_normalization_levels_streaks_and_course_views():
             assert by_date[d3_str]["level"] == 3
             assert by_date[d1_str]["level"] == 4
 
-            # Per-course precomputed views parity check
+            # Course Views
             cs101 = body["course_views"]["CS-101"]["summary"]
             assert cs101["present_count"] == 2
             assert cs101["absent_count"] == 1
@@ -296,6 +303,7 @@ async def test_student_heatmap_normalization_levels_streaks_and_course_views():
         await engine.dispose()
 
 
+# Key Isolation
 @pytest.mark.anyio
 async def test_student_heatmap_colliding_device_key_isolation_and_precedence():
     engine, session_factory = await _setup_db()
@@ -317,7 +325,7 @@ async def test_student_heatmap_colliding_device_key_isolation_and_precedence():
             course = Course(id=uuid.uuid4(), course_code="CS-900", course_name="Collision Test", teacher_id=teacher.id)
             s.add(course)
 
-            # Session 1: row belongs explicitly to Student B even with colliding key_a -> A must NEVER see it
+            # Cross-Student Key — bound student_id must isolate student B even with matching device key
             s1 = AttendanceSession(
                 id=uuid.uuid4(), course_id=course.id, teacher_id=teacher.id, session_token="COL1", status="COMPLETED", started_at=started
             )
@@ -333,8 +341,7 @@ async def test_student_heatmap_colliding_device_key_isolation_and_precedence():
                 )
             )
 
-            # Session 2: A has a bound PRESENT row AND an orphan unbound ABSENT row with colliding key_a
-            # Bound row MUST win regardless of query/row ordering.
+            # Bound Precedence — student-bound record overrides unbound absent placeholder in same session
             s2 = AttendanceSession(
                 id=uuid.uuid4(), course_id=course.id, teacher_id=teacher.id, session_token="COL2", status="COMPLETED", started_at=started - timedelta(days=1)
             )
@@ -361,6 +368,7 @@ async def test_student_heatmap_colliding_device_key_isolation_and_precedence():
             )
             await s.commit()
 
+        # Precedence Check
         transport = ASGITransport(app=app)
         async with AsyncClient(transport=transport, base_url="http://test") as client:
             res = await client.get(

@@ -1,3 +1,4 @@
+// App Components
 package com.college.core.ui.components
 
 import androidx.compose.animation.core.Animatable
@@ -58,7 +59,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextFieldColors
 import android.os.Build
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -71,7 +71,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.rotate
@@ -97,11 +96,9 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.layout.positionInRoot
-import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextRange
@@ -133,9 +130,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
-// Centered header area displaying page title and optional subtitle.
-// When areaHeight is provided (matching HomeScreen's viewingAreaHeight = 28% screen height),
-// the title aligns vertically with HomeScreen's "Rotom" and content starts right below.
+// Page Header — optional areaHeight aligns title vertically with HomeScreen's Rotom title
 @Composable
 fun AppHeader(
     title: String,
@@ -176,7 +171,7 @@ fun AppHeader(
     }
 }
 
-// User account card with title on left and avatar initial badge on right
+// Profile Card
 @Composable
 fun AppProfileCard(
     name: String,
@@ -227,7 +222,6 @@ fun AppProfileCard(
                     contentDescription = name
                 )
             } else {
-                // Circular avatar container
                 Box(
                     modifier = Modifier
                         .size(46.dp)
@@ -272,7 +266,7 @@ fun AppProfileCard(
     }
 }
 
-// Formats department short forms (e.g. CSE, ME) to full names
+// Department Formatter
 fun formatDepartmentName(raw: String?): String {
     if (raw.isNullOrBlank()) return ""
     val trimmed = raw.trim()
@@ -300,7 +294,7 @@ fun formatDepartmentName(raw: String?): String {
     }
 }
 
-// Pokemon 2D Game inspired Trainer Card profile component
+// Trainer Card
 @Composable
 fun PokemonTrainerCard(
     user: User?,
@@ -313,14 +307,14 @@ fun PokemonTrainerCard(
     onAvatarTouchActive: ((Boolean) -> Unit)? = null
 ) {
     val gymBadgeColors = listOf(
-        Color(0xFF64748B), // 1: Boulder / Slate
-        Color(0xFF0284C7), // 2: Cascade / Blue
-        Color(0xFFF59E0B), // 3: Thunder / Amber
-        Color(0xFF10B981), // 4: Rainbow / Green
-        Color(0xFFEC4899), // 5: Soul / Pink
-        Color(0xFFF97316), // 6: Marsh / Orange
-        Color(0xFFEF4444), // 7: Volcano / Red
-        Color(0xFF8B5CF6)  // 8: Earth / Violet
+        Color(0xFF64748B),
+        Color(0xFF0284C7),
+        Color(0xFFF59E0B),
+        Color(0xFF10B981),
+        Color(0xFFEC4899),
+        Color(0xFFF97316),
+        Color(0xFFEF4444),
+        Color(0xFF8B5CF6)
     )
 
     val totalSemesters = (user?.collegeConfig?.semesterCountFor(user.program) ?: 8).coerceIn(1, 12)
@@ -350,7 +344,7 @@ fun PokemonTrainerCard(
             modifier = Modifier.padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            // Header: PROFILE CARD + minimal translucent ROLE tag
+            // Card Header
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -422,12 +416,11 @@ fun PokemonTrainerCard(
                 }
             }
 
-            // Middle: Sprite color box + Name, Roll, Dept
+            // Avatar & Identity — 1:1 avatar gestures map to preview, change, and remove
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(18.dp)
             ) {
-                // Fixed 1:1 avatar: tap to preview, double-tap to change, hold to remove.
                 ProfileAvatar(
                     url = user?.profilePhotoUrl,
                     name = user?.name,
@@ -440,7 +433,6 @@ fun PokemonTrainerCard(
                     contentDescription = "Profile photo"
                 )
 
-                // Info lines (no labels/prefixes)
                 Column(
                     verticalArrangement = Arrangement.spacedBy(3.dp),
                     modifier = Modifier.weight(1f)
@@ -473,7 +465,7 @@ fun PokemonTrainerCard(
 
             GlassDivider()
 
-            // Gym badge dots (semesters 1 to 8 with number inside)
+            // Semester Badges
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -511,7 +503,7 @@ fun PokemonTrainerCard(
     }
 }
 
-// Connected slice shape so LazyColumn items visually form one unified grouped card island.
+// Connected Card Shape — rounds only outer ends so LazyColumn items look like one card
 fun connectedCardSliceShape(index: Int, totalCount: Int, radius: Dp = 28.dp): Shape = when {
     totalCount <= 1 -> RoundedCornerShape(radius)
     index == 0 -> RoundedCornerShape(topStart = radius, topEnd = radius)
@@ -519,7 +511,7 @@ fun connectedCardSliceShape(index: Int, totalCount: Int, radius: Dp = 28.dp): Sh
     else -> RectangleShape
 }
 
-// Rounded container for grouping menu rows
+// Card Group
 @Composable
 fun AppCardGroup(
     modifier: Modifier = Modifier,
@@ -547,7 +539,7 @@ fun AppCardGroup(
     }
 }
 
-// Inset divider separating row items using the cached palette primary color
+// Inset Divider — fades edges horizontally in glass mode to avoid harsh seam
 @Composable
 fun AppDivider(
     modifier: Modifier = Modifier,
@@ -594,11 +586,7 @@ fun AppDivider(
     }
 }
 
-/**
- * Transparent crystal glow circle with the same live orb-reactive liquid-glass
- * border shader ([TransparentGlassCapShader]) used by glass islands, plus a
- * soft interior subsurface accent glow and top sheen.
- */
+// Jewel Badge — reuses TransparentGlassCapShader on API 33+ with gradient lip fallback
 @Composable
 fun GlassJewelBadge(
     accent: Color,
@@ -673,7 +661,7 @@ fun GlassJewelBadge(
                     drawCircle(brush = sheen, radius = r)
                     if (usesShaderCap && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                         if (orbReactive && engine != null) {
-                            // Subscribe to 16.5 Hz idle cadence (auto-paused while scrolling).
+                            // Orb Sync — reading orbRimTick subscribes to 16.5 Hz idle cadence (paused while scrolling)
                             engine.orbRimTick
                         }
                         TransparentGlassCapShader.draw(
@@ -699,7 +687,7 @@ fun GlassJewelBadge(
     )
 }
 
-// Floating interactive search pill pinned at bottom
+// Search Pill
 @Composable
 fun AppSearchPill(
     value: String,
@@ -730,7 +718,6 @@ fun AppSearchPill(
                 .padding(horizontal = 14.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            // Search icon on left
             Icon(
                 imageVector = Icons.Default.Search,
                 contentDescription = "Search",
@@ -740,7 +727,6 @@ fun AppSearchPill(
 
             Spacer(modifier = Modifier.width(8.dp))
 
-            // Centered input field
             BasicTextField(
                 value = value,
                 onValueChange = onValueChange,
@@ -778,7 +764,7 @@ fun AppSearchPill(
                 }
             )
 
-            // Right slot for clear button or symmetrical spacer
+            // Clear Slot — keeps trailing width symmetric with leading icon so centered text stays balanced
             if (value.isNotEmpty()) {
                 Spacer(modifier = Modifier.width(6.dp))
                 Box(
@@ -825,7 +811,7 @@ fun AppSearchPill(
     }
 }
 
-// Text field color styling matching active theme (with optional Crystal Glass mode)
+// Input Colors
 @Composable
 fun appTextFieldColors(
     unfocusedBorderColor: Color = AppTheme.colors.surfaceBorder,
@@ -851,6 +837,7 @@ fun appTextFieldColors(
     )
 }
 
+// Dropdown Position — clamps popup y inside window bounds with safe top padding
 @Composable
 private fun rememberOverlayDropdownPositionProvider(): PopupPositionProvider {
     val density = LocalDensity.current
@@ -871,7 +858,7 @@ private fun rememberOverlayDropdownPositionProvider(): PopupPositionProvider {
     }
 }
 
-// Compact Crystal Glass dropdown selector matching Teacher setup & Auth forms.
+// Dropdown List
 @Composable
 private fun DropdownOptionsList(
     options: List<String>,
@@ -883,7 +870,7 @@ private fun DropdownOptionsList(
     containerCornerRadius: Dp = 28.dp,
     onSelect: (String) -> Unit
 ) {
-    // Keep highlight corners concentric with the outer popup minus its 6.dp inner padding
+    // Concentric Item Shape — subtracts 6.dp container padding so highlight stays flush
     val itemShape = RoundedCornerShape((containerCornerRadius - 6.dp).coerceAtLeast(10.dp))
     val columnModifier = if (scrollable) {
         Modifier
@@ -930,6 +917,7 @@ private fun DropdownOptionsList(
     }
 }
 
+// Glass Dropdown — delays popup open 150ms when onBeforeExpand snaps layout
 @Composable
 fun GlassDropdownField(
     label: String,
@@ -1057,8 +1045,7 @@ fun GlassDropdownField(
     }
 }
 
-// Reusable dropdown popup field matching OutlinedTextField / AppTextField styling with
-// screen-clamped frosted popup menu and optional header snap callback.
+// App Dropdown — matches OutlinedTextField with screen-clamped popup and optional snap delay
 @Composable
 fun AppDropdownField(
     label: String,
@@ -1129,7 +1116,7 @@ fun AppDropdownField(
             modifier = Modifier.fillMaxWidth()
         )
 
-        // Transparent overlay consuming clicks across the read-only OutlinedTextField
+        // Click Overlay — intercepts taps over read-only OutlinedTextField so whole field opens menu
         Surface(
             onClick = toggleDropdown,
             color = Color.Transparent,
@@ -1217,7 +1204,7 @@ fun AppDropdownField(
     }
 }
 
-// Text input field with smooth edge auto-scrolling when dragging cursor
+// App TextField — syncs cursor selection safely and auto-scrolls near viewport edges
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AppTextField(
@@ -1245,7 +1232,7 @@ fun AppTextField(
     glass: Boolean = false,
     colors: TextFieldColors = appTextFieldColors(glass = glass)
 ) {
-    // Track cursor selection state cleanly without mutating MutableState during composition
+    // Selection Sync — derives syncedValue without mutating MutableState during composition
     var textFieldValue by remember {
         mutableStateOf(TextFieldValue(text = value, selection = TextRange(value.length)))
     }
@@ -1268,12 +1255,12 @@ fun AppTextField(
     val density = LocalDensity.current
     val edgeThresholdPx = with(density) { 36.dp.toPx() }
 
-    // Auto-scroll when dragging cursor or typing near edges
+    // Edge Auto-Scroll
     LaunchedEffect(syncedValue.selection, syncedValue.text, viewportWidthPx, textLayoutResult) {
         val layout = textLayoutResult ?: return@LaunchedEffect
         if (viewportWidthPx <= 0) return@LaunchedEffect
 
-        // Guard against stale text layout result when typing fast
+        // Stale Layout Guard — skips scroll math if layout lags behind visualTransformation
         val transformed = visualTransformation.filter(AnnotatedString(syncedValue.text))
         val layoutLength = layout.layoutInput.text.length
         if (layoutLength != transformed.text.length) {
@@ -1313,7 +1300,6 @@ fun AppTextField(
         }
     }
 
-    // Input component wrapped in horizontal scroller
     BasicTextField(
         value = syncedValue,
         onValueChange = { newValue ->
@@ -1386,7 +1372,7 @@ fun AppTextField(
     )
 }
 
-// Subtle vertical scrollbar indicator drawn on right edge when scrollable
+// Scrollbar Indicator
 fun Modifier.appScrollbar(
     state: ScrollState,
     color: Color = Color.Gray.copy(alpha = 0.35f),
@@ -1406,8 +1392,7 @@ fun Modifier.appScrollbar(
     }
 }
 
-// Liquid Glass pull-to-refresh container: activates only on downward overscroll from top,
-// snaps to a frosted orb spinner while loading completes, and stays clear on initial load.
+// Pull Refresh — activates only on top downward overscroll and holds resting orb while refreshing
 @Composable
 fun GlassPullToRefreshContainer(
     isRefreshing: Boolean,
@@ -1454,6 +1439,7 @@ fun GlassPullToRefreshContainer(
         }
     }
 
+    // Nested Scroll — applies 0.45x drag resistance and triggers refresh on release past trigger
     val nestedScrollConnection = remember(triggerPx, maxPullPx, enabled) {
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
@@ -1522,6 +1508,7 @@ fun GlassPullToRefreshContainer(
     ) {
         content()
 
+        // Refresh Indicator
         if (animatedOffset > 2f || isPullRefreshing) {
             Box(
                 modifier = Modifier

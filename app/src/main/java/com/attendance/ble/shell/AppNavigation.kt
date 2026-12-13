@@ -41,7 +41,7 @@ import com.college.feature.library.viewmodel.LibraryCatalogStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-// Shell navigation routing between dashboard and feature screens
+// Shell Navigation
 @Composable
 fun AppNavigation(
     getAttendanceViewModel: () -> AttendanceViewModel,
@@ -68,7 +68,7 @@ fun AppNavigation(
             lastObservedTermKey != null &&
             lastObservedTermKey != currentKey
         ) {
-            // Only clear ended-term data from memory once a fresh semester starts
+            // Term Rollover — clears prior term state only after a new active term starts
             if (isAttendanceViewModelInitialized()) {
                 getAttendanceViewModel().clearTermScopedState()
             }
@@ -76,7 +76,7 @@ fun AppNavigation(
         lastObservedTermKey = currentKey
     }
 
-    // Route unauthenticated users away from feature screens, allowing home and auth navigation
+    // Auth Guard — keeps unauthenticated users off feature screens while allowing Home and Auth
     val effectiveDestination = when {
         user != null -> if (destination == Destination.AUTH) Destination.HOME else destination
         destination == Destination.ATTENDANCE ||
@@ -103,10 +103,7 @@ fun AppNavigation(
         }
     }
 
-    // Strict non-overlapping two-phase shell transition over the persistent mesh:
-    // the outgoing screen fades completely out before the incoming screen swaps in,
-    // so Home content and Feature content never overlap, while reversing mid-exit
-    // smoothly restores the still-visible screen with zero jump or extra layer at rest.
+    // Screen Transition — non-overlapping fade-out then fade-in so Home and Feature layers never overlap
     var renderedDest by remember { mutableStateOf(effectiveDestination) }
     val transitionAlpha = remember { Animatable(1f) }
     val transitionScale = remember { Animatable(1f) }
@@ -224,7 +221,7 @@ fun AppNavigation(
                         Destination.TEACHER_STUDENTS -> TeacherViewMode.STUDENTS
                         else -> TeacherViewMode.TAKE_ATTENDANCE
                     }
-                    // Handles back press navigation for attendance sessions and historical records
+                    // Attendance Back
                     val handleBack = remember(user, viewModel, fixedTeacherMode) {
                         {
                             if (viewModel.selectedSessionForDetails != null) {
@@ -232,7 +229,6 @@ fun AppNavigation(
                             } else if (viewModel.isSessionActive) {
                                 viewModel.resetSession()
                             } else if (viewModel.finalizedRecords.isNotEmpty()) {
-                                // Teacher post-session attendance list: back to home.
                                 destination = Destination.HOME
                             } else if (fixedTeacherMode == TeacherViewMode.STUDENTS) {
                                 if (viewModel.selectedTeacherStudentForHeatmap != null) {
@@ -246,10 +242,8 @@ fun AppNavigation(
                                 user.hasRole(com.college.core.model.Role.STUDENT) &&
                                 viewModel.studentPhase != com.college.feature.attendance.viewmodel.StudentPhase.STANDBY
                             ) {
-                                // Student check-in/status flow: back to home.
                                 destination = Destination.HOME
                             } else {
-                                // OLDER_SESSIONS list and take-attendance root return home.
                                 destination = Destination.HOME
                             }
                         }
@@ -339,6 +333,7 @@ fun AppNavigation(
         }
     }
 
+// Navigation Destinations
 private enum class Destination {
     HOME,
     AUTH,

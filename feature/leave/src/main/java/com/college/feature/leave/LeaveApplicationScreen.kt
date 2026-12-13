@@ -1,3 +1,4 @@
+// Leave Screen
 package com.college.feature.leave
 
 import androidx.compose.animation.core.animateFloatAsState
@@ -41,9 +42,7 @@ import com.college.core.ui.theme.AppTheme
 import com.college.feature.leave.network.LeaveApplicationResponse
 import com.college.feature.leave.network.LeaveAttachmentDraft
 
-// Standalone leave application screen (student): form (multi-date selection,
-// overlap guard, reason, optional <1MB attachment) and history (badges, reviewer
-// feedback, hold-to-drag cancel).
+// Application Screen
 @Composable
 fun LeaveApplicationScreen(
     applications: List<LeaveApplicationResponse>,
@@ -65,6 +64,7 @@ fun LeaveApplicationScreen(
     val isImeVisible = WindowInsets.ime.getBottom(density) > 0
     var rootOriginInRoot by remember { mutableStateOf(Offset.Zero) }
 
+    // Drag Coordinates — tracks root origin so floating card aligns across insets
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
@@ -75,6 +75,7 @@ fun LeaveApplicationScreen(
                 (constraints.maxHeight * 0.11f).coerceAtLeast(64.dp.toPx())
         }
 
+        // Main Scaffold
         GlassPullToRefreshContainer(
             isRefreshing = isLoading,
             onRefresh = onLoad,
@@ -83,7 +84,8 @@ fun LeaveApplicationScreen(
                 .fillMaxSize()
                 .systemBarsPadding()
         ) {
-            BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+            // Drag Coordinates — tracks root origin so floating card aligns across insets
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                 val viewingAreaHeight = (maxHeight * 0.28f).coerceIn(180.dp, 250.dp)
                 val headerState = rememberCollapsingHeaderState(
                     expandedHeight = viewingAreaHeight,
@@ -148,6 +150,7 @@ fun LeaveApplicationScreen(
             }
         }
 
+        // Danger Overlay
         TopDangerAmbientOverlay(
             visible = dragState.isDraggingCard,
             pullFraction = {
@@ -158,6 +161,7 @@ fun LeaveApplicationScreen(
             }
         )
 
+        // Floating Card — renders dragged item above scroll container
         val floatingApp = dragState.floatingApp
         if (floatingApp != null && dragState.cardSize.width > 0 && dragState.cardSize.height > 0) {
             val floatingScale by animateFloatAsState(

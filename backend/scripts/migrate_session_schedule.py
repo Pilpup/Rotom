@@ -1,29 +1,11 @@
 #!/usr/bin/env python3
-"""One-time migration: add 60s-timeline schedule columns to attendance_sessions.
-
-Columns:
-  - game_starts_at TIMESTAMPTZ  (server-owned game start anchor)
-  - game_ends_at   TIMESTAMPTZ  (server-owned game end anchor)
-  - audit_run_at   TIMESTAMPTZ  (set in same tx as committed audit verdicts)
-
-All nullable. Legacy sessions keep NULL and must be restarted (no backfill).
-Idempotent: ADD COLUMN IF NOT EXISTS.
-
-Usage (against Neon / Render Postgres):
-    DATABASE_URL="postgresql+psycopg://user:pass@host/db" \
-        python3 scripts/migrate_session_schedule.py
-    # add --dry-run to print intent without writing
-
-Raw SQL (Neon console):
-    ALTER TABLE attendance_sessions ADD COLUMN IF NOT EXISTS game_starts_at TIMESTAMPTZ;
-    ALTER TABLE attendance_sessions ADD COLUMN IF NOT EXISTS game_ends_at   TIMESTAMPTZ;
-    ALTER TABLE attendance_sessions ADD COLUMN IF NOT EXISTS audit_run_at   TIMESTAMPTZ;
-"""
+# Schedule Migration
 
 import argparse
 import os
 import sys
 
+# DDL Statements — IF NOT EXISTS keeps re-runs idempotent
 STATEMENTS = (
     "ALTER TABLE attendance_sessions ADD COLUMN IF NOT EXISTS game_starts_at TIMESTAMPTZ",
     "ALTER TABLE attendance_sessions ADD COLUMN IF NOT EXISTS game_ends_at   TIMESTAMPTZ",
@@ -31,8 +13,9 @@ STATEMENTS = (
 )
 
 
+# Migration Runner
 def main() -> int:
-    ap = argparse.ArgumentParser(description=__doc__)
+    ap = argparse.ArgumentParser(description="Add schedule columns to attendance_sessions")
     ap.add_argument("--dry-run", action="store_true", help="print statements without writing")
     args = ap.parse_args()
 

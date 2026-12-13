@@ -1,3 +1,5 @@
+// Transparent Glass Cap
+
 package com.college.core.ui.components
 
 import android.graphics.Paint
@@ -6,17 +8,16 @@ import android.os.Build
 import androidx.annotation.RequiresApi
 import androidx.compose.foundation.shape.CornerBasedShape
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.nativeCanvas
-import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import kotlin.math.min
 
+// Corner Radii
 internal data class GlassCornerRadii(
     val topLeft: Float,
     val topRight: Float,
@@ -24,11 +25,13 @@ internal data class GlassCornerRadii(
     val bottomLeft: Float
 )
 
+// Slice Mask
 internal data class SliceMaskFlags(
     val maskTop: Float,
     val maskBottom: Float
 )
 
+// Edge Masking
 internal fun sliceMaskForEdge(edge: GlassSliceEdge): SliceMaskFlags = when (edge) {
     GlassSliceEdge.STANDALONE -> SliceMaskFlags(maskTop = 0f, maskBottom = 0f)
     GlassSliceEdge.TOP -> SliceMaskFlags(maskTop = 0f, maskBottom = 1f)
@@ -36,6 +39,7 @@ internal fun sliceMaskForEdge(edge: GlassSliceEdge): SliceMaskFlags = when (edge
     GlassSliceEdge.BOTTOM -> SliceMaskFlags(maskTop = 1f, maskBottom = 0f)
 }
 
+// Radius Extraction — zeroes joined edges on stacked slices and clamps to half-dimension
 internal fun extractGlassCornerRadii(
     shape: Shape,
     widthPx: Float,
@@ -79,9 +83,7 @@ internal fun extractGlassCornerRadii(
     )
 }
 
-// 100% transparent AGSL Liquid Glass cap with fast orb-reactive edge light:
-// - Evaluates zero sqrt/pow loops in distance attenuation by operating in squared-radius space.
-// - Clip-culls the guaranteed transparent interior (75-85% pixel reduction per card).
+// Cap Shader — evaluates orb-reactive rim light in squared-radius space to avoid GPU sqrt
 private const val DYNAMIC_GLASS_CAP_AGSL = """
 uniform float4 uParams[4];   // [0]: size.xy + sliceMask.zw, [1]: radii, [2]: flags, [3]: flags2
 uniform float4 uOrbs[5];     // x,y: card-local center, z: weight
@@ -223,6 +225,7 @@ half4 main(float2 fragCoord) {
 }
 """
 
+// Shader Capability — probes and caches RuntimeShader once on API 33+
 internal object TransparentGlassCapability {
     @Volatile
     private var shaderVerified: Boolean? = null
@@ -238,6 +241,7 @@ internal object TransparentGlassCapability {
         }
 }
 
+// Cap Renderer
 @RequiresApi(Build.VERSION_CODES.TIRAMISU)
 internal object TransparentGlassCapShader {
     private val shader: RuntimeShader? by lazy {
@@ -256,6 +260,7 @@ internal object TransparentGlassCapShader {
     val isAvailable: Boolean
         get() = shader != null
 
+    // Draw Cap
     fun draw(
         drawScope: DrawScope,
         radii: GlassCornerRadii,
@@ -282,6 +287,7 @@ internal object TransparentGlassCapShader {
         val rad = if (useOrbs) engine!!.orbRadiusPx.coerceAtLeast(64f) else 400f
         val rad2 = rad * rad
 
+        // Uniform Packing
         paramsBuf[0] = w
         paramsBuf[1] = h
         paramsBuf[2] = sliceMask.maskTop
@@ -337,6 +343,7 @@ internal object TransparentGlassCapShader {
             }
         }
 
+        // Interior Cull — clips out guaranteed-transparent center to skip 75-85% of pixels
         paint.shader = activeShader
         val nativeCanvas = drawScope.drawContext.canvas.nativeCanvas
         val maxR = maxOf(radii.topLeft, radii.topRight, radii.bottomRight, radii.bottomLeft)
@@ -352,8 +359,10 @@ internal object TransparentGlassCapShader {
     }
 }
 
+// API 33 Probe
 @RequiresApi(Build.VERSION_CODES.TIRAMISU)
 private object TransparentGlassApi33 {
+    // Probe Shader
     fun probeAndCacheShader(): Boolean = try {
         val cap = (TransparentGlassCapability.sharedShaderInstance as? RuntimeShader)
             ?: RuntimeShader(DYNAMIC_GLASS_CAP_AGSL).also {

@@ -6,9 +6,7 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
-/**
- * Last camera AE/AF metering coordinates and source (center fallback vs detected face).
- */
+// Metering Target
 data class MeteringTarget(
     val x: Float,
     val y: Float,
@@ -16,9 +14,7 @@ data class MeteringTarget(
     val fromFace: Boolean
 )
 
-/**
- * Axis-aligned integer bounds in pixel coordinates (left inclusive, right exclusive).
- */
+// Pixel Bounds
 data class PixelRect(
     val left: Int,
     val top: Int,
@@ -29,9 +25,7 @@ data class PixelRect(
     val height: Int get() = (bottom - top).coerceAtLeast(0)
 }
 
-/**
- * Face bounding box normalized to [0f..1f] in the upright (post-rotation) image frame.
- */
+// Normalized Bounds
 data class NormalizedRect(
     val left: Float,
     val top: Float,
@@ -39,9 +33,7 @@ data class NormalizedRect(
     val bottom: Float
 )
 
-/**
- * Pure coordinate transforms and composite quality scoring for on-device face-aware capture.
- */
+// Capture Geometry
 object FaceCaptureGeometry {
 
     const val MAX_ABS_YAW_DEGREES = 25f
@@ -54,9 +46,11 @@ object FaceCaptureGeometry {
     private const val INITIAL_FACE_SHIFT_THRESHOLD = 0.08f
     private const val FACE_SHIFT_THRESHOLD = 0.14f
 
+    // Rotation Normalization
     fun normalizeRotation(rotationDegrees: Int): Int =
         ((rotationDegrees % 360) + 360) % 360
 
+    // Upright Dimensions
     fun uprightSize(rawWidth: Int, rawHeight: Int, rotationDegrees: Int): Pair<Int, Int> {
         return when (normalizeRotation(rotationDegrees)) {
             90, 270 -> rawHeight to rawWidth
@@ -64,10 +58,7 @@ object FaceCaptureGeometry {
         }
     }
 
-    /**
-     * Converts a pixel rectangle in upright (post-rotation) image coordinates back to raw
-     * unrotated sensor/bitmap coordinates, clamping strictly inside [0..rawWidth] x [0..rawHeight].
-     */
+    // Coordinate Inverse — maps upright pixel bounds back to raw sensor coordinates
     fun uprightRectToRaw(
         uprightRect: PixelRect,
         rawWidth: Int,
@@ -97,6 +88,7 @@ object FaceCaptureGeometry {
         )
     }
 
+    // Bounds Normalization
     fun normalizeUprightRect(
         uprightRect: PixelRect,
         uprightWidth: Int,
@@ -111,11 +103,7 @@ object FaceCaptureGeometry {
         return NormalizedRect(l, t, r, b)
     }
 
-    /**
-     * Computes a square crop in upright image space centered on the detected face with generous
-     * forehead/chin/ear padding (1.95x face box, at least 52% of min dimension) so backend
-     * YuNet keeps clean alignment landmarks even when the phone is held slightly off-center.
-     */
+    // Face Crop — pads 1.95x face box (>=52% min dim) so backend YuNet keeps alignment landmarks off-center
     fun computeFaceCenteredUprightCrop(
         normalizedFace: NormalizedRect,
         uprightWidth: Int,
@@ -137,13 +125,11 @@ object FaceCaptureGeometry {
         return PixelRect(left, top, left + side, top + side)
     }
 
+    // Pose Gate
     fun isAcceptablePose(yawDeg: Float, pitchDeg: Float): Boolean =
         abs(yawDeg) <= MAX_ABS_YAW_DEGREES && abs(pitchDeg) <= MAX_ABS_PITCH_DEGREES
 
-    /**
-     * Primary-tier composite score for verified face frames (always >= PRIMARY_FACE_TIER_OFFSET,
-     * guaranteeing any valid detected face strictly outranks non-face fallback candidates).
-     */
+    // Composite Score — offsets verified faces above fallback candidates
     fun computeFaceCompositeScore(
         roiSharpness: Double,
         meanBrightness: Double,
@@ -159,13 +145,11 @@ object FaceCaptureGeometry {
             (roiSharpness.coerceAtLeast(0.0) * sizeFactor * exposureFactor) / posePenalty
     }
 
+    // Fallback Score
     fun fallbackTierScore(rawSharpness: Double): Double =
         rawSharpness.coerceIn(0.0, PRIMARY_FACE_TIER_OFFSET - 1.0)
 
-    /**
-     * Decides when AE/AF should re-target onto the detected face center without causing AF hunting.
-     * Switches quickly from initial blind center metering, then enforces a 3s cooldown and 14% shift.
-     */
+    // Refocus Policy — switches quickly from center metering then enforces 3s cooldown to prevent AF hunting
     fun shouldRefocusOnFace(
         faceCenterX: Float,
         faceCenterY: Float,

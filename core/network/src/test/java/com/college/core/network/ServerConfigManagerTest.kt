@@ -1,3 +1,4 @@
+// Server Config Tests
 package com.college.core.network
 
 import okhttp3.Interceptor
@@ -12,8 +13,10 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.net.UnknownHostException
 
+// Config Tests
 class ServerConfigManagerTest {
 
+    // URL Normalization
     @Test
     fun normalizeAndValidateHttpsUrl_handlesValidAndInvalidInputs() {
         assertEquals(
@@ -30,6 +33,7 @@ class ServerConfigManagerTest {
         assertNull(ServerConfigManager.normalizeAndValidateHttpsUrl("not a url"))
     }
 
+    // Override Lifecycle
     @Test
     fun setOverrideAndClearOverride_updatesActiveUrlAndFlag() {
         val manager = ServerConfigManager()
@@ -51,6 +55,7 @@ class ServerConfigManagerTest {
         assertEquals(ServerConfigManager.DEFAULT_BASE_URL, manager.activeHttpUrl.toString())
     }
 
+    // Fake Chain
     private fun fakeChain(
         req: Request,
         onProceed: (Request) -> Response
@@ -67,6 +72,7 @@ class ServerConfigManagerTest {
         override fun withWriteTimeout(timeout: Int, unit: java.util.concurrent.TimeUnit) = this
     }
 
+    // Fake Response
     private fun fakeResponse(request: Request, code: Int): Response =
         Response.Builder()
             .request(request)
@@ -76,6 +82,7 @@ class ServerConfigManagerTest {
             .body("".toResponseBody())
             .build()
 
+    // Host Rewrite
     @Test
     fun dynamicBaseUrlInterceptor_rewritesDefaultHostAndLeavesOthersUntouched() {
         val manager = ServerConfigManager()
@@ -99,13 +106,14 @@ class ServerConfigManagerTest {
         assertEquals(listOf("https://other.example.com/health"), seen)
     }
 
+    // Fallback Behavior
     @Test
     fun dynamicBaseUrlInterceptor_fallsBackToRenderOnIoExceptionOrTunnelUnavailable() {
         val manager = ServerConfigManager()
         manager.setOverrideUrl("https://dead-tunnel.trycloudflare.com")
         val interceptor = DynamicBaseUrlInterceptor(manager)
 
-        // Case 1: IOException (e.g., DNS failure) -> falls back to default Render host
+        // IO Failure — retries on default host when override transport fails
         val ioSeen = mutableListOf<String>()
         val res1 = interceptor.intercept(
             fakeChain(Request.Builder().url("${ServerConfigManager.DEFAULT_BASE_URL}health").build()) { r ->
@@ -123,7 +131,7 @@ class ServerConfigManagerTest {
             ioSeen
         )
 
-        // Case 2: Cloudflare 530 tunnel error -> falls back to default host
+        // Tunnel 530 — retries on default host when Cloudflare tunnel is down
         val errSeen = mutableListOf<String>()
         val res2 = interceptor.intercept(
             fakeChain(Request.Builder().url("${ServerConfigManager.DEFAULT_BASE_URL}health").build()) { r ->
@@ -140,7 +148,7 @@ class ServerConfigManagerTest {
             errSeen
         )
 
-        // Case 3: Real API 401/404 from healthy override does NOT fall back to Render
+        // API 401 — preserves backend error without falling back to default host
         val authSeen = mutableListOf<String>()
         val res3 = interceptor.intercept(
             fakeChain(Request.Builder().url("${ServerConfigManager.DEFAULT_BASE_URL}api/v1/auth/me").build()) { r ->

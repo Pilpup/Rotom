@@ -1,3 +1,5 @@
+# Leave Router
+
 from __future__ import annotations
 
 import uuid
@@ -5,12 +7,6 @@ from datetime import date, datetime, timedelta, timezone
 from typing import List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
-from app.core.college import (
-    get_college_for_user,
-    require_open_semester,
-    resolve_college_display_term_id,
-)
-from app.core.http_cache import conditional_json_response
 from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -18,6 +14,12 @@ from app.core.academic import (
     department_aliases as _department_aliases,
     normalize_department_upper as _normalize_department,
 )
+from app.core.college import (
+    get_college_for_user,
+    require_open_semester,
+    resolve_college_display_term_id,
+)
+from app.core.http_cache import conditional_json_response
 from app.core.security import get_current_user, require_student, require_teacher
 from app.database import get_db
 from app.models.attendance import LeaveApplication, LeaveApplicationAttachment, User
@@ -30,6 +32,7 @@ from app.schemas.leave import (
 router = APIRouter(prefix="/leave", tags=["Leave"])
 
 
+# Effective Dates — prefers explicit selected_dates over inclusive date range
 def _effective_leave_date_set(
     from_date: date,
     to_date: date,
@@ -48,9 +51,7 @@ def _effective_leave_date_set(
     return {from_date + timedelta(days=offset) for offset in range(max(0, span) + 1)}
 
 
-# Serializes a LeaveApplication row. The v2 contract names (user_id /
-# applicant_reason / reviewer_feedback) mirror the legacy columns for
-# compatibility.
+# Leave Serializer — preserves legacy field aliases alongside canonical keys
 def _serialize_application(
     app_obj: LeaveApplication,
     student: Optional[User],
@@ -88,17 +89,14 @@ def _serialize_application(
     }
 
 
+# User Lookup
 async def _get_user(db: AsyncSession, user_id) -> Optional[User]:
     return (
         await db.execute(select(User).where(User.id == user_id))
     ).scalars().first()
 
 
-# Student submits a leave application: routed by their account's department.
-# The range itself IS the duration (whole calendar days, inclusive).
-#
-# Overlap prevention: a new request may not intersect [from, to] of one of the
-# student's own PENDING or APPROVED requests.
+# Submit Leave
 @router.post("/applications", response_model=LeaveApplicationResponse, status_code=201)
 async def submit_leave_application(
     payload: LeaveCreateRequest,
@@ -115,6 +113,7 @@ async def submit_leave_application(
             detail="Your account has no department set — ask an ADMIN to set it before applying for leave",
         )
 
+    # Overlap Check — bounds query by date range in SQL then compares exact selected dates
     requested_dates = (
         set(payload.selected_dates)
         if payload.selected_dates
@@ -151,6 +150,7 @@ async def submit_leave_application(
             ),
         )
 
+    # Persist Application
     attachment_bytes = payload._attachment_bytes
     attachment_mime = payload._canonical_mime
     attachment_name = payload._safe_filename
@@ -190,8 +190,7 @@ async def submit_leave_application(
     return _serialize_application(application, current_user, can_review=False)
 
 
-# Student's own applications, newest first (submission history + verdicts).
-# The reviewer joins in so the tracker can show WHO decided.
+# My Applications
 @router.get("/applications/mine", response_model=List[LeaveApplicationResponse])
 async def list_my_leave_applications(
     request: Request,
@@ -216,7 +215,7 @@ async def list_my_leave_applications(
     )
     applications = res.scalars().all()
 
-    # One batched lookup for every reviewer involved (avoids N+1)
+    # Reviewer Batch — single IN query avoids N+1 user lookups
     reviewer_ids = {a.reviewed_by for a in applications if a.reviewed_by}
     reviewers: dict = {}
     if reviewer_ids:
@@ -235,8 +234,7 @@ async def list_my_leave_applications(
     return conditional_json_response(request, payload, List[LeaveApplicationResponse])
 
 
-# Department queue for the HOD (and DEVELOPER acting as HOD). All leave
-# applications are reviewed by the department HOD (not by regular teachers).
+# Department Applications
 @router.get("/applications", response_model=List[LeaveApplicationResponse])
 async def list_department_leave_applications(
     request: Request,
@@ -271,9 +269,7 @@ async def list_department_leave_applications(
         .order_by(LeaveApplication.created_at.desc())
         .limit(200)
     )
-    # DEVELOPER acting as HOD or an HOD promoted from Teacher signup (default
-    # placeholder "FACULTY" when no branch was chosen) sees all submitted requests;
-    # real department HODs see matching canonical aliases.
+    # Department Scope — DEVELOPER and general FACULTY see all departments
     if user_role != "DEVELOPER" and department != "FACULTY":
         query = query.where(LeaveApplication.department.in_(_department_aliases(department)))
 
@@ -296,8 +292,7 @@ async def list_department_leave_applications(
     return conditional_json_response(request, payload, List[LeaveApplicationResponse])
 
 
-# Student withdrawal / cleanup: allowed for pending, approved, or rejected requests
-# belonging to the student. Deleted rows are removed from the database entirely.
+# Cancel Leave
 @router.post(
     "/applications/{application_id}/cancel",
     status_code=status.HTTP_204_NO_CONTENT,
@@ -351,12 +346,9 @@ async def cancel_leave_application(
             detail="Leave application not found",
         )
     await db.commit()
-    return None
 
 
-# HOD verdict. ONLY role='HOD' can approve/reject; the application must belong
-# to the HOD's own department and still be PENDING. Feedback is optional on
-# APPROVED and mandatory on REJECTED (enforced in LeaveReviewRequest).
+# Review Leave
 @router.post(
     "/applications/{application_id}/review",
     response_model=LeaveApplicationResponse,
@@ -367,6 +359,7 @@ async def review_leave_application(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_teacher),
 ):
+    # Access Check
     user_role = (current_user.role or "").upper()
     if user_role not in ("HOD", "DEVELOPER"):
         raise HTTPException(
@@ -415,7 +408,7 @@ async def review_leave_application(
             detail=f"Application already {app_obj.status}",
         )
 
-    # Atomic PENDING→verdict transition: rowcount==0 ⇒ someone else decided first.
+    # Atomic Verdict — conditional UPDATE on PENDING prevents double-review races
     verdict_result = await db.execute(
         update(LeaveApplication)
         .where(LeaveApplication.id == application_id, LeaveApplication.status == "PENDING")
@@ -439,8 +432,7 @@ async def review_leave_application(
     return _serialize_application(app_obj, student, can_review=True, reviewer=current_user)
 
 
-# Authenticated download for a leave proof attachment: restricted to the owning
-# student or the department HOD (or DEVELOPER acting in that college).
+# Leave Attachment — immutable Cache-Control and nosniff protect inline rendering
 @router.get("/applications/{application_id}/attachment")
 async def get_leave_attachment(
     application_id: uuid.UUID,

@@ -1,6 +1,6 @@
 package com.college.feature.attendance
 
-// Dashboard route constants for the attendance feature
+// Attendance Routes
 object AttendanceDashboardCard {
 
     const val NAV_ROUTE: String = "feature_attendance"

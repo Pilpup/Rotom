@@ -1,25 +1,30 @@
+# App Entrypoint
+
 import asyncio
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 import logging
 import os
 import traceback
+
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, ORJSONResponse, PlainTextResponse
-
 from sqlalchemy import delete, text
+
+# Model Registration — registers college tables on Base.metadata before create_all
+import app.models.college  # noqa: F401
 from app.config import settings, validate_production_secrets
 from app.core.college import ensure_default_college_and_backfill
 from app.core.security import limiter_ip
 from app.database import AsyncSessionLocal, engine, is_postgres
 from app.models.attendance import Base, EmailOTP
-import app.models.college  # noqa: F401 - register College & AcademicTerm tables in Base.metadata
 from app.routers import attendance, auth, colleges, leave, library
 from app.seed import seed_library_demo_books
 
 logger = logging.getLogger("uvicorn.error")
 
+# Schema Sync — idempotent startup DDL for legacy Postgres databases
 POSTGRES_SCHEMA_SYNC_BLOCK = """
 DO $$
 DECLARE
@@ -358,7 +363,7 @@ END $$;
 """
 
 
-# Periodically purges expired email OTP verification records from the database
+# OTP Cleanup
 async def purge_expired_otps_worker():
     while True:
         try:
@@ -380,17 +385,12 @@ async def purge_expired_otps_worker():
             break
 
 
-# Manages application startup initialization and clean background task shutdown
+# App Lifespan — coordinates schema sync, seeding, and single-worker background tasks
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # Fail fast rather than run with repository-committed secrets
     validate_production_secrets()
 
-    # R10 (review §3.6): codify the single-worker design truth. rate limiters,
-    # audit scheduler, and face_registry are per-process in-memory singletons —
-    # extra workers silently split rate budgets and strand in-memory session state
-    # on a worker that does not hold it. Scaling later means moving those structures
-    # to Postgres/Redis.
+    # Concurrency Warning — scheduler, rate limiters, and face registry live in RAM
     web_concurrency = os.environ.get("WEB_CONCURRENCY", "1")
     if web_concurrency.isdigit() and int(web_concurrency) > 1:
         logger.warning(
@@ -401,7 +401,7 @@ async def lifespan(app: FastAPI):
             "structures to Postgres/Redis instead of WEB_CONCURRENCY."
         )
 
-    # Auto-initialize database tables if not already existing
+    # Schema Init
     try:
         async with engine.begin() as conn:
             await conn.run_sync(Base.metadata.create_all)
@@ -410,7 +410,7 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         logger.warning(f"Warning during DB table auto-creation / schema sync: {e}")
 
-    # Seed the demo library catalogue once, then ensure default ITG college & backfill NULLs.
+    # Startup Seeding
     try:
         if is_postgres:
             async with AsyncSessionLocal() as seed_session:
@@ -419,10 +419,9 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         logger.warning(f"College backfill / library seed skipped: {e}")
 
-    # Launch periodic background cleaner for expired email OTPs
+    # Background Workers
     cleanup_task = asyncio.create_task(purge_expired_otps_worker())
 
-    # Rebuild event-driven audit schedule (one query on boot; no periodic DB polling).
     audit_task = None
     try:
         from app.services.session_audit import rebuild_schedule_from_db, audit_scheduler_worker
@@ -434,7 +433,7 @@ async def lifespan(app: FastAPI):
 
     yield
 
-    # Clean shutdown of background workers
+    # Shutdown Cleanup
     cleanup_task.cancel()
     if audit_task:
         audit_task.cancel()
@@ -451,12 +450,10 @@ async def lifespan(app: FastAPI):
     await engine.dispose()
 
 
-# Initializes FastAPI application with metadata and lifespan handler
+# FastAPI App — disables interactive API docs in production
 app = FastAPI(
     title="Rotom Verification API",
     version="1.0.0",
-    # orjson (Rust) serialization: records/courses payloads are the large
-    # JSON paths; stdlib json remains for the hand-built JSONResponse above.
     default_response_class=ORJSONResponse,
     docs_url="/docs" if settings.APP_ENV != "production" else None,
     redoc_url="/redoc" if settings.APP_ENV != "production" else None,
@@ -464,7 +461,7 @@ app = FastAPI(
 )
 
 
-# Catches unhandled server exceptions and returns structured JSON responses
+# Exception Handler — hides tracebacks outside development
 @app.exception_handler(Exception)
 async def global_exception_handler(request: Request, exc: Exception):
     logger.exception("Unhandled server exception: %s", exc)
@@ -482,7 +479,7 @@ async def global_exception_handler(request: Request, exc: Exception):
     return JSONResponse(status_code=500, content=content)
 
 
-# Enable cross-origin requests for mobile clients
+# CORS Middleware
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -492,21 +489,12 @@ app.add_middleware(
 )
 
 
-# R5 (review §5 hardening): reject oversized declared bodies before framework
-# buffering. uvicorn buffers the whole request body before FastAPI handlers
-# run; this is the cheap declared-size gate — the face engine's per-field byte
-# cap (face_engine.MAX_PAYLOAD_BYTES = 4MB) stays the byte-authoritative bound
-# on actual decoded content.
+# Body Guard — rejects chunked or oversized bodies before buffering into RAM
 MAX_REQUEST_BODY_BYTES = 6_000_000
 
 
 @app.middleware("http")
 async def oversized_body_guard(request: Request, call_next):
-    # Chunked requests carry no content-length, so the declared-size check
-    # below cannot bound them — and uvicorn buffers the whole body before the
-    # handler runs. On the single-worker deployment that is a one-request OOM
-    # (full service outage), so streamed bodies are refused outright. Every
-    # real client (OkHttp JSON / raw image bytes) sends a fixed content-length.
     transfer_encoding = request.headers.get("transfer-encoding", "").lower()
     if transfer_encoding and transfer_encoding != "identity":
         return PlainTextResponse("Length Required", status_code=411)
@@ -516,16 +504,12 @@ async def oversized_body_guard(request: Request, call_next):
     return await call_next(request)
 
 
-# Logs non-health HTTP requests and response status codes
+# Request Logger — skips /health to avoid log noise
 @app.middleware("http")
 async def log_requests(request: Request, call_next):
     path = request.url.path
     if path == "/health":
         return await call_next(request)
-    # Logs the limiter-trusted client IP (CF-Connecting-IP when present) —
-    # NOT the uvicorn-resolved XFF value, which is attacker-controlled. The
-    # raw xff=/cf= probe dump from the spoofing investigation is gone: probe
-    # verified, header dumps were log noise.
     client_ip = limiter_ip(request)
     method = request.method
     logger.info(f"==> Incoming {method} {path} from {client_ip}")
@@ -534,7 +518,7 @@ async def log_requests(request: Request, call_next):
     return response
 
 
-# Registers attendance, authentication, and library API routers
+# API Routers
 app.include_router(attendance.router, prefix=settings.API_V1_STR)
 app.include_router(auth.router, prefix=settings.API_V1_STR)
 app.include_router(colleges.router, prefix=settings.API_V1_STR)
@@ -542,7 +526,7 @@ app.include_router(library.router, prefix=settings.API_V1_STR)
 app.include_router(leave.router, prefix=settings.API_V1_STR)
 
 
-# Health check probe for container platforms and load balancers
+# Health Check
 @app.get("/health", tags=["System"])
 async def health_check():
     from app.services.face_engine import face_registry

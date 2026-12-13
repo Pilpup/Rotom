@@ -1,12 +1,16 @@
+# Pytest Fixtures
+
 import os
+
 import pytest
 
-# Ensures pytest uses isolated SQLite database during test runs
+# DB Override — must precede app.config import so settings reads the test SQLite URL
 os.environ.setdefault("DATABASE_URL", "sqlite+aiosqlite:///ble_attendance.db")
 
 from app.config import settings
 
 
+# SMTP Guard — prevents real email delivery during test runs
 @pytest.fixture(autouse=True)
 def disable_smtp_in_tests():
     orig_host = settings.SMTP_HOST
@@ -15,12 +19,9 @@ def disable_smtp_in_tests():
     settings.SMTP_HOST = orig_host
 
 
+# Limiter Reset — clears shared in-memory limiters between tests to avoid cross-test 429s
 @pytest.fixture(autouse=True)
 def reset_in_memory_limiters():
-    # Rate limiters are process-wide singletons; a fresh suite run must not
-    # inherit budgets spent by earlier tests (the suite makes many unauth-
-    # enticated register/login calls from one "testclient" IP). Clear every
-    # limiter instance in the module so future limiters are covered too.
     from app.services import rate_limiter
 
     def _clear_all():

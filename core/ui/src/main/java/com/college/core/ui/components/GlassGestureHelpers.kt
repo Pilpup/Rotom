@@ -1,3 +1,4 @@
+// Gesture Helpers
 package com.college.core.ui.components
 
 import androidx.compose.animation.core.Animatable
@@ -18,7 +19,7 @@ import androidx.compose.ui.window.DialogWindowProvider
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 
-/** Applies an explicit backdrop dim amount and pauses background mesh ticks behind dialogs. */
+// Dialog Dim — sets explicit window dim and pauses background mesh ticks behind dialogs
 @Composable
 fun DialogDimEffect(dimAmount: Float) {
     PauseBackgroundWhileMounted()
@@ -28,10 +29,7 @@ fun DialogDimEffect(dimAmount: Float) {
     }
 }
 
-/**
- * Tracks a hold-and-drag translation without calling Animatable.snapTo() inside
- * `@RestrictsSuspension` pointer-input scopes or launching per-frame coroutines during drags.
- */
+// Drag Controller — tracks drag in mutable state to avoid snapTo inside @RestrictsSuspension scopes
 @Stable
 class HoldDragController(
     private val scope: CoroutineScope
@@ -43,6 +41,7 @@ class HoldDragController(
     val offset: Offset
         get() = if (isLiveDragging) liveDrag else releaseAnim.value
 
+    // Drag Lifecycle
     fun beginDrag(initial: Offset = Offset.Zero) {
         liveDrag = initial
         isLiveDragging = true
@@ -58,6 +57,7 @@ class HoldDragController(
         scope.launch { releaseAnim.snapTo(Offset.Zero) }
     }
 
+    // Spring Return
     suspend fun springBack(onSettled: () -> Unit = {}) {
         val start = liveDrag
         isLiveDragging = false
@@ -77,6 +77,7 @@ class HoldDragController(
     }
 }
 
+// Remember Drag
 @Composable
 fun rememberHoldDragController(): HoldDragController {
     val scope = rememberCoroutineScope()

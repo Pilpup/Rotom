@@ -1,3 +1,4 @@
+// Leave ViewModel
 package com.college.feature.leave.viewmodel
 
 import androidx.compose.runtime.getValue
@@ -18,6 +19,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
+// Leave State — clears cached lists when user, college, or term changes
 class LeaveViewModel : ViewModel() {
 
     private val api by lazy { LeaveApiClient.service }
@@ -44,7 +46,7 @@ class LeaveViewModel : ViewModel() {
         }
     }
 
-    // --- Student: my applications -------------------------------------------
+    // Student State
     var myLeaveApplications by mutableStateOf<List<LeaveApplicationResponse>>(emptyList())
         private set
     var isLoading by mutableStateOf(false)
@@ -56,7 +58,7 @@ class LeaveViewModel : ViewModel() {
     var message by mutableStateOf<String?>(null)
         private set
 
-    // --- HOD: department queue -----------------------------------------------
+    // HOD State
     var departmentLeaveApplications by mutableStateOf<List<LeaveApplicationResponse>>(emptyList())
         private set
     var isLoadingDept by mutableStateOf(false)
@@ -66,6 +68,7 @@ class LeaveViewModel : ViewModel() {
     var deptMessage by mutableStateOf<String?>(null)
         private set
 
+    // Error Parsing
     private fun detailOrFallback(errorBody: String?, fallback: String): String {
         val detail = try {
             val raw = JSONObject(errorBody.orEmpty()).opt("detail")
@@ -79,6 +82,7 @@ class LeaveViewModel : ViewModel() {
         return detail.ifBlank { fallback }
     }
 
+    // Session Expiry
     private suspend fun handleUnauthorized() {
         SessionManager.default.endSession()
         withContext(Dispatchers.Main) {
@@ -87,13 +91,16 @@ class LeaveViewModel : ViewModel() {
         }
     }
 
+    // Load History
     fun loadMyLeaveApplications() {
         fetchMyLeaveApplications(showSkeleton = true)
     }
 
+    // Cache Keys
     private fun myLeaveCacheKey(): String = DeviceCacheStore.termScopedKey(CACHE_KEY_MY_LEAVE)
     private fun deptLeaveCacheKey(): String = DeviceCacheStore.termScopedKey(CACHE_KEY_DEPT_LEAVE)
 
+    // Fetch History — disk cache prevents skeleton flash when term is already known
     private fun fetchMyLeaveApplications(showSkeleton: Boolean) {
         if (!SessionManager.default.isLoggedIn) return
         val cacheKey = myLeaveCacheKey()
@@ -103,7 +110,7 @@ class LeaveViewModel : ViewModel() {
             if (!alreadyLoadedInMemory) {
                 val cached = DeviceCacheStore.default.readList<LeaveApplicationResponse>(cacheKey)
                 if (cached != null) {
-                    // Disk cache (even empty []) is known truth for this term; refresh silently without flashing skeletons.
+                    // Empty Cached — valid term state so refresh stays silent without skeleton flash
                     withContext(Dispatchers.Main) {
                         myCacheKeyLoaded = cacheKey
                         if (myLeaveApplications != cached) {
@@ -154,6 +161,7 @@ class LeaveViewModel : ViewModel() {
         }
     }
 
+    // Submit Leave — blocks paused semester and prepends created item to skip re-fetch
     fun submitLeaveApplication(
         selectedDatesIso: List<String>,
         reason: String,
@@ -193,7 +201,6 @@ class LeaveViewModel : ViewModel() {
                     if (res.isSuccessful) {
                         val created = res.body()
                         if (created != null) {
-                            // Insert immediately so the card animates in without flashing loading skeletons or re-fetching.
                             myLeaveApplications = listOf(created) + myLeaveApplications.filterNot { it.id == created.id }
                             DeviceCacheStore.default.writeAsync(myLeaveCacheKey(), myLeaveApplications)
                         } else {
@@ -212,12 +219,12 @@ class LeaveViewModel : ViewModel() {
         }
     }
 
+    // Cancel Leave — removes optimistically so card collapse matches drag dismiss
     fun cancelLeaveApplication(applicationId: String) {
         if (!SessionManager.default.isLoggedIn) return
         val previous = myLeaveApplications
         isCancelling = true
         message = null
-        // Remove optimistically so the card gap collapses cleanly right as the dragged card dismisses.
         myLeaveApplications = previous.filterNot { it.id == applicationId }
         viewModelScope.launch(Dispatchers.IO) {
             try {
@@ -250,6 +257,7 @@ class LeaveViewModel : ViewModel() {
         }
     }
 
+    // Reset State
     fun clearState() {
         myCacheKeyLoaded = null
         deptCacheKeyLoaded = null
@@ -264,6 +272,7 @@ class LeaveViewModel : ViewModel() {
         isReviewing = false
     }
 
+    // Department Queue — disk cache prevents skeleton flash when term is already known
     fun loadDepartmentLeaveApplications(preserveMessage: Boolean = false) {
         if (!SessionManager.default.isLoggedIn) return
         val cacheKey = deptLeaveCacheKey()
@@ -322,6 +331,7 @@ class LeaveViewModel : ViewModel() {
         }
     }
 
+    // Review Leave — updates local queue immediately when server returns updated row
     fun reviewLeaveApplication(applicationId: String, decision: String, comment: String? = null) {
         val user = SessionManager.default.currentUser ?: return
         if (user.isSemesterPaused()) {
@@ -370,6 +380,7 @@ class LeaveViewModel : ViewModel() {
         }
     }
 
+    // Cache Constants
     companion object {
         private const val CACHE_KEY_MY_LEAVE = "leave_my_applications"
         private const val CACHE_KEY_DEPT_LEAVE = "leave_department_applications"

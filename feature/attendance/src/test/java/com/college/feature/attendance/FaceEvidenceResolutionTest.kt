@@ -1,3 +1,5 @@
+// Face Evidence
+
 package com.college.feature.attendance
 
 import com.college.feature.attendance.network.AttendanceRecordItem
@@ -7,8 +9,10 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
+// Evidence Suite
 class FaceEvidenceResolutionTest {
 
+    // Evidence Resolution
     @Test
     fun resolveRecordFaceEvidence_matchesMismatchPairAndNormalRowsCleanly() {
         val mismatchRec = AttendanceRecordItem(

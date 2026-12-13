@@ -10,15 +10,16 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 
+// BLE Scanner
 class BleScanner(
     private val context: Context,
     private val onScanningChanged: (Boolean) -> Unit,
     private val onPacketReceived: (rssi: Int, latencyMs: Double, messageText: String) -> Unit
 ) {
     companion object {
-        private const val TAG = "BleScanner"
         private val SESSION_PREFIX_BYTES = "SESSION:".toByteArray(Charsets.US_ASCII)
 
+        // Prefix Match
         internal fun matchesAsciiPrefix(bytes: ByteArray, prefix: ByteArray): Boolean {
             if (bytes.size < prefix.size) return false
             for (i in prefix.indices) {
@@ -27,28 +28,25 @@ class BleScanner(
             return true
         }
 
+        // Raw Gate — rejects non-attendance payloads before String allocation
         internal fun passesRawByteShapeGate(bytes: ByteArray): Boolean {
             if (bytes.isEmpty()) return false
             val len = bytes.size
             val b0 = bytes[0]
-            val isBeacon = b0 == 0x2F.toByte() || // '/' H5 beacon
-                (b0 == 0x53.toByte() && len >= 2 && bytes[1] == 0x3A.toByte()) || // 'S:'
-                matchesAsciiPrefix(bytes, SESSION_PREFIX_BYTES) // 'SESSION:'
-            val isVerdict = b0 == 0x5C.toByte() || // '\' H5 verdict
-                (b0 == 0x56.toByte() && len >= 2 && bytes[1] == 0x3A.toByte()) // 'V:'
+            val isBeacon = b0 == 0x2F.toByte() ||
+                (b0 == 0x53.toByte() && len >= 2 && bytes[1] == 0x3A.toByte()) ||
+                matchesAsciiPrefix(bytes, SESSION_PREFIX_BYTES)
+            val isVerdict = b0 == 0x5C.toByte() ||
+                (b0 == 0x56.toByte() && len >= 2 && bytes[1] == 0x3A.toByte())
             return isBeacon || isVerdict || len == 10
         }
 
-        // R11 + H5: payload shapes the VM consumes — teacher beacon (legacy
-        // S:/SESSION: and H5 compact '/'+token+wire[+sem]), air verdict (legacy
-        // V: and H5 compact '\'+id), and 10-char peer probe "<session4><peer6>".
-        // VM further constrains probes to the latched session; length==10 stays
-        // the looser superset here. Legacy prefixes kept for mixed-version safety.
+        // Message Filter — accepts compact and legacy beacon, verdict, and 10-char peer probe shapes
         fun looksLikeAttendanceMessage(messageText: String): Boolean {
             val msg = messageText.trim()
             if (msg.isEmpty()) return false
-            return msg.startsWith("/") ||      // H5 beacon: /TTTTssss[sem]
-                    msg.startsWith("\\") ||    // H5 verdict: \IIII
+            return msg.startsWith("/") ||
+                    msg.startsWith("\\") ||
                     msg.startsWith("S:") ||
                     msg.startsWith("SESSION:") ||
                     msg.startsWith("V:") ||
@@ -56,25 +54,20 @@ class BleScanner(
         }
     }
 
-    // Bluetooth system service and scanner handles
     private val bluetoothManager get() = context.getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager
     private val bleScanner get() = bluetoothManager.adapter?.bluetoothLeScanner
     private val mainHandler = Handler(Looper.getMainLooper())
 
-    // Scan-density state only: the caller decides when to (re)start the scan —
-    // setScanLatency no longer restarts it. A density change takes effect on the
-    // next startScanning(), which keeps the number of Android scan starts per
-    // 30 s inside the 5-scan throttle budget (start latency swaps used to cost
-    // one restart each).
+    // Scan Density — deferred to next startScanning to stay within Android's 5-scans-per-30s budget
     @Volatile
     private var lowLatencyScanning = false
 
+    // Latency Setting
     fun setScanLatency(lowLatency: Boolean) {
         lowLatencyScanning = lowLatency
     }
 
-    // Starts a BLE scan filtered by classroom service UUID, at the density
-    // currently selected for the discovery phase (BALANCED by default)
+    // Scan Start
     fun startScanning() {
         val filter = ScanFilter.Builder()
             .setServiceData(BleConstants.PARCEL_UUID, null)
@@ -91,7 +84,6 @@ class BleScanner(
 
         val scanner = bleScanner
         if (scanner == null) {
-//             Log.w(TAG, "Bluetooth adapter or scanner is null (Bluetooth disabled or permissions missing)")
             onScanningChanged(false)
             return
         }
@@ -103,42 +95,31 @@ class BleScanner(
         try {
             scanner.startScan(listOf(filter), settings, scanCallback)
             onScanningChanged(true)
-        } catch (e: Exception) {
-//             Log.e(TAG, "Error starting BLE scan: ${e.message}", e)
+        } catch (_: Exception) {
             onScanningChanged(false)
         }
     }
 
-    // Stops active BLE scanning
+    // Scan Stop — resets density so next listening phase starts balanced
     fun stopScanning() {
-        // Teardown also resets density: the next listening phase starts
-        // BALANCED until a discovery window asks for LOW_LATENCY again.
         lowLatencyScanning = false
         try {
             bleScanner?.stopScan(scanCallback)
-        } catch (e: Exception) {
-//             Log.e(TAG, "Error stopping BLE scan: ${e.message}")
+        } catch (_: Exception) {
         }
         onScanningChanged(false)
     }
 
-    // Callback processing incoming BLE scan results
+    // Scan Callback
     private val scanCallback = object : ScanCallback() {
         override fun onScanResult(callbackType: Int, result: ScanResult) {
             super.onScanResult(callbackType, result)
 
-            // R11 + K4 + H5: binder-thread gates BEFORE allocating a payload
-            // String or posting to the main looper. Weak signals die first
-            // (heap/GC cut), then raw-byte shape precheck rejects non-
-            // attendance payloads without String alloc. Accepted shapes:
-            // beacon '/' (H5) or S:/SESSION: (legacy), verdict '\' (H5) or V:
-            // (legacy), and 10-char peer probe (length==10 superset, 4-char session + 6-char key).
+            // RSSI Gate — drops unavailable (127) and weak signals on binder thread to cut heap churn
             val rssi = result.rssi
-            // 127 is the "RSSI unavailable" placeholder (not ultra-strong);
-            // reject it alongside the weak-signal floor.
             if (rssi == 127 || rssi < -95) return
 
-            // Extract service data payload for the classroom UUID using singleton ParcelUuid
+            // Service Data
             val scanRecord = result.scanRecord ?: return
             val serviceDataBytes = scanRecord.getServiceData(BleConstants.PARCEL_UUID)
                 ?: scanRecord.serviceData?.entries?.firstOrNull {
@@ -148,21 +129,18 @@ class BleScanner(
             if (serviceDataBytes == null || !passesRawByteShapeGate(serviceDataBytes)) return
 
             val messageText = String(serviceDataBytes, Charsets.UTF_8)
-            // Second gate: canonical shape check (trim-aware, SESSION: prefix).
             if (!looksLikeAttendanceMessage(messageText)) return
 
             val antennaTime = result.timestampNanos
             val osTime = SystemClock.elapsedRealtimeNanos()
             val latencyMs = (osTime - antennaTime) / 1_000_000.0
 
-            // Dispatch received packet to the main thread
             mainHandler.post {
                 onPacketReceived(rssi, latencyMs, messageText)
             }
         }
 
         override fun onScanFailed(errorCode: Int) {
-//             Log.e(TAG, "Scan failed with error code: $errorCode")
             mainHandler.post {
                 onScanningChanged(false)
             }

@@ -1,12 +1,6 @@
 package com.college.feature.library.model
 
-/**
- * The three role tiers of the Library Explorer. Which tabs exist depends on
- * the active session (see LibraryViewModel):
- *  - CATALOGUE: everyone (students, teachers, staff, developers)
- *  - STAFF_INVENTORY: STAFF & DEVELOPER only (add / edit / remove books)
- *  - DEV_MAINTENANCE: DEVELOPER only (seed / clear the test catalogue)
- */
+// Library Tabs — visibility gated by active session role in LibraryViewModel
 enum class LibraryTab {
     CATALOGUE,
     STAFF_INVENTORY,

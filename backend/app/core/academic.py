@@ -1,3 +1,5 @@
+# Academic Helpers
+
 from __future__ import annotations
 
 import hashlib
@@ -6,7 +8,7 @@ from typing import Optional
 
 _NON_ALNUM_RE = re.compile(r"[^a-z0-9]")
 
-# Canonicalizes department aliases shared across attendance filters and leave queues.
+# Department Aliases
 _DEPT_ALIASES: dict[str, str] = {
     "cs": "cse",
     "cse": "cse",
@@ -44,6 +46,7 @@ _DEPT_ALIASES: dict[str, str] = {
     "mca": "mca",
 }
 
+# SQL Aliases — uppercase variants matched together in SQL IN filters
 _DEPARTMENT_ALIAS_GROUPS: tuple[frozenset[str], ...] = (
     frozenset({
         "CSE",
@@ -131,32 +134,32 @@ _DEPARTMENT_ALIAS_LOOKUP: dict[str, frozenset[str]] = {
 }
 
 
+# Device Key
 def derive_short_device_key(canonical: str) -> str:
-    """Derive collision-resistant 6-char uppercase hex BLE/device key."""
     src = (canonical or "").strip().upper()
     if not src:
         return "000000"
     return hashlib.sha256(src.encode("utf-8")).hexdigest()[:6].upper()
 
 
+# Program Key
 def program_key(value: Optional[str]) -> str:
-    """Normalize academic program names (e.g. 'B.Tech' == 'B-Tech')."""
     return _NON_ALNUM_RE.sub("", (value or "").lower())
 
 
+# Department Key
 def dept_key(value: Optional[str]) -> str:
-    """Normalize department string to canonical key."""
     norm = _NON_ALNUM_RE.sub("", (value or "").lower())
     return _DEPT_ALIASES.get(norm, norm)
 
 
+# Department Upper
 def normalize_department_upper(raw: Optional[str]) -> str:
-    """Trim and uppercase raw department strings for stored DB comparisons."""
     return (raw or "").strip().upper()
 
 
+# Alias Lookup
 def department_aliases(raw: Optional[str]) -> set[str]:
-    """Return SQL-filterable uppercase alias group for a department."""
     norm = normalize_department_upper(raw)
     if not norm:
         return set()

@@ -1,3 +1,5 @@
+// Semester Ended Island
+
 package com.college.core.ui.components
 
 import androidx.compose.foundation.Image
@@ -22,10 +24,7 @@ import androidx.compose.ui.unit.sp
 import com.college.core.ui.R
 import com.college.core.ui.theme.AppTheme
 
-/**
- * Shared empty/break state island rendered on write/check-in surfaces when the
- * user's college has ended the active semester.
- */
+// Semester Ended — shared break-state card shown on write surfaces after semester ends
 @Composable
 fun SemesterEndedIsland(
     modifier: Modifier = Modifier,

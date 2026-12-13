@@ -18,20 +18,15 @@ import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
-// Manages background front-camera lifecycle, lightweight frame analysis, and candidate extraction
+// Capture Manager
 class PassiveFaceCaptureManager(
     private val context: Context,
     private val lifecycleOwner: LifecycleOwner
 ) {
-    companion object {
-        private const val TAG = "PassiveFaceCapture"
-    }
-
     private val isCapturing = AtomicBoolean(false)
     private var cameraProvider: ProcessCameraProvider? = null
     private var cameraExecutor: ExecutorService? = null
     private var imageAnalysis: ImageAnalysis? = null
-    private var previewUseCase: Preview? = null
     private var boundCamera: androidx.camera.core.Camera? = null
     private var lastMeteringTarget: MeteringTarget? = null
 
@@ -42,6 +37,7 @@ class PassiveFaceCaptureManager(
 
     val isRunning: Boolean get() = isCapturing.get()
 
+    // AE/AF Metering
     private fun triggerMetering(
         camera: androidx.camera.core.Camera,
         analysisUseCase: ImageAnalysis?,
@@ -66,27 +62,26 @@ class PassiveFaceCaptureManager(
         } catch (_: Exception) {}
     }
 
+    // Pause Control
     fun setPaused(paused: Boolean) {
         capturePaused = paused
         analyzer?.setPaused(paused)
     }
 
-    // Starts sampling without a preview
+    // Capture Start
     fun startCapture(onScoreUpdate: ((Double) -> Unit)?) {
         startCapture(onScoreUpdate, null)
     }
 
-    // Binds front-facing camera to lifecycle and starts sampling frames
+    // Capture Start
     fun startCapture(
         onScoreUpdate: ((Double) -> Unit)?,
         previewSurfaceProvider: Preview.SurfaceProvider?
     ) {
-        // Prevent concurrent or duplicate initialization
         if (!isCapturing.compareAndSet(false, true)) {
             return
         }
 
-        // Verify camera permission before accessing hardware
         val hasPermission = ContextCompat.checkSelfPermission(
             context,
             Manifest.permission.CAMERA
@@ -99,7 +94,6 @@ class PassiveFaceCaptureManager(
 
         val cameraProviderFuture = ProcessCameraProvider.getInstance(context)
         cameraProviderFuture.addListener({
-            // Abort if capture was cancelled while provider was loading
             if (!isCapturing.get()) {
                 return@addListener
             }
@@ -108,14 +102,13 @@ class PassiveFaceCaptureManager(
                 val provider = cameraProviderFuture.get()
                 cameraProvider = provider
 
-                // Verify front camera sensor is available on device
                 val cameraSelector = CameraSelector.DEFAULT_FRONT_CAMERA
                 if (!provider.hasCamera(cameraSelector)) {
                     isCapturing.set(false)
                     return@addListener
                 }
 
-                // Modern 640x480 resolution selector for CameraX 1.3+
+                // Analysis Pipeline
                 val resolutionSelector = ResolutionSelector.Builder()
                     .setResolutionStrategy(
                         ResolutionStrategy(
@@ -125,7 +118,6 @@ class PassiveFaceCaptureManager(
                     )
                     .build()
 
-                // Configure non-blocking frame analysis pipeline
                 imageAnalysis = ImageAnalysis.Builder()
                     .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                     .setResolutionSelector(resolutionSelector)
@@ -162,31 +154,31 @@ class PassiveFaceCaptureManager(
                 frameAnalyzer.setPaused(capturePaused)
                 imageAnalysis?.setAnalyzer(cameraExecutor!!, frameAnalyzer)
 
+                // Lifecycle Binding — starts with center metering until ML Kit locates a face
                 provider.unbindAll()
 
                 val camera = if (previewSurfaceProvider != null) {
                     val preview = Preview.Builder().build().also {
                         it.setSurfaceProvider(previewSurfaceProvider)
                     }
-                    previewUseCase = preview
                     provider.bindToLifecycle(lifecycleOwner, cameraSelector, preview, imageAnalysis)
                 } else {
                     provider.bindToLifecycle(lifecycleOwner, cameraSelector, imageAnalysis)
                 }
                 boundCamera = camera
 
-                // Initial center AE/AF lock; shifts onto actual detected face once ML Kit locates it
                 triggerMetering(camera, imageAnalysis, 0.5f, 0.5f, fromFace = false)
-            } catch (e: Exception) {
-//                 Log.e(TAG, "Camera start error: ${e.message}", e)
+            } catch (_: Exception) {
                 stopCamera()
             }
         }, ContextCompat.getMainExecutor(context))
     }
 
+    // Capture Models
     data class FaceCaptureResult(val bytes: ByteArray, val base64: String)
     data class FaceCapturePair(val primary: FaceCaptureResult, val backup: FaceCaptureResult? = null)
 
+    // Capture Stop
     fun stopCameraAndTakeCandidates(): List<BestFrameCandidate> {
         if (!isCapturing.get()) {
             return emptyList()
@@ -196,17 +188,7 @@ class PassiveFaceCaptureManager(
         return taken
     }
 
-    // Legacy single-candidate entrypoint retained for callers expecting one candidate.
-    fun stopCameraAndTakeCandidate(): BestFrameCandidate? {
-        if (!isCapturing.get()) {
-            return null
-        }
-        val taken = analyzer?.takeBestCandidate()
-        stopCamera()
-        return taken
-    }
-
-    // Snapshots the winning R1-R3 candidate while keeping camera active for R4 savior capture.
+    // Early Snapshot — detaches current best candidate and resets buffer while keeping camera active
     fun takeSnapshotCandidateAndResetForEarlyUpload(): BestFrameCandidate? {
         if (!isCapturing.get()) {
             return null
@@ -214,6 +196,7 @@ class PassiveFaceCaptureManager(
         return analyzer?.snapshotAndResetBest()
     }
 
+    // Candidate Encode — always recycles source bitmap after JPEG compression
     fun encodeCandidateResult(candidate: BestFrameCandidate): FaceCaptureResult? {
         val bytes = try {
             FaceImageProcessor.processCandidateToBytes(candidate)
@@ -227,6 +210,7 @@ class PassiveFaceCaptureManager(
         return FaceCaptureResult(bytes, b64)
     }
 
+    // Batch Encode — guarantees all candidate bitmaps recycle even on partial failure
     fun encodeCandidatesResult(candidates: List<BestFrameCandidate>): FaceCapturePair? {
         if (candidates.isEmpty()) return null
         val encoded = mutableListOf<FaceCaptureResult>()
@@ -246,7 +230,7 @@ class PassiveFaceCaptureManager(
         return FaceCapturePair(primary = primary, backup = backup)
     }
 
-    // Stops camera analysis without extracting candidate
+    // Camera Teardown — closes ML Kit on single-thread executor so in-flight await calls finish first
     fun stopCamera() {
         if (!isCapturing.getAndSet(false)) {
             capturePaused = false
@@ -268,8 +252,6 @@ class PassiveFaceCaptureManager(
             cameraProvider?.unbindAll()
         } catch (_: Exception) {}
 
-        // Queue detector close on the single-thread executor before shutdown so any in-flight
-        // ML Kit Tasks.await(...) finishes cleanly on that thread before native close().
         if (activeExecutor != null) {
             try {
                 activeExecutor.execute { activeAnalyzer?.release() }
@@ -282,10 +264,9 @@ class PassiveFaceCaptureManager(
         }
 
         imageAnalysis = null
-        previewUseCase = null
     }
 
-    // Releases all hardware and memory resources
+    // Resource Release
     fun release() {
         stopCamera()
     }

@@ -1,16 +1,19 @@
+# Auth Schemas
+
 from typing import Any, Optional
 from uuid import UUID
+
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
-# Normalizes email address by trimming whitespace and lowercasing
+# Email Normalizer
 def _normalize_email(val: Optional[str]) -> Optional[str]:
     if isinstance(val, str):
         return val.strip().lower()
     return val
 
 
-# Normalizes roll / employee ID by stripping whitespace and uppercasing
+# Roll Normalizer — converts blank strings to None so optional fields stay unset
 def _normalize_roll_number(val: Optional[str]) -> Optional[str]:
     if isinstance(val, str):
         cleaned = val.strip().upper()
@@ -18,7 +21,7 @@ def _normalize_roll_number(val: Optional[str]) -> Optional[str]:
     return val
 
 
-# Request payload for user self-registration (Phase 1 minimal or legacy single-shot)
+# Register Request
 class RegisterRequest(BaseModel):
     name: str = Field(..., min_length=2, max_length=120)
     email: str = Field(..., min_length=3, max_length=255)
@@ -32,20 +35,20 @@ class RegisterRequest(BaseModel):
     section: Optional[str] = Field(None, max_length=10)
     faculty_code: Optional[str] = Field(None, description="Faculty registration passcode")
 
-    # Normalizes email address
+    # Email Validator
     @field_validator("email", mode="before")
     @classmethod
     def clean_email(cls, v: str) -> str:
         return _normalize_email(v) or v
 
-    # Normalizes roll number when provided
+    # Roll Validator
     @field_validator("roll_number", mode="before")
     @classmethod
     def clean_roll_number(cls, v: Optional[str]) -> Optional[str]:
         return _normalize_roll_number(v)
 
 
-# Phase 2 payload completing profile details after email OTP verification
+# Registration Completion
 class RegisterCompleteRequest(BaseModel):
     registration_token: str = Field(..., min_length=10)
     college_code: Optional[str] = Field(None, max_length=32)
@@ -57,6 +60,7 @@ class RegisterCompleteRequest(BaseModel):
     section: Optional[str] = Field(None, max_length=10)
     faculty_code: Optional[str] = Field(None, description="Faculty registration passcode")
 
+    # Roll Validator
     @field_validator("roll_number", mode="before")
     @classmethod
     def clean_roll_number(cls, v: str) -> str:
@@ -64,27 +68,27 @@ class RegisterCompleteRequest(BaseModel):
         return normalized if normalized is not None else v
 
 
-# Request payload for logging in
+# Login Request
 class LoginRequest(BaseModel):
     email: str
     password: str
     college_code: Optional[str] = Field(None, max_length=32)
 
-    # Normalizes email address
+    # Email Validator
     @field_validator("email", mode="before")
     @classmethod
     def clean_email(cls, v: str) -> str:
         return _normalize_email(v) or v
 
 
-# Three colors derived from the owner's profile photo at upload time
+# Profile Palette
 class ProfilePalette(BaseModel):
     primary: str
     secondary: str
     tertiary: str
 
 
-# Public user response
+# User Response
 class UserResponse(BaseModel):
     id: UUID
     name: str
@@ -102,28 +106,25 @@ class UserResponse(BaseModel):
     active_term_id: Optional[UUID] = None
     active_term_name: Optional[str] = None
     college_config: Optional[dict[str, Any]] = None
-    # Owner-only avatar URL (content-versioned) and precomputed palette.
     profile_photo_url: Optional[str] = None
     profile_palette: Optional[ProfilePalette] = None
 
     model_config = ConfigDict(from_attributes=True)
 
 
-# JSON body for avatar upload (base64 keeps this dependency-free; the decoded
-# byte cap is enforced before any image decoding happens).
+# Photo Upload
 class ProfilePhotoUploadRequest(BaseModel):
     image_base64: str = Field(..., min_length=1, max_length=3_000_000)
 
 
-# Token response with bearer token and user object
+# Token Response
 class TokenResponse(BaseModel):
     access_token: str
     token_type: str = "bearer"
     user: UserResponse
 
 
-# Registration OTP verification response: returns either a finished session (legacy)
-# or a short-lived completion token when role/academic profile is collected in step 2.
+# Registration OTP
 class RegisterVerifyOtpResponse(BaseModel):
     access_token: Optional[str] = None
     token_type: str = "bearer"
@@ -133,19 +134,19 @@ class RegisterVerifyOtpResponse(BaseModel):
     email: Optional[str] = None
 
 
-# Request payload for verifying an email OTP
+# OTP Verify
 class VerifyOtpRequest(BaseModel):
     email: str = Field(..., min_length=3, max_length=255)
     otp_code: str = Field(..., min_length=4, max_length=10)
     college_code: Optional[str] = Field(None, max_length=32)
 
-    # Normalizes email address
+    # Email Validator
     @field_validator("email", mode="before")
     @classmethod
     def clean_email(cls, v: str) -> str:
         return _normalize_email(v) or v
 
-    # Strips whitespace from OTP code
+    # OTP Trimmer
     @field_validator("otp_code", mode="before")
     @classmethod
     def clean_otp(cls, v: str) -> str:
@@ -154,20 +155,20 @@ class VerifyOtpRequest(BaseModel):
         return v
 
 
-# Request payload for resending an OTP code
+# OTP Resend
 class ResendOtpRequest(BaseModel):
     email: str = Field(..., min_length=3, max_length=255)
     purpose: str = Field(default="LOGIN", description="LOGIN or REGISTER")
     college_code: Optional[str] = Field(None, max_length=32)
 
-    # Normalizes email address
+    # Email Validator
     @field_validator("email", mode="before")
     @classmethod
     def clean_email(cls, v: str) -> str:
         return _normalize_email(v) or v
 
 
-# Generic response when OTP is dispatched
+# OTP Sent
 class OtpSentResponse(BaseModel):
     message: str
     email: str
@@ -175,7 +176,7 @@ class OtpSentResponse(BaseModel):
     requires_otp: bool = True
 
 
-# Flexible login response returning either an OTP requirement or session token directly
+# Login Response
 class LoginResponse(BaseModel):
     requires_otp: bool = True
     message: str = "Verification code sent to your email"

@@ -1,3 +1,5 @@
+# Hardening Tests
+
 import base64
 import io
 import math
@@ -11,14 +13,18 @@ from PIL import Image
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
+from app.core.college import ensure_default_college_and_backfill
+from app.core.security import create_access_token
 from app.database import get_db
 from app.main import app
 from app.models.attendance import AttendanceRecord, AttendanceSession, Base, Course, FaceEnrollment, User
+from app.routers.attendance import user_device_key, valid_wire_salts
 from app.services import session_audit
-from app.services.face_engine import SessionFaceRegistry, face_registry
+from app.services.face_engine import FaceCapture, SessionFaceRegistry, face_registry
 from tests.test_backend import _register_battery_student, _register_test_teacher
 
 
+# Test Image
 def _make_jpeg_bytes(color=(180, 140, 120)) -> bytes:
     img = Image.new("RGB", (112, 112), color=color)
     buf = io.BytesIO()
@@ -26,39 +32,41 @@ def _make_jpeg_bytes(color=(180, 140, 120)) -> bytes:
     return buf.getvalue()
 
 
+# Face Engine
 def test_face_engine_landmarks_rlock_and_json_image_b_b64():
-    # 1. YuNet [4:14] landmark yaw proxy + ArcFace swapRB=True sanity check
+    # Acceleration Info
     engine = face_registry.engine
     info = engine.get_hardware_acceleration_info()
     assert not hasattr(engine, "ort_recognizer_session")
     assert info["onnxruntime_available"] is True
     assert "CPUExecutionProvider" in info["onnxruntime_providers"]
 
+    # Fake Detector
     class _FakeDetector:
+        # Input Size
         def setInputSize(self, _sz):
-            return None
+            pass
 
+        # Detection Stub
         def detect(self, _img):
-            # [x, y, w, h, rx, ry, lx, ly, nx, ny, rm_x, rm_y, lm_x, lm_y, score]
             face = np.array(
                 [10, 10, 60, 80, 20, 30, 50, 30, 42, 48, 25, 65, 45, 65, 0.99],
                 dtype=np.float32,
             )
             return 1, np.array([face], dtype=np.float32)
 
+    # Yaw Extraction
     orig_detector = engine.detector
     engine.detector = _FakeDetector()
     session_audit._schedule.clear()
     try:
         cap = engine.extract_capture(_make_jpeg_bytes())
         assert cap.has_face
-        # eye_mid_x = (20 + 50)/2 = 35, nx = 42, interocular = hypot(30, 0) = 30 -> 7/30
         assert math.isclose(cap.yaw, 7.0 / 30.0, rel_tol=1e-4)
     finally:
         engine.detector = orig_detector
 
-    # 2. RLock prevents deadlock when _prune_stale_sessions_locked runs under lock +
-    #    JSON embedding path populates both image_a_b64 and image_b_b64.
+    # Duplicate Pruning
     reg = SessionFaceRegistry(engine=engine)
     raw_a = _make_jpeg_bytes((180, 140, 120))
     raw_b = _make_jpeg_bytes((181, 140, 120))
@@ -67,7 +75,6 @@ def test_face_engine_landmarks_rlock_and_json_image_b_b64():
     vec = np.ones(engine.embed_dim, dtype=np.float32)
     vec /= float(np.linalg.norm(vec))
 
-    # Inject a stale session to exercise recursive _clear_session_locked inside lock
     reg._session_timestamps["stale-sess"] = 0.0
     reg._registry["stale-sess"] = {"X": {}}
 
@@ -97,8 +104,10 @@ def test_face_engine_landmarks_rlock_and_json_image_b_b64():
     assert pairs[0]["image_b_b64"] == b64_b
 
 
+# Audit Schedule
 @pytest.mark.anyio
 async def test_audit_scheduler_clears_audit_due_after_audit():
+    # Session Seed
     engine = create_async_engine("sqlite+aiosqlite:///:memory:", echo=False)
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
@@ -139,17 +148,17 @@ async def test_audit_scheduler_clears_audit_due_after_audit():
             await db.commit()
             sid = str(sess.id)
 
+            # Audit Run
             await session_audit.register_session_schedule(sid, sess.started_at, sess.game_ends_at)
             assert session_audit._schedule[sid][0] is not None
 
             did_run = await session_audit.run_engine_audit(sess.id, db)
             assert did_run is True
-            # After audit runs, audit_due must be None so scheduler sleeps until lock_due (60s)
             audit_due, lock_due = session_audit._schedule[sid]
             assert audit_due is None
             assert session_audit._next_wake(now) == lock_due
 
-            # Rebuild from DB while audit_run_at is already stamped keeps audit_due=None
+            # Schedule Rebuild
             await session_audit.rebuild_schedule_from_db(db)
             assert session_audit._schedule[sid][0] is None
             await session_audit.unregister_session_schedule(sid)
@@ -158,6 +167,7 @@ async def test_audit_scheduler_clears_audit_due_after_audit():
         await engine.dispose()
 
 
+# Mismatch Freeze
 @pytest.mark.anyio
 async def test_identity_mismatch_review_frozen_and_raw_headers_422():
     face_registry.clear_all()
@@ -166,6 +176,7 @@ async def test_identity_mismatch_review_frozen_and_raw_headers_422():
         await conn.run_sync(Base.metadata.create_all)
     factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
 
+    # DB Override
     async def override_get_db():
         async with factory() as session:
             yield session
@@ -177,6 +188,7 @@ async def test_identity_mismatch_review_frozen_and_raw_headers_422():
     try:
         transport = ASGITransport(app=app)
         async with AsyncClient(transport=transport, base_url="http://test") as client:
+            # Orthogonal Enrollment — orthogonal vector forces a 1:1 mismatch
             tok_teacher = await _register_test_teacher(client, factory, "Prof Freeze", "freeze.teacher@univ.edu")
             tok_student = await _register_battery_student(client, factory)
 
@@ -212,7 +224,7 @@ async def test_identity_mismatch_review_frozen_and_raw_headers_422():
                 await session.commit()
                 student_id = student.id
 
-            # Invalid header formats on raw bytes check-in must return HTTP 422, never 500
+            # Header Validation
             bad_score = await client.post(
                 "/api/v1/attendance/sessions/AUTO-101/submit-neighbors",
                 content=raw,
@@ -237,7 +249,7 @@ async def test_identity_mismatch_review_frozen_and_raw_headers_422():
             )
             assert too_many_neighbors.status_code == 422
 
-            # Trigger IDENTITY_MISMATCH_REVIEW
+            # Frozen Status — later submissions and finalize must not overwrite mismatch review
             mismatch_res = await client.post(
                 "/api/v1/attendance/sessions/AUTO-101/submit-neighbors",
                 content=raw,
@@ -251,7 +263,6 @@ async def test_identity_mismatch_review_frozen_and_raw_headers_422():
             assert mismatch_res.status_code == 200
             assert mismatch_res.json()["face_verified"] is False
 
-            # Resubmitting cleanly without image or hitting finalize must NEVER clear IDENTITY_MISMATCH_REVIEW
             resubmit = await client.post(
                 "/api/v1/attendance/sessions/AUTO-101/submit-neighbors",
                 headers={"Authorization": f"Bearer {tok_student}"},
@@ -284,16 +295,15 @@ async def test_identity_mismatch_review_frozen_and_raw_headers_422():
         await engine.dispose()
 
 
+# Eligible Schedule
 @pytest.mark.anyio
 async def test_active_eligible_count_and_40s_schedule():
-    from app.core.college import ensure_default_college_and_backfill
-    from app.core.security import create_access_token
-
     engine = create_async_engine("sqlite+aiosqlite:///:memory:", echo=False)
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
     factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
 
+    # DB Override
     async def override_get_db():
         async with factory() as session:
             yield session
@@ -301,6 +311,7 @@ async def test_active_eligible_count_and_40s_schedule():
     app.dependency_overrides[get_db] = override_get_db
     session_audit._schedule.clear()
     try:
+        # Semester Seed
         async with factory() as s:
             college = await ensure_default_college_and_backfill(s)
             teacher = User(
@@ -327,6 +338,7 @@ async def test_active_eligible_count_and_40s_schedule():
             c_match_id = str(c_match.id)
             c_other_id = str(c_other.id)
 
+        # Eligibility Filter
         transport = ASGITransport(app=app)
         async with AsyncClient(transport=transport, base_url="http://test") as client:
             r_other = await client.post(
@@ -359,11 +371,12 @@ async def test_active_eligible_count_and_40s_schedule():
             assert r1.status_code == 200
             assert r1.json()["eligible_count"] == 1
 
-            # Verify 10s lead-in, 32s game end, 37.5s audit_due, 40s lock_due
+            # UTC Parser
             def _utc(iso: str) -> datetime:
                 dt = datetime.fromisoformat(iso)
                 return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
 
+            # Timing Offsets
             started_at = _utc(sess_data["started_at"])
             game_starts_at = _utc(sess_data["game_starts_at"])
             game_ends_at = _utc(sess_data["game_ends_at"])
@@ -379,22 +392,21 @@ async def test_active_eligible_count_and_40s_schedule():
         await engine.dispose()
 
 
+# Precheck Flow
 @pytest.mark.anyio
 async def test_submit_face_precheck_fastpath_rescue_and_cluster_recheck(monkeypatch):
-    from app.core.college import ensure_default_college_and_backfill
-    from app.core.security import create_access_token
-    from app.services.face_engine import FaceCapture
-
     face_registry.clear_all()
     engine = create_async_engine("sqlite+aiosqlite:///:memory:", echo=False)
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
     factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
 
+    # DB Override
     async def override_get_db():
         async with factory() as session:
             yield session
 
+    # Synthetic Captures
     app.dependency_overrides[get_db] = override_get_db
     raw_good = _make_jpeg_bytes((190, 150, 130))
     raw_bad = _make_jpeg_bytes((40, 40, 220))
@@ -405,13 +417,13 @@ async def test_submit_face_precheck_fastpath_rescue_and_cluster_recheck(monkeypa
     base_vec[0] = 1.0
     orth_vec = np.zeros(dim, dtype=np.float32)
     orth_vec[1] = 1.0
-    # Cosine similarity with base_vec = 0.56 (below 0.68 distant gate, above 0.52 cluster gate)
     cluster_vec = np.zeros(dim, dtype=np.float32)
     cluster_vec[0] = 0.56
     cluster_vec[2] = math.sqrt(1.0 - 0.56 ** 2)
 
     decode_calls = 0
 
+    # Capture Stub
     def fake_extract_capture(img_bytes: bytes):
         nonlocal decode_calls
         decode_calls += 1
@@ -429,6 +441,7 @@ async def test_submit_face_precheck_fastpath_rescue_and_cluster_recheck(monkeypa
     session_audit._schedule.clear()
 
     try:
+        # Test Seed
         async with factory() as s:
             college = await ensure_default_college_and_backfill(s)
             teacher = User(
@@ -487,20 +500,18 @@ async def test_submit_face_precheck_fastpath_rescue_and_cluster_recheck(monkeypa
             ])
             await s.commit()
 
-            from app.routers.attendance import user_device_key, valid_wire_salts
             salt = valid_wire_salts(sess)[0]
             sid = str(sess.id)
             tok_ok = create_access_token({"sub": str(stu_enrolled_ok.id)})
             tok_res = create_access_token({"sub": str(stu_enrolled_rescue.id)})
             tok_una = create_access_token({"sub": str(stu_unenrolled_a.id)})
             tok_unb = create_access_token({"sub": str(stu_unenrolled_b.id)})
-            key_una = user_device_key(stu_unenrolled_a)
             key_unb = user_device_key(stu_unenrolled_b)
             rescue_uid = stu_enrolled_rescue.id
 
         transport = ASGITransport(app=app)
         async with AsyncClient(transport=transport, base_url="http://test") as client:
-            # 1. Enrolled F1 pass -> final /submit-neighbors with NO image skips decode cleanly.
+            # Precheck Fast-Path — neighbor submit reuses precheck without re-decoding
             pre_ok = await client.post(
                 f"/api/v1/attendance/sessions/{sid}/submit-face",
                 content=raw_good,
@@ -519,7 +530,7 @@ async def test_submit_face_precheck_fastpath_rescue_and_cluster_recheck(monkeypa
             assert "[precheck]" in (fin_ok.json()["face_diagnostic"] or "")
             assert decode_calls == calls_before_neighbors
 
-            # 2. Enrolled F1 mismatch -> returns face_verified=False WITHOUT frozen mismatch, then Saviour frame rescues.
+            # Final Rescue — failed precheck leaves no record so final frame can recover
             pre_fail = await client.post(
                 f"/api/v1/attendance/sessions/{sid}/submit-face",
                 content=raw_bad,
@@ -546,7 +557,7 @@ async def test_submit_face_precheck_fastpath_rescue_and_cluster_recheck(monkeypa
             assert fin_rescue.status_code == 200
             assert fin_rescue.json()["face_verified"] is True
 
-            # 3. Unenrolled precheck passes 0.68 distant gate, then 0.52 BLE cluster peer check catches duplicate on /submit-neighbors.
+            # Cluster Duplicate
             p_una = await client.post(
                 f"/api/v1/attendance/sessions/{sid}/submit-face",
                 content=raw_good,

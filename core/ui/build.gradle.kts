@@ -1,4 +1,4 @@
-// Shared Compose design system: theme, colors, reusable components. Backs :core:model.
+// UI Module
 plugins { id("com.android.library"); id("org.jetbrains.kotlin.android") }
 android {
     namespace = "com.college.core.ui"
@@ -17,19 +17,18 @@ android {
         )
     }
 }
+// Dependencies
 dependencies {
     implementation(project(":core:model"))
     implementation(project(":core:network"))
     implementation("androidx.core:core-ktx:1.12.0")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.7.0")
 
-    // Jetpack Compose UI stack
     implementation("androidx.compose.ui:ui:1.6.0")
     implementation("androidx.compose.foundation:foundation:1.6.0")
     implementation("androidx.compose.material3:material3:1.2.0")
     implementation("androidx.compose.material:material-icons-extended:1.6.0")
 
-    // Avatar loading: one shared loader, small decode, authenticated fetch.
     implementation("io.coil-kt:coil-compose:2.6.0")
 
     testImplementation("junit:junit:4.13.2")

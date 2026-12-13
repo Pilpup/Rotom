@@ -1,3 +1,5 @@
+// Heatmap Math
+
 package com.college.feature.attendance
 
 import com.college.feature.attendance.network.StudentHeatmapCourseDayItem
@@ -12,22 +14,21 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
+// Heatmap Suite
 class StudentHeatmapMathTest {
 
+    // Week Columns
     @Test
     fun buildHeatmapCalendarColumns_alignsMondayToSundayAndPadsEdges() {
-        // 2026-11-18 is Wednesday; 2026-11-27 is Friday.
         val columns = buildHeatmapCalendarColumns("2026-11-18", "2026-11-27")
         assertEquals(2, columns.size)
 
-        // First column: Mon/Tue null, Wed..Sun populated
         val week0 = columns[0]
         assertNull(week0.days[0])
         assertNull(week0.days[1])
         assertEquals("2026-11-18", week0.days[2])
         assertEquals("2026-11-22", week0.days[6])
 
-        // Second column: Mon..Fri populated, Sat/Sun null
         val week1 = columns[1]
         assertEquals("2026-11-23", week1.days[0])
         assertEquals("2026-11-27", week1.days[4])
@@ -35,27 +36,27 @@ class StudentHeatmapMathTest {
         assertNull(week1.days[6])
     }
 
+    // Month Split — month boundaries start new columns instead of sharing partial weeks
     @Test
     fun buildHeatmapMonthBlocks_separatesMonthsIntoDistinctColumns() {
-        // Oct 31 (Saturday) ends October's last column; Nov 1 (Sunday) must start a NEW column in November.
         val blocks = buildHeatmapMonthBlocks("2026-10-26", "2026-11-08")
         assertEquals(listOf("Oct", "Nov"), blocks.map { it.monthLabel })
 
         val octLastCol = blocks[0].columns.last()
-        assertEquals("2026-10-31", octLastCol.days[5]) // Saturday
-        assertNull(octLastCol.days[6]) // Sunday belongs to November, NOT merged into October
+        assertEquals("2026-10-31", octLastCol.days[5])
+        assertNull(octLastCol.days[6])
 
         val novFirstCol = blocks[1].columns.first()
         for (dow in 0 until 6) {
             assertNull(novFirstCol.days[dow])
         }
-        assertEquals("2026-11-01", novFirstCol.days[6]) // Sunday starts fresh in Nov column 0
-        assertEquals("2026-11-02", blocks[1].columns[1].days[0]) // Monday in Nov column 1
+        assertEquals("2026-11-01", novFirstCol.days[6])
+        assertEquals("2026-11-02", blocks[1].columns[1].days[0])
     }
 
+    // Month Labels
     @Test
     fun buildHeatmapCalendarColumns_placesNonOverlappingMonthLabels() {
-        // Spanning Sep 15 -> Nov 28 splits cleanly into 3 month blocks
         val blocks = buildHeatmapMonthBlocks("2026-09-15", "2026-11-28")
         assertEquals(listOf("Sep", "Oct", "Nov"), blocks.map { it.monthLabel })
 
@@ -68,12 +69,14 @@ class StudentHeatmapMathTest {
         assertTrue(labelsWithWeeks[2].first - labelsWithWeeks[1].first >= 4)
     }
 
+    // Invalid Ranges
     @Test
     fun buildHeatmapCalendarColumns_handlesInvalidOrReversedRange() {
         assertTrue(buildHeatmapCalendarColumns("2026-11-10", "2026-11-05").isEmpty())
         assertTrue(buildHeatmapCalendarColumns("bad-date", "2026-11-05").isEmpty())
     }
 
+    // Course Filter
     @Test
     fun resolveHeatmapSelection_switchesBetweenAllAndPerCourseViews() {
         val sess1 = StudentHeatmapSessionItem(

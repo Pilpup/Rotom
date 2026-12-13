@@ -1,3 +1,5 @@
+# Face Enrollment
+
 from __future__ import annotations
 
 import logging
@@ -15,94 +17,55 @@ logger = logging.getLogger("uvicorn.error")
 
 _UNSET = object()
 
-# ---------------------------------------------------------------------------
-# F1 passive enrollment (docs/future_plans.md, F1 §2-§4).
-#
-# References are forged ONLY from captures that passed the face check on their
-# own merit (auto-verified, non-duplicate). Teacher overrides of face-flagged
-# submissions are NEVER ingested here — that channel also clears suspect
-# (proxy) captures, so folding one in would poison the student's template.
-#
-# Calibrated on 13-person (41-image: front, left, right, glasses vs no-glasses)
-# ArcFace w600k_r50 corpus:
-#   - Observed genuine min:  0.661 (single pose), 0.689 (glasses vs no-glasses),
-#                            0.735 (2-pose template vs probe)
-#   - Observed impostor max: 0.359 (image-vs-image), 0.367 (image-vs-centroid)
-# Floors keep 0.14+ margin below the genuine floor for classroom blur/lighting.
-# ---------------------------------------------------------------------------
-
-# Poisoning backstop: a capture matching nothing the student already has is
-# rejected before it can enter the template. Independent of the adaptive gate.
+# Enrollment Constants
 OUTLIER_MIN_SIMILARITY = 0.36
-
-# Per-student flip: enough quality references spanning enough distinct days
-# before 1:1 replaces the open-set fallback path. No cap on pictures — every
-# class session (4-6/day) may harvest; only the stored exemplar set is bounded.
 MIN_REFS_FOR_FLIP = 5
 MIN_DAYS_FOR_FLIP = 2
 MAX_EXEMPLARS = 5
-
-# Bounded adaptation: ONE centroid update per UTC day (alpha applied to the
-# best-quality capture of the previous day), not per capture. At 6 classes/day
-# a per-capture alpha would move ~half the centroid every day.
 EWMA_ALPHA = 0.10
-
-# Global verify floor, also the lower clamp for the per-student adaptive gate.
 VERIFY_SIMILARITY = 0.50
 T_MIN = VERIFY_SIMILARITY
 T_MAX = 0.80
-# A student's refs are curated (high quality); live frames are noisier, so raw
-# mu-based gates can over-tighten a student whose refs are all near-identical.
 ADAPTIVE_MAX_UPLIFT = 0.04
-# T_student = clamp(mu - k*sigma, T_MIN, min(T_MAX, T_MIN + ADAPTIVE_MAX_UPLIFT))
-# over the pairwise cosines among the student's own references. sigma has a
-# floor so a set of near-identical refs cannot drive the threshold up to mu.
 ADAPTIVE_K = 2.0
 ADAPTIVE_SIGMA_FLOOR = 0.03
+ADAPT_STRONG_SIMILARITY = 0.64
+ENROLLMENT_TTL_DAYS = 180
 
-# Fallback SFace 128-d bounds (used when onnxruntime/ArcFace weight is absent).
-# OpenCV SFace genuine threshold is 0.363; classroom 128-d captures routinely
-# score 0.41-0.49 on the same person, so applying ArcFace's 0.50 floor causes
-# systematic false rejections on enrolled students.
+# SFace Bounds — 128-d fallback embeddings have lower cosine spread than 512-d models
 SFACE_DIM = 128
 SFACE_VERIFY_SIMILARITY = 0.40
 SFACE_ADAPTIVE_MAX_UPLIFT = 0.04
 SFACE_ADAPT_STRONG_SIMILARITY = 0.52
 
-# Capture quality gates for passive enrollment (applied when live metadata
-# includes the corresponding metric; omitted synthetic test dicts stay valid).
-MIN_ENROLL_FACE_PX = 4900.0  # ~70x70 px minimum bounding box in uploaded crop
+# Quality Gates
+MIN_ENROLL_FACE_PX = 4900.0
 MIN_ENROLL_BLUR = 15.0
 MAX_ENROLL_YAW = 0.45
 MIN_ENROLL_EXPOSURE = 28.0
 MAX_ENROLL_EXPOSURE = 235.0
 
 
+# Adaptive Ceiling
 def adaptive_ceiling() -> float:
     return min(T_MAX, T_MIN + ADAPTIVE_MAX_UPLIFT)
 
 
-# Only captures matching this strongly fold back into the template. The route
-# uses max(T_student, ADAPT_STRONG_SIMILARITY) so a capture that fails that
-# student's verification can never be ingested.
-ADAPT_STRONG_SIMILARITY = 0.64
-
-
+# Dimension Bounds
 def _bounds_for_dim(vec_dim: Optional[int]) -> tuple[float, float, float]:
-    """Return (verify_floor, adaptive_ceiling, strong_adapt_gate) for the active head width."""
     if vec_dim == SFACE_DIM:
         floor = SFACE_VERIFY_SIMILARITY
         return floor, min(T_MAX, floor + SFACE_ADAPTIVE_MAX_UPLIFT), SFACE_ADAPT_STRONG_SIMILARITY
     return T_MIN, adaptive_ceiling(), ADAPT_STRONG_SIMILARITY
 
 
+# Adaptation Gate
 def adaptation_gate(threshold: float, vec_dim: Optional[int] = None) -> float:
     _, _, strong = _bounds_for_dim(vec_dim)
     return max(threshold, strong)
 
-ENROLLMENT_TTL_DAYS = 180
 
-
+# Cosine Similarity
 def _cos(a: list[float], b: list[float]) -> float:
     dot = 0.0
     na = 0.0
@@ -116,20 +79,20 @@ def _cos(a: list[float], b: list[float]) -> float:
     return max(-1.0, min(1.0, dot / math.sqrt(na * nb)))
 
 
+# Vector Flatten
 def _vec(embedding) -> list[float]:
     return [float(x) for x in embedding.flatten()]
 
 
+# Reference Vector
 def _ref_vec(ref) -> list[float]:
     if isinstance(ref, dict):
         return [float(x) for x in ref.get("vec", [])]
-    # Legacy dev rows stored bare vectors; tolerate them.
     return _vec(ref) if hasattr(ref, "flatten") else [float(x) for x in ref]
 
 
+# Quality Score
 def _capture_quality_score(face_px: float, blur: float, yaw: float) -> float:
-    """Rank frames by crispness, frontality, and bounding-box area.
-    Falls back cleanly to raw face_px when blur is omitted (synthetic fixtures)."""
     base = max(0.0, float(face_px))
     b = max(0.0, float(blur))
     y = max(0.0, float(yaw))
@@ -139,6 +102,7 @@ def _capture_quality_score(face_px: float, blur: float, yaw: float) -> float:
     return (base * sharpness_factor) / (1.0 + y)
 
 
+# Reference Quality
 def _ref_quality(ref) -> float:
     if not isinstance(ref, dict):
         return 0.0
@@ -149,13 +113,12 @@ def _ref_quality(ref) -> float:
     )
 
 
+# Reference Record
 def _make_ref(vec: list[float], meta: Optional[dict], day: str) -> dict:
     meta = meta or {}
     return {
         "vec": vec,
         "day": day,
-        # Face bounding-box area is the base size; blur and yaw weight both
-        # daily centroid selection and exemplar eviction tie-breaks.
         "quality": float(meta.get("face_px", 0.0) or 0.0),
         "blur": float(meta.get("blur", 0.0) or 0.0),
         "yaw": float(meta.get("yaw", 0.0) or 0.0),
@@ -164,8 +127,8 @@ def _make_ref(vec: list[float], meta: Optional[dict], day: str) -> dict:
     }
 
 
+# Quality Rejection — excludes blurred, small, turned, or CLAHE-rescued frames from templates
 def _capture_quality_rejection(meta: Optional[dict]) -> Optional[str]:
-    """Return a short rejection reason when capture metadata indicates a degraded frame."""
     if not meta:
         return None
     if meta.get("was_rescued"):
@@ -173,8 +136,6 @@ def _capture_quality_rejection(meta: Optional[dict]) -> Optional[str]:
     blur = meta.get("blur")
     if blur is not None and float(blur) < MIN_ENROLL_BLUR:
         return f"blur {float(blur):.1f} < {MIN_ENROLL_BLUR}"
-    # Enforce minimum bounding-box size only when live camera blur metrics are present
-    # (preserves synthetic unit tests that omit blur and pass small dummy face_px values).
     if blur is not None and meta.get("face_px") is not None and float(meta["face_px"]) < MIN_ENROLL_FACE_PX:
         return f"face_px {float(meta['face_px']):.0f} < {MIN_ENROLL_FACE_PX:.0f}"
     yaw = meta.get("yaw")
@@ -188,18 +149,18 @@ def _capture_quality_rejection(meta: Optional[dict]) -> Optional[str]:
     return None
 
 
+# UTC Timestamp
 def _utc_now() -> datetime:
     return datetime.now(timezone.utc)
 
 
-# Loads the enrollment row, lazily expiring stale ones. Returns None when the
-# student has no live enrollment (expired rows are wiped on sight).
+# Load Enrollment
 async def load_enrollment(db: AsyncSession, student_id: uuid.UUID) -> Optional[FaceEnrollment]:
     res = await db.execute(select(FaceEnrollment).where(FaceEnrollment.student_id == student_id))
     row = res.scalars().first()
     if row is None:
         return None
-    # SQLite drops tzinfo on round-trip; normalize before comparing.
+    # Expiry Eviction — normalizes naive SQLite timestamps before checking TTL
     expires = row.expires_at
     if expires is not None:
         if expires.tzinfo is None:
@@ -211,6 +172,7 @@ async def load_enrollment(db: AsyncSession, student_id: uuid.UUID) -> Optional[F
     return row
 
 
+# Flip Readiness
 def is_flip_ready(row: Optional[FaceEnrollment]) -> bool:
     return (
         row is not None
@@ -219,8 +181,7 @@ def is_flip_ready(row: Optional[FaceEnrollment]) -> bool:
     )
 
 
-# Per-student adaptive verification gate from the student's own references.
-# Wide spread (yaw/glasses days) lowers the gate; a tight cluster raises it.
+# Adaptive Threshold
 def adaptive_threshold(row: Optional[FaceEnrollment]) -> float:
     if row is None:
         return T_MIN
@@ -241,9 +202,7 @@ def adaptive_threshold(row: Optional[FaceEnrollment]) -> float:
     return max(floor, min(ceiling, mu - ADAPTIVE_K * sigma))
 
 
-# Forges/extends a student's reference set from one trusted capture. Every
-# eligible class-session capture reaches this function; no per-day admission
-# cap. Returns a short remark for logs; never raises on gate rejection.
+# Template Harvest
 async def harvest(
     db: AsyncSession,
     student_id: uuid.UUID,
@@ -253,6 +212,7 @@ async def harvest(
     row: Optional[FaceEnrollment] | object = _UNSET,
 ) -> Optional[str]:
     try:
+        # Input Validation
         new_vec = _vec(embedding)
         if not new_vec or any(not math.isfinite(x) for x in new_vec):
             return None
@@ -262,6 +222,7 @@ async def harvest(
             logger.info(f"[FaceEnrollment] Capture skipped for {student_id}: {quality_reason}")
             return None
 
+        # Row Resolution — resets refs if embedding width changed across model upgrades
         resolved_row = await load_enrollment(db, student_id) if row is _UNSET else row
         if resolved_row is not None and sa_inspect(resolved_row).expired:
             resolved_row = await load_enrollment(db, student_id)
@@ -271,9 +232,7 @@ async def harvest(
         row = resolved_row
 
         refs = list(row.embeddings or [])
-        # Normalize legacy bare-vector rows into metadata records.
         refs = [r if isinstance(r, dict) else _make_ref(_ref_vec(r), None, "") for r in refs]
-        # Head swap mid-term invalidates stored vectors — restart cleanly.
         if refs and len(_ref_vec(refs[0])) != len(new_vec):
             logger.warning(
                 f"[FaceEnrollment] Embedding width changed for {student_id} "
@@ -286,8 +245,7 @@ async def harvest(
             row.pending_quality = None
             row.distinct_days = []
 
-        # Poisoning second line: a capture that matches no existing reference
-        # at all is not this student — reject it before it can drift anything.
+        # Outlier Guard
         if refs:
             best = max(_cos(new_vec, _ref_vec(r)) for r in refs)
             if best < OUTLIER_MIN_SIMILARITY:
@@ -297,6 +255,7 @@ async def harvest(
                 )
                 return None
 
+        # Exemplar Cap — evicts least consistent or most redundant ref over MAX_EXEMPLARS
         day = _utc_now().date().isoformat()
         days = list(row.distinct_days or [])
         if day not in days:
@@ -309,11 +268,9 @@ async def harvest(
         )
         refs.append(_make_ref(new_vec, meta, day))
 
-        # Exemplar cap: purge isolated outliers first so a single noisy capture
-        # cannot displace healthy shots; otherwise evict the most redundant
-        # reference (ties go to lower crispness-weighted quality, then older).
         evicted_outlier = False
         if len(refs) > MAX_EXEMPLARS:
+            # Mean Similarity
             def mean_sim(i: int) -> float:
                 others = [_ref_vec(refs[j]) for j in range(len(refs)) if j != i]
                 return sum(_cos(_ref_vec(refs[i]), o) for o in others) / max(1, len(others))
@@ -333,7 +290,7 @@ async def harvest(
                 )
                 refs.pop(most_redundant)
 
-        # Re-anchor centroid cleanly from remaining healthy exemplars if an outlier was purged.
+        # Centroid EWMA — blends best daily capture into centroid on day rollover
         if evicted_outlier and refs:
             dim = len(new_vec)
             mean_c = [sum(_ref_vec(r)[k] for r in refs) / len(refs) for k in range(dim)]
@@ -342,9 +299,6 @@ async def harvest(
             row.centroid_day = day
             row.pending_vec = list(new_vec)
             row.pending_quality = quality
-        # One bounded EWMA update per UTC day. The best-quality capture of a
-        # day is held in pending_* and folded in on the first capture of the
-        # NEXT day, so 4-6 classes/day cannot drift half the template daily.
         elif not row.centroid or row.centroid_day is None:
             row.centroid = list(new_vec)
             row.centroid_day = day
@@ -366,6 +320,7 @@ async def harvest(
             row.pending_vec = list(new_vec)
             row.pending_quality = quality
 
+        # Persistence
         row.embeddings = refs
         row.distinct_days = days[-60:]
         row.ref_count = len(refs)
@@ -381,8 +336,8 @@ async def harvest(
         return None
 
 
+# Reset Enrollment
 async def reset_enrollment(db: AsyncSession, student_id: uuid.UUID) -> bool:
-    """Delete a student's enrollment row so subsequent check-ins re-enroll cleanly."""
     row = await load_enrollment(db, student_id)
     if row is None:
         return False
@@ -391,15 +346,12 @@ async def reset_enrollment(db: AsyncSession, student_id: uuid.UUID) -> bool:
     return True
 
 
+# Verification Snapshot — rejects stale templates whose width differs from live detector
 def snapshot_verification_profile(
     row: Optional[FaceEnrollment],
     *,
     expected_dim: Optional[int] = None,
 ) -> Optional[tuple[list[list[float]], float, Optional[list[float]]]]:
-    """Snapshot exemplar vectors, adaptive threshold, and centroid into plain
-    Python values so 1:1 verification can run with no active DB session held.
-    Returns None when the stored vectors belong to a different embedding head
-    width, letting open-set verification + harvest() reset cleanly."""
     if not is_flip_ready(row):
         return None
     vecs = [_ref_vec(ref) for ref in (row.embeddings or []) if _ref_vec(ref)]
@@ -416,6 +368,7 @@ def snapshot_verification_profile(
     return vecs, adaptive_threshold(row), centroid
 
 
+# Vector Verification
 def verify_1to1_vectors(
     ref_vecs: list[list[float]],
     threshold: float,
@@ -433,10 +386,7 @@ def verify_1to1_vectors(
     return best >= threshold, best, threshold
 
 
-# 1:1 closed-set verification: best-of-N cosine against the student's own
-# exemplars (and centroid when present), gated by that student's adaptive threshold.
-# Returns (matched, best_similarity, threshold). No row / not flipped -> no
-# match, so the caller keeps the open-set fallback path.
+# Student Verification
 async def verify_1to1(
     db: AsyncSession,
     student_id: uuid.UUID,

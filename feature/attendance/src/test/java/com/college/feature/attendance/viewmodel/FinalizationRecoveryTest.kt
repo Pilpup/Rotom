@@ -1,3 +1,5 @@
+// Finalization Recovery
+
 package com.college.feature.attendance.viewmodel
 
 import com.college.core.network.NetworkResult
@@ -8,14 +10,17 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.net.UnknownHostException
 
+// Recovery Suite
 class FinalizationRecoveryTest {
 
+    // Test Fixture
     private fun sampleSession(status: String) = AttendanceSessionResponse(
         id = "sess-2036",
         sessionToken = "2036",
         status = status
     )
 
+    // Transient Retry
     @Test
     fun retriesTransientDnsExceptionAndRecoversOnSubsequentAttempt() = runBlocking {
         var finalizeCalls = 0
@@ -46,6 +51,7 @@ class FinalizationRecoveryTest {
         assertEquals(listOf(1, 2), retryAttempts)
     }
 
+    // Completed Fallback
     @Test
     fun fallsBackToCompletedSessionDetailsWhenAuditCallsKeepFailing() = runBlocking {
         var finalizeCalls = 0
@@ -70,6 +76,7 @@ class FinalizationRecoveryTest {
         assertEquals(1, detailsCalls)
     }
 
+    // Active Retry
     @Test
     fun retriesAuditOnceWhenFallbackDetailsShowsSessionStillActive() = runBlocking {
         var finalizeCalls = 0
@@ -97,6 +104,7 @@ class FinalizationRecoveryTest {
         assertEquals(1, detailsCalls)
     }
 
+    // Client Errors — 4xx responses are non-transient and fail without retries
     @Test
     fun doesNotRetryClientErrorsLike404() = runBlocking {
         var finalizeCalls = 0
@@ -121,6 +129,7 @@ class FinalizationRecoveryTest {
         assertEquals(0, detailsCalls)
     }
 
+    // Cancellation Guard
     @Test
     fun stopsRetryingWhenCancelled() = runBlocking {
         var finalizeCalls = 0

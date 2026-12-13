@@ -10,15 +10,7 @@ import retrofit2.http.PUT
 import retrofit2.http.Path
 import retrofit2.http.Query
 
-/**
- * Library REST surface. WITHOUT @Header("Authorization"): the shared
- * AuthInterceptor (:core:network, driven by SessionManager.default) attaches
- * the bearer token automatically for staff/developer mutations.
- *
- * The backend routes are not deployed yet — LibraryViewModel keeps an
- * in-memory catalogue as the offline mock fallback so the module works today;
- * cloud sync is attempted best-effort on every mutation.
- */
+// Library API — AuthInterceptor attaches bearer tokens automatically
 interface LibraryApiService {
 
     @GET("api/v1/library/books")
@@ -54,7 +46,7 @@ interface LibraryApiService {
     ): Response<BookLookupResponse>
 }
 
-// ---- Wire format (snake_case once talking to the FastAPI backend) ----------
+// Wire DTOs — snake_case matches FastAPI backend
 
 data class BookDto(
     val id: String,
@@ -70,6 +62,7 @@ data class BookDto(
     @SerializedName("table_of_contents") val tableOfContents: String? = null
 )
 
+// Create Request
 data class BookCreateRequest(
     val title: String,
     val author: String,
@@ -82,6 +75,7 @@ data class BookCreateRequest(
     @SerializedName("table_of_contents") val tableOfContents: String? = null
 )
 
+// Update Request
 data class BookUpdateRequest(
     val title: String? = null,
     val author: String? = null,
@@ -95,6 +89,7 @@ data class BookUpdateRequest(
     @SerializedName("table_of_contents") val tableOfContents: String? = null
 )
 
+// Lookup Response
 data class BookLookupResponse(
     val title: String,
     val author: String,

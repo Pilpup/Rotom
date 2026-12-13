@@ -11,6 +11,7 @@ import retrofit2.http.PUT
 import retrofit2.http.Path
 import retrofit2.http.Query
 
+// Attendance Endpoints
 interface AttendanceApiService {
 
     @GET("api/v1/attendance/courses")
@@ -55,10 +56,7 @@ interface AttendanceApiService {
         @Path("sessionId") sessionId: String
     ): Response<AttendanceSessionResponse>
 
-    // R8: server-side logout (chunk 7 route) — passes the bearer token
-    // explicitly because the ViewModel calls this AFTER clearing the shared
-    // session, so the AuthInterceptor's lazy token read would be empty.
-    // Best-effort revocation; a dead token here just returns 401 harmlessly.
+    // Auth Logout — passes bearer header explicitly because local session clears before calling
     @POST("api/v1/auth/logout")
     suspend fun logout(
         @Header("Authorization") authorization: String
@@ -84,7 +82,7 @@ interface AttendanceApiService {
         @Body body: SubmitNeighborsRequest
     ): Response<Unit>
 
-    // Submits attendance report with raw binary JPEG payload bypassing Base64 overhead
+    // Binary Report — sends raw JPEG body to bypass Base64 overhead
     @POST("api/v1/attendance/sessions/{sessionId}/submit-neighbors")
     suspend fun submitNeighborsBinary(
         @Path("sessionId") sessionId: String,

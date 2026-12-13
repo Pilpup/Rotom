@@ -1,3 +1,4 @@
+# Attendance Router
 from __future__ import annotations
 
 import asyncio
@@ -13,30 +14,18 @@ from datetime import date, datetime, timedelta, timezone, tzinfo
 from typing import List, Optional, Union
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-logger = logging.getLogger("uvicorn.error")
-
 from fastapi import APIRouter, Body, Depends, Header, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field, ValidationError
-from app.config import settings
-from app.core.http_cache import conditional_json_response
-from sqlalchemy import delete, func, and_, or_, select
+from sqlalchemy import and_, delete, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import load_only, selectinload
 from sqlalchemy.orm.attributes import set_committed_value
 
-
-def _is_session_stale(started_at: Optional[datetime], minutes: int) -> bool:
-    if not started_at:
-        return False
-    now = datetime.now(timezone.utc)
-    if started_at.tzinfo is None:
-        started_at = started_at.replace(tzinfo=timezone.utc)
-    return (now - started_at) > timedelta(minutes=minutes)
-
+from app.config import settings
 from app.core.academic import (
-    derive_short_device_key,
     dept_key as _dept_key,
+    derive_short_device_key,
     program_key as _program_key,
 )
 from app.core.college import (
@@ -47,6 +36,7 @@ from app.core.college import (
     require_open_semester,
     resolve_college_display_term_id,
 )
+from app.core.http_cache import conditional_json_response
 from app.core.security import (
     get_current_user,
     get_optional_user,
@@ -55,7 +45,6 @@ from app.core.security import (
     require_teacher,
 )
 from app.database import get_db
-from app.services.rate_limiter import join_rate_limiter
 from app.models.attendance import (
     AttendanceRecord,
     AttendanceSession,
@@ -75,6 +64,13 @@ from app.schemas.attendance import (
     CourseResponse,
     CourseUnitCreate,
     CourseUnitResponse,
+    EligibleSessionCountResponse,
+    FaceLabCheckRequest,
+    FaceLabCheckResponse,
+    FaceLabCompareRequest,
+    FaceLabCompareResponse,
+    FacePrecheckRequest,
+    FacePrecheckResponse,
     ManualSessionCreateRequest,
     MeshAuditRunRequest,
     RecordOverrideRequest,
@@ -83,16 +79,6 @@ from app.schemas.attendance import (
     SessionFinalizeRequest,
     SessionJoinRequest,
     SessionJoinResponse,
-    SubmitNeighborsRequest,
-    UnitTopicCreate,
-    UnitTopicResponse,
-    FaceLabCheckRequest,
-    FaceLabCheckResponse,
-    EligibleSessionCountResponse,
-    FaceLabCompareRequest,
-    FaceLabCompareResponse,
-    FacePrecheckRequest,
-    FacePrecheckResponse,
     StudentHeatmapCourseDayItem,
     StudentHeatmapCourseItem,
     StudentHeatmapCourseView,
@@ -100,10 +86,13 @@ from app.schemas.attendance import (
     StudentHeatmapResponse,
     StudentHeatmapSessionItem,
     StudentHeatmapSummary,
+    SubmitNeighborsRequest,
     TeacherStudentSummaryItem,
+    UnitTopicCreate,
+    UnitTopicResponse,
 )
-from app.services.face_engine import FaceCheckResult, face_registry
 from app.services import face_enrollment
+from app.services.face_engine import FaceCheckResult, face_registry
 from app.services.graph_engine import (
     AVAILABLE_GRAPH_ENGINES,
     get_configured_graph_engine_version,
@@ -111,7 +100,7 @@ from app.services.graph_engine import (
     get_runtime_graph_engine_override,
     set_graph_engine_version,
 )
-from app.services.rate_limiter import face_lab_limiter, submit_rate_limiter
+from app.services.rate_limiter import face_lab_limiter, join_rate_limiter, submit_rate_limiter
 from app.services.session_audit import (
     FROZEN_SECURITY_STATUSES,
     RSSI_CUTOFF_DEFAULT,
@@ -126,14 +115,23 @@ from app.services.session_audit import (
     unregister_session_schedule,
 )
 
-# --- H5: server-issued session salt helpers ---
-# Canonical salt = high-entropy secret stored server-side (never on BLE wire).
-# Wire salt = fixed 4-char token derived for the BLE beacon; deterministic so
-# teacher (who receives canonical salt at create) and server compute the same
-# value. Static per session today; epoch parameter reserved for rotation.
-WIRE_SALT_EPOCH_SECONDS = 0  # 0 => static wire salt for session lifetime
+logger = logging.getLogger("uvicorn.error")
+
+# Wire Salt — rotation disabled while epoch interval is zero
+WIRE_SALT_EPOCH_SECONDS = 0
 
 
+# Session Staleness
+def _is_session_stale(started_at: Optional[datetime], minutes: int) -> bool:
+    if not started_at:
+        return False
+    now = datetime.now(timezone.utc)
+    if started_at.tzinfo is None:
+        started_at = started_at.replace(tzinfo=timezone.utc)
+    return (now - started_at) > timedelta(minutes=minutes)
+
+
+# Wire Salt
 def derive_wire_salt(canonical_salt: str, session_token: str, epoch: int = 0) -> str:
     if not canonical_salt:
         return ""
@@ -141,23 +139,25 @@ def derive_wire_salt(canonical_salt: str, session_token: str, epoch: int = 0) ->
     return hmac.new(canonical_salt.encode(), msg, hashlib.sha256).hexdigest()[:4].upper()
 
 
+# Device Key — prefers roll number so BLE ID survives account resets
 def user_device_key(user: User) -> str:
     canonical = user.roll_number if getattr(user, "roll_number", None) else str(user.id)
     return derive_short_device_key(canonical)
 
 
+# Wire Epoch
 def current_wire_epoch() -> int:
-    # Rotation hook: when WIRE_SALT_EPOCH_SECONDS > 0, derive per epoch and
-    # accept current + previous in valid_wire_salts during the grace window.
     return 0
 
 
+# Session Salt
 def session_wire_salt(session_obj) -> str:
     token = getattr(session_obj, "session_token", "") or ""
     canonical = getattr(session_obj, "session_salt", "") or ""
     return derive_wire_salt(canonical, token, current_wire_epoch())
 
 
+# Valid Salts
 def valid_wire_salts(session_obj) -> list[str]:
     token = getattr(session_obj, "session_token", "") or ""
     canonical = getattr(session_obj, "session_salt", "") or ""
@@ -165,18 +165,17 @@ def valid_wire_salts(session_obj) -> list[str]:
         return []
     epoch = current_wire_epoch()
     salts = [derive_wire_salt(canonical, token, epoch)]
-    # Grace window: accept previous epoch during rotation handoff.
+    # Rotation Grace — accepts previous epoch across window boundary
     if WIRE_SALT_EPOCH_SECONDS > 0 and epoch > 0:
         salts.append(derive_wire_salt(canonical, token, epoch - 1))
-    # Test-only debug sessions: legacy fixed salt accepted for deterministic tests.
+    # Test Salt — deterministic salt for test environment only
     if is_test_environment() and token.upper() in ("AUTO-101", "DEMO", "DEBUG-1"):
         salts.append("DEMO1")
     return salts
 
 
+# Wire Salt Attachment — ignores missing attributes on partial session models
 def _attach_wire_salt(session_obj):
-    # Expose derived wire salt on the ORM object so SessionResponse
-    # (from_attributes) can serialize it alongside the canonical salt.
     try:
         session_obj.session_wire_salt = session_wire_salt(session_obj)
     except Exception:
@@ -187,6 +186,7 @@ def _attach_wire_salt(session_obj):
 router = APIRouter(prefix="/attendance", tags=["Attendance"])
 
 
+# Class Filter
 def _session_matches_class(
     sess_prog: Optional[str],
     sess_dept: Optional[str],
@@ -207,15 +207,10 @@ def _session_matches_class(
         return False
     if filter_department and not eff_dept:
         return False
-    if filter_semester is not None and eff_sem != filter_semester:
-        return False
-    return True
+    return not (filter_semester is not None and eff_sem != filter_semester)
 
 
-# Returns None when `user` may submit to `session_obj`, else the human-readable
-# rejection reason. Pure in-memory comparison on objects both callers already
-# hold — the gate costs no extra queries at check-in time. Non-student roles
-# (TEACHER/STAFF/DEVELOPER) bypass class binding by design.
+# Student Eligibility
 def student_eligibility_detail(session_obj: AttendanceSession, user: User) -> Optional[str]:
     if session_obj.college_id is not None and user.college_id is not None and session_obj.college_id != user.college_id:
         return "This session belongs to another college"
@@ -223,8 +218,9 @@ def student_eligibility_detail(session_obj: AttendanceSession, user: User) -> Op
         return None
     if user.semester is None or not (user.program or "").strip():
         return "Attendance profile incomplete — update your program and semester before checking in"
+    # Legacy Fallback — sessions without an eligibility snapshot allow any class
     if session_obj.eligibility_semester is None or not (session_obj.eligibility_program or "").strip():
-        return None  # unknown class identity (legacy rows) — nothing to bind to
+        return None
     semester_ok = user.semester == session_obj.eligibility_semester
     program_ok = _program_key(user.program) == _program_key(session_obj.eligibility_program)
     if semester_ok and program_ok:
@@ -235,6 +231,7 @@ def student_eligibility_detail(session_obj: AttendanceSession, user: User) -> Op
     )
 
 
+# Session Lookup
 async def _resolve_session(
     session_id: str,
     db: AsyncSession,
@@ -242,9 +239,7 @@ async def _resolve_session(
     include_records: bool = False,
     college_id: Optional[uuid.UUID] = None,
 ) -> Optional[AttendanceSession]:
-    # Only attach selectinload when requested; relationship uses lazy="select"
-    # so callers checking metadata/submitting never hydrate classmates' rows.
-    # Allow debug sessions only during test execution
+    # Test Sessions — resets debug tokens to ACTIVE for repeatable tests
     if is_test_environment() and session_id.upper() in ("AUTO-101", "DEMO", "DEBUG-1"):
         debug_token = session_id.upper()
         debug_stmt = select(AttendanceSession).where(AttendanceSession.session_token == debug_token)
@@ -293,7 +288,7 @@ async def _resolve_session(
                 set_committed_value(debug_sess, "records", [])
         return debug_sess
 
-    # Query session by UUID or session token, preferring newest
+    # Token Query — orders newest first because short tokens repeat across terms
     target_uuid = None
     try:
         target_uuid = uuid.UUID(session_id)
@@ -317,10 +312,7 @@ async def _resolve_session(
     return result.scalars().first()
 
 
-# R4 (review §3.1): concurrent session creation pointing at the same course
-# code raced the unique `courses.course_code` constraint and 500'd the
-# legitimate second creator. Extracted as a helper so the adopt-the-winner
-# race behavior is also unit-testable.
+# Course Upsert — recovers from concurrent inserts via IntegrityError
 async def _resolve_or_create_course(
     db: AsyncSession,
     code_to_check: str,
@@ -351,8 +343,6 @@ async def _resolve_or_create_course(
     try:
         await db.commit()
     except IntegrityError:
-        # The losing creator: someone committed the same code between our
-        # SELECT and COMMIT. Adopt their row instead of failing.
         await db.rollback()
         re_stmt = select(Course).where(func.upper(Course.course_code) == code_to_check)
         if college_id is not None:
@@ -368,7 +358,7 @@ async def _resolve_or_create_course(
     return new_c
 
 
-# Ensure default teacher and course exist for development testing
+# Mock Context — seeds default teacher and course only in test mode
 async def _get_or_create_mock_context(db: AsyncSession):
     if not is_test_environment():
         return None, None
@@ -406,12 +396,14 @@ async def _get_or_create_mock_context(db: AsyncSession):
     return teacher, course
 
 
+# Packed Metadata
 _PACKED_COURSE_RE = re.compile(
     r"•\s*(Regular|Extra|Adjustment)\s+(Lecture|Lab|Tutorial)(?:\s*\(([^•)]+)(?:\s*•\s*([^)]+))?\))?",
     re.IGNORECASE,
 )
 
 
+# Metadata Cleanup
 def _clean_meta_text(value: Optional[str], max_len: Optional[int] = None) -> Optional[str]:
     text = (value or "").strip()
     if not text or text.upper() == "NONE":
@@ -419,6 +411,7 @@ def _clean_meta_text(value: Optional[str], max_len: Optional[int] = None) -> Opt
     return text[:max_len] if max_len else text
 
 
+# Packed Parser
 def _parse_packed_course_name(
     raw_name: Optional[str],
 ) -> tuple[Optional[str], Optional[str], Optional[str], Optional[str]]:
@@ -435,6 +428,7 @@ def _parse_packed_course_name(
     return cls_type, batch_type, unit_val, topic_val
 
 
+# Course Hydration
 def _hydrate_session_course_fields(
     session_obj: AttendanceSession,
     course_row: Optional[tuple] = None,
@@ -463,7 +457,7 @@ def _hydrate_session_course_fields(
         session_obj.batch_type = "Lab" if (ctype or "").upper() == "LAB" else "Lecture"
 
 
-# Populate course code, name, and display academic metadata onto an attendance session
+# Course Loader
 async def _populate_course_metadata(session_obj: AttendanceSession, db: AsyncSession) -> None:
     if not session_obj.course_id:
         _hydrate_session_course_fields(session_obj, None)
@@ -481,13 +475,7 @@ async def _populate_course_metadata(session_obj: AttendanceSession, db: AsyncSes
     _hydrate_session_course_fields(session_obj, c_res.first())
 
 
-# R11-B fix: the audit-and-finalize response is the teacher's LIVE post-class
-# list (the app maps body.records straight onto finalizedRecords), but unlike
-# the history/detail routes it returned raw AttendanceRecord rows — with no
-# users join, so student_name/roll_number stayed NULL and the teacher screen
-# degraded to "Student 20" fallback names. Same enrichment the other two read
-# routes perform; records carry no persistent name column (name is never
-# stored, always joined from users).
+# Student Enrichment
 async def _populate_record_student_details(
     session_obj: AttendanceSession, db: AsyncSession
 ) -> None:
@@ -506,8 +494,7 @@ async def _populate_record_student_details(
             r.roll_number, r.student_name = u_info
 
 
-# Record or update a proxy violation record for a device
-# Record proxy violation handling concurrent write races
+# Proxy Violation — uses savepoint so duplicate device inserts do not abort request
 async def _record_proxy_violation(
     db: AsyncSession,
     session_id: uuid.UUID,
@@ -567,7 +554,7 @@ async def _record_proxy_violation(
     return rec
 
 
-# Commit proxy violations safely with error logging
+# Violation Commit — ignores concurrent duplicate insert conflicts
 async def _commit_proxy_violation(db: AsyncSession) -> None:
     try:
         await db.commit()
@@ -576,10 +563,7 @@ async def _commit_proxy_violation(db: AsyncSession) -> None:
         logger.warning(f"Concurrent proxy violation commit collision: {exc}")
 
 
-# Serializes concurrent finalize calls (a teacher tap racing the auto-finalize timer):
-# the second caller blocks on the session row until the first commits, then re-reads the
-# committed status so a duplicate finalize exits idempotently instead of double-inserting.
-# SQLite (test environment) ignores FOR UPDATE; PostgreSQL enforces it.
+# Session Lock — serializes finalize and cancel transitions with row lock
 async def _lock_session_for_finalize(db: AsyncSession, session_obj: AttendanceSession) -> AttendanceSession:
     lock_res = await db.execute(
         select(AttendanceSession.id).where(AttendanceSession.id == session_obj.id).with_for_update()
@@ -592,8 +576,7 @@ async def _lock_session_for_finalize(db: AsyncSession, session_obj: AttendanceSe
     return _attach_wire_salt(session_obj)
 
 
-# Course Endpoints
-# List available courses
+# List Courses
 @router.get("/courses", response_model=List[CourseResponse])
 async def list_courses(
     request: Request,
@@ -635,7 +618,7 @@ async def list_courses(
     )
 
 
-# Register a new course
+# Create Course
 @router.post("/courses", response_model=CourseResponse, status_code=status.HTTP_201_CREATED)
 async def create_course(
     payload: CourseCreateRequest,
@@ -675,7 +658,7 @@ async def create_course(
     return course
 
 
-# Get full syllabus for a specific course
+# Course Syllabus
 @router.get("/courses/{course_id}/syllabus", response_model=List[CourseUnitResponse])
 async def get_course_syllabus(
     course_id: uuid.UUID,
@@ -704,7 +687,7 @@ async def get_course_syllabus(
     )
 
 
-# Add a syllabus unit to a course
+# Add Unit
 @router.post(
     "/courses/{course_id}/units",
     response_model=CourseUnitResponse,
@@ -773,7 +756,7 @@ async def add_course_unit(
     return reloaded.scalars().first()
 
 
-# Add a topic to an existing syllabus unit
+# Add Topic
 @router.post(
     "/courses/{course_id}/units/{unit_id}/topics",
     response_model=UnitTopicResponse,
@@ -828,7 +811,7 @@ async def add_unit_topic(
     return topic
 
 
-# List all past attendance sessions for a specific course (header summaries only)
+# Course Sessions
 @router.get("/courses/{course_id}/sessions", response_model=List[AttendanceSessionSummaryResponse])
 async def list_course_sessions(
     course_id: uuid.UUID,
@@ -845,8 +828,6 @@ async def list_course_sessions(
     course = course_res.scalars().first()
     if not course:
         raise HTTPException(status_code=404, detail="Course not found")
-    # Same owner-gate policy as every other session endpoint: owner OR
-    # DEVELOPER/ADMIN (dev/support tooling must read course sessions).
     user_role = (current_user.role or "").upper()
     if course.teacher_id != current_user.id and user_role not in ("DEVELOPER", "ADMIN"):
         raise HTTPException(
@@ -882,7 +863,7 @@ async def list_course_sessions(
     )
 
 
-# List past attendance sessions for authenticated instructor (summary headers only)
+# Teacher History
 @router.get("/sessions/history", response_model=List[AttendanceSessionSummaryResponse])
 async def list_teacher_sessions_history(
     request: Request,
@@ -925,7 +906,7 @@ async def list_teacher_sessions_history(
     result = await db.execute(query)
     sessions = list(result.scalars().all())
 
-    # Fetch only course display columns needed for history filtering/cards; never load records/users.
+    # Course Hydration
     course_ids = {s.course_id for s in sessions if s.course_id}
     course_map: dict[uuid.UUID, tuple] = {}
     if course_ids:
@@ -954,6 +935,7 @@ async def list_teacher_sessions_history(
     )
 
 
+# Course Target
 async def _resolve_session_course_target(
     db: AsyncSession,
     course_id: Optional[str],
@@ -993,6 +975,7 @@ async def _resolve_session_course_target(
     return course_obj.id, course_obj
 
 
+# Roll Sort
 def _roll_sort_key(roll: Optional[str], name: str) -> tuple[int, int, str, str]:
     digits = "".join(ch for ch in (roll or "") if ch.isdigit())
     if digits:
@@ -1000,6 +983,7 @@ def _roll_sort_key(roll: Optional[str], name: str) -> tuple[int, int, str, str]:
     return (1, 0, (roll or "").upper(), name.lower())
 
 
+# Roster Loader — checks both UTC and college-local dates for leave coverage
 async def _load_roster_with_leaves(
     db: AsyncSession,
     program: Optional[str],
@@ -1060,6 +1044,7 @@ async def _load_roster_with_leaves(
     return [(u, leave_by_student.get(u.id)) for u in students]
 
 
+# Leave Remarks
 def _format_leave_remarks(leave_row: LeaveApplication) -> str:
     if leave_row.selected_dates and len(leave_row.selected_dates) > 1:
         dates = leave_row.selected_dates
@@ -1074,6 +1059,7 @@ def _format_leave_remarks(leave_row: LeaveApplication) -> str:
     return f"Approved leave {range_text}"
 
 
+# Eligible Roster
 @router.get("/roster", response_model=List[RosterStudentItem])
 async def get_eligible_roster(
     request: Request,
@@ -1127,6 +1113,7 @@ async def get_eligible_roster(
     return conditional_json_response(request, items, List[RosterStudentItem])
 
 
+# Manual Sessions
 @router.post(
     "/sessions/manual",
     response_model=AttendanceSessionResponse,
@@ -1169,7 +1156,7 @@ async def create_manual_attendance_session(
     session_unit = _clean_meta_text(payload.unit, 64) or parsed_unit
     session_topic_covered = _clean_meta_text(payload.topic_covered) or parsed_topic
 
-    # Batch-fetch eligible students & approved leaves ONCE for all target_dates instead of N+1 queries.
+    # Roster Prefetch — batches student and leave queries across all dates
     roster_students: list[User] = []
     leaves_by_student_id: dict[uuid.UUID, list[LeaveApplication]] = defaultdict(list)
     eff_prog = (eligibility_program or "").strip()
@@ -1210,6 +1197,7 @@ async def create_manual_attendance_session(
             for lr in leave_res.scalars().all():
                 leaves_by_student_id[lr.student_id].append(lr)
 
+    # Session Batch
     last_session: Optional[AttendanceSession] = None
     last_records: list[AttendanceRecord] = []
 
@@ -1305,7 +1293,7 @@ async def create_manual_attendance_session(
     return last_session
 
 
-# Create an attendance session
+# Start Session
 @router.post(
     "/sessions",
     response_model=AttendanceSessionResponse,
@@ -1351,7 +1339,7 @@ async def create_attendance_session(
         roster_enrolled = len(matched_rows)
         roster_matched_roll_count = sum(1 for roll in matched_rows if roll)
 
-    # Expire previous active sessions for this course created by current teacher
+    # Stale Cleanup — closes prior active sessions before opening a new one
     active_check = await db.execute(
         select(AttendanceSession).where(
             AttendanceSession.college_id == college.id,
@@ -1382,14 +1370,12 @@ async def create_attendance_session(
             detail=f"Session ID '{payload.session_token}' is already in use by an active session — pick a new session ID",
         )
 
-    # Dynamic RSSI calibration from completed/overridden sessions for this course.
+    # RSSI Calibration
     session_rssi_cutoff = RSSI_CUTOFF_DEFAULT
     if course_obj is not None:
         session_rssi_cutoff = await calibrate_course_rssi_cutoff(course_obj, db)
 
-    # Save new active attendance session (with eligibility snapshot for the
-    # student class-binding gate). H5: server generates canonical salt;
-    # client-supplied value is ignored. Wire salt is derived for the beacon.
+    # Session Persist
     parsed_cls, parsed_batch, parsed_unit, parsed_topic = _parse_packed_course_name(payload.course_name)
     session_class_type = _clean_meta_text(payload.class_type, 30) or parsed_cls
     session_batch_type = _clean_meta_text(payload.batch_type, 30) or parsed_batch
@@ -1424,10 +1410,7 @@ async def create_attendance_session(
     try:
         await db.commit()
     except IntegrityError:
-        # R-concurrency: a concurrent create committed the same ACTIVE token
-        # between our pre-insert SELECT and this commit — the partial unique
-        # index rejected us. Re-check to confirm the collision (any other
-        # IntegrityError re-raises): same 409 the pre-insert check produces.
+        # Token Race — maps concurrent active-token collision to 409
         await db.rollback()
         conflict_res = await db.execute(
             select(AttendanceSession).where(
@@ -1447,20 +1430,13 @@ async def create_attendance_session(
 
     await _populate_course_metadata(session, db)
 
-    # Register event-driven audit/lock schedule (no DB polling).
+    # Audit Schedule
     try:
         await register_session_schedule(str(session.id), session.started_at, session.game_ends_at)
     except Exception:
         logger.warning("Failed to register audit schedule for session %s", session.id)
 
-    # M9 (audit): never log gate material — token/salt in container logs
-    # defeats the BLE-range assumption (anyone with log access gets the gate).
     logger.info(f"[Session Created] ID: {session.id}, Course: {session.course_code}")
-    # Roster diagnostic: the enrolled count is DERIVED from the eligibility
-    # snapshot (semester + program) over active STUDENT accounts — the teacher
-    # app sends no roster. Only the COUNT is logged: individual roll numbers
-    # are PII and were sitting in Render's retained logs for no runtime
-    # benefit.
     if roster_matched_roll_count:
         logger.info(
             "[Roster] Derived total_enrolled=%d for program=%r semester=%r (%d matched active STUDENT accounts)",
@@ -1471,8 +1447,7 @@ async def create_attendance_session(
     return session
 
 
-# Pre-latch room check: counts currently ACTIVE non-stale sessions the student is eligible for.
-# Placed before /sessions/{session_id} routes so FastAPI matches the literal path first.
+# Active Eligible
 @router.get("/sessions/active-eligible", response_model=EligibleSessionCountResponse)
 async def get_active_eligible_session_count(
     db: AsyncSession = Depends(get_db),
@@ -1494,7 +1469,7 @@ async def get_active_eligible_session_count(
     return EligibleSessionCountResponse(eligible_count=eligible)
 
 
-# Student join preflight (latch-time): eligibility + salt + authoritative schedule
+# Join Session
 @router.post("/sessions/{session_id}/join", response_model=SessionJoinResponse)
 async def join_attendance_session(
     session_id: str,
@@ -1521,9 +1496,7 @@ async def join_attendance_session(
     if session_obj.game_starts_at is None or session_obj.game_ends_at is None:
         raise HTTPException(status_code=400, detail="Session uses old timing — restart class")
 
-    # Brute-force budget (per account): the wire salt gate is only 16 bits, so
-    # an unthrottled /join would let an off-site student discover the in-room
-    # salt by enumeration and then check in remotely.
+    # Join Gate — rate-limits and constant-time checks wire salt before eligibility
     if not await join_rate_limiter.check(f"{session_obj.id}:{current_user.id}"):
         raise HTTPException(status_code=429, detail="Too many join attempts — wait a moment")
 
@@ -1547,7 +1520,7 @@ async def join_attendance_session(
     )
 
 
-# Cancel an attendance session
+# Cancel Session
 @router.post("/sessions/{session_id}/cancel", response_model=AttendanceSessionResponse)
 async def cancel_attendance_session(
     session_id: uuid.UUID,
@@ -1570,22 +1543,20 @@ async def cancel_attendance_session(
             detail="You can only cancel your own attendance sessions",
         )
 
-    # Serialize against concurrent finalize calls: a cancel racing an in-flight finalize must
-    # observe the committed result instead of flipping a just-finalized session to CANCELLED
+    # Lock Guard — prevents cancelling a session concurrently being finalized
     session_obj = await _lock_session_for_finalize(db, session_obj)
     if session_obj.status == "COMPLETED":
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Cannot cancel an attendance session that has already been finalized/completed",
         )
-    # Build cancelled response snapshot before removing the session and child rows from DB
+    # Snapshot Response — serializes response before deleting session rows
     await _populate_course_metadata(session_obj, db)
     session_obj.status = "CANCELLED"
     session_obj.ended_at = datetime.now(timezone.utc)
     set_committed_value(session_obj, "records", [])
     response_payload = AttendanceSessionResponse.model_validate(_attach_wire_salt(session_obj))
 
-    # Permanently delete cancelled session along with any records from DB
     await db.execute(
         delete(AttendanceRecord).where(AttendanceRecord.session_id == session_obj.id)
     )
@@ -1594,7 +1565,7 @@ async def cancel_attendance_session(
     )
     await db.commit()
 
-    # Discard volatile in-RAM state so a cancelled session leaves nothing behind
+    # State Cleanup
     face_registry.clear_session(str(session_id))
     await unregister_session_schedule(str(session_id))
 
@@ -1602,7 +1573,7 @@ async def cancel_attendance_session(
     return response_payload
 
 
-# Finalize attendance session (idempotent wrapper; engine runs server-side at t=37.5/lock)
+# Finalize Session
 @router.post(
     "/sessions/{session_id}/finalize",
     response_model=AttendanceSessionResponse,
@@ -1628,7 +1599,7 @@ async def finalize_attendance_session(
     if session_obj.status == "CANCELLED":
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Cannot finalize a cancelled session")
 
-    # Compatibility: ingest client-provided records before server audit/lock.
+    # Record Upsert — preserves frozen security statuses set by server checks
     if payload and getattr(payload, "records", None):
         existing_res = await db.execute(
             select(AttendanceRecord).where(AttendanceRecord.session_id == session_obj.id)
@@ -1683,6 +1654,7 @@ async def finalize_attendance_session(
         except Exception:
             await db.rollback()
 
+    # Audit Lock
     try:
         await svc_run_engine_audit(session_obj.id, db)
         await svc_lock_session(session_obj.id, db)
@@ -1703,6 +1675,7 @@ async def finalize_attendance_session(
     return _attach_wire_salt(session_obj)
 
 
+# Submission Validation — enforces lock window, eligibility, rate limit, and wire salt
 async def _validate_student_session_submission(
     session_id: str,
     session_salt: Optional[str],
@@ -1729,11 +1702,10 @@ async def _validate_student_session_submission(
         await unregister_session_schedule(str(session_obj.id))
         raise HTTPException(status_code=400, detail="Attendance session has expired")
 
-    # Hard cutover: legacy sessions without schedule cannot use new pipeline.
     if session_obj.game_starts_at is None or session_obj.game_ends_at is None:
         raise HTTPException(status_code=400, detail="Session uses old timing — restart class")
 
-    # Lock window: started_at + 40s. After lock, reject.
+    # Lock Window — blocks late submissions once finalized after 40 seconds
     started = session_obj.started_at
     if started and started.tzinfo is None:
         started = started.replace(tzinfo=timezone.utc)
@@ -1788,6 +1760,7 @@ async def _validate_student_session_submission(
     )
 
 
+# Face Evaluation
 async def _evaluate_face_submission(
     *,
     db: AsyncSession,
@@ -1802,7 +1775,7 @@ async def _evaluate_face_submission(
     normalized_neighbors: list[str],
     precheck_only: bool,
 ) -> tuple[Optional[FaceCheckResult], bool]:
-    # Precheck fast path during final /submit-neighbors: Frame 1 already verified at R3 timeout.
+    # Precheck Cache — skips re-inference when precheck passed, still rechecks cluster duplicates
     if not precheck_only:
         precheck = face_registry.get_precheck(str(session_uuid), student_key)
         if precheck and precheck.get("passed"):
@@ -1835,8 +1808,7 @@ async def _evaluate_face_submission(
     if raw_face_bytes is None and not primary_b64 and not backup_b64:
         return None, False
 
-    # Single FaceEnrollment load per check-in + strict pre-inference release
-    # of the DB pool connection so queued inference never holds asyncpg slots.
+    # Enrollment Snapshot — commits DB read before thread-pool inference so session stays clean
     enrollment_row = await face_enrollment.load_enrollment(db, user_id)
     enrollment_profile = face_enrollment.snapshot_verification_profile(
         enrollment_row,
@@ -1844,6 +1816,7 @@ async def _evaluate_face_submission(
     )
     await db.commit()
 
+    # Capture Extract — runs ONNX inference in worker thread to keep event loop free
     async def _extract_capture_input(raw_bytes_arg, b64_arg):
         clean = (b64_arg or "").strip()
         if "," in clean:
@@ -1866,7 +1839,7 @@ async def _evaluate_face_submission(
             None, backup_b64
         )
 
-    # Lazy rescue for NO_FACE_DETECTED: only decode backup if primary failed face detection
+    # Backup Rescue — falls back to secondary frame when primary lacks a face
     if not precheck_only and (not has_face or live_embedding is None) and backup_b64 and not backup_evaluated:
         backup_evaluated = True
         b_bytes, b_has_face, b_emb, b_remark, b_meta = await _extract_capture_input(None, backup_b64)
@@ -1893,7 +1866,7 @@ async def _evaluate_face_submission(
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=f"Biometric proxy rejected: {face_remark}")
 
     if enrollment_profile is not None:
-        # Closed-set 1:1 path runs strictly on snapshotted vectors (no extra DB query).
+        # 1:1 Verification
         ref_vecs, student_threshold, centroid_vec = enrollment_profile
         matched, best_sim, student_threshold = face_enrollment.verify_1to1_vectors(
             ref_vecs, student_threshold, live_embedding, centroid=centroid_vec
@@ -1986,7 +1959,7 @@ async def _evaluate_face_submission(
             passed=False,
         ), True
 
-    # Unenrolled path: during R3 precheck pass cluster_peers=set() so distant threshold (0.68) applies.
+    # Cluster Dedupe — skips peer check during precheck because neighbors are not reported yet
     reg_result = await asyncio.to_thread(
         face_registry.register_and_check,
         session_id=str(session_uuid),
@@ -2031,7 +2004,7 @@ async def _evaluate_face_submission(
     return reg_result, True
 
 
-# R3 early face pre-verification: checks Frame 1 mid-game and caches result for /submit-neighbors.
+# Face Precheck
 @router.post(
     "/sessions/{session_id}/submit-face",
     response_model=FacePrecheckResponse,
@@ -2096,7 +2069,7 @@ async def submit_early_face_precheck(
     )
 
 
-# Submit student proximity neighbor list, wire-salt proof, and face capture
+# Neighbor Submit
 @router.post(
     "/sessions/{session_id}/submit-neighbors",
     status_code=status.HTTP_200_OK,
@@ -2126,7 +2099,7 @@ async def submit_student_neighbors(
                     status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
                     detail="Invalid x-game-score header: expected integer",
                 )
-            # Keep raw-header score clamping consistent with existing contract (0..26)
+            # Score Clamp — caps header score to max 26 valid grid targets
             game_score = max(0, min(26, game_score))
         try:
             payload = SubmitNeighborsRequest(
@@ -2142,6 +2115,7 @@ async def submit_student_neighbors(
                 detail=exc.errors(),
             )
 
+    # Neighbor Normalization
     def _norm_list(items: list[str] | None) -> list[str]:
         if not items:
             return []
@@ -2175,7 +2149,7 @@ async def submit_student_neighbors(
         current_user=current_user,
     )
 
-    # Score: stored on upload; engine stamps UNVERIFIED below gate (no 403 here).
+    # Challenge Score — low scores are stored and evaluated during graph audit
     challenge_score = payload.game_score
 
     raw_roll = user_roll or student_key
@@ -2197,8 +2171,7 @@ async def submit_student_neighbors(
     )
 
     if ran_inference:
-        # Re-read live session state after off-thread ML inference so audit/lock/cancel
-        # commits during inference are never overwritten or orphaned.
+        # State Refresh — reloads session after slow inference to catch concurrent audit or lock
         live_sess = (
             await db.execute(select(AttendanceSession).where(AttendanceSession.id == session_uuid))
         ).scalars().first()
@@ -2213,7 +2186,7 @@ async def submit_student_neighbors(
         session_started_at = live_started
         session_audit_run_at = live_sess.audit_run_at
 
-    # Upsert by (session_id, ble_device_id); fallback on (session_id, student_id).
+    # Record Upsert
     rec_res = await db.execute(select(AttendanceRecord).where(
         AttendanceRecord.session_id == session_uuid,
         AttendanceRecord.ble_device_id == student_key,
@@ -2268,12 +2241,11 @@ async def submit_student_neighbors(
             if challenge_score is not None:
                 rec.game_score = challenge_score if rec.game_score is None else max(rec.game_score, challenge_score)
 
-    # Straggler O(1) path: audit already ran.
+    # Straggler Check — verifies late arrivals against already-verified mutual neighbors
     if session_audit_run_at is not None and session_status == "ACTIVE":
         if session_started_at and (datetime.now(timezone.utc) - session_started_at).total_seconds() >= 40:
             await db.commit()
             raise HTTPException(status_code=400, detail="Session finalized")
-        # Strict reciprocated edge with already-VERIFIED, non-frozen rows.
         is_student_caller = user_role == "STUDENT"
         verified_partners = []
         verified_room_count = 0
@@ -2326,7 +2298,7 @@ async def submit_student_neighbors(
     except IntegrityError:
         await db.rollback()
 
-    # Recompute session counters only once the post-game audit has run.
+    # Counter Sync
     if session_audit_run_at is not None:
         try:
             sess_for_counters = await _resolve_session(session_id, db, include_records=False)
@@ -2352,7 +2324,7 @@ async def submit_student_neighbors(
         "face_diagnostic": face_check_result.remarks if face_check_result else None,
     }
 
-# Execute social-graph audit and finalize session (idempotent wrapper)
+# Audit Finalize
 @router.post(
     "/sessions/{session_id}/audit-and-finalize",
     response_model=AttendanceSessionResponse,
@@ -2376,6 +2348,7 @@ async def audit_and_finalize_session(
     if session_obj.status == "CANCELLED":
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Cannot finalize a cancelled session")
 
+    # Audit Lock
     try:
         await svc_run_engine_audit(session_obj.id, db)
         await svc_lock_session(session_obj.id, db)
@@ -2395,7 +2368,7 @@ async def audit_and_finalize_session(
     await unregister_session_schedule(str(session_obj.id))
     return _attach_wire_salt(session_obj)
 
-# Student attendance heatmap (F2): 3-state model + timezone bucketing + per-course views.
+# Heatmap Constants
 _HEATMAP_PRESENT_STATUSES = {"VERIFIED", "VERIFIED_PRESENT", "PRESENT"}
 _HEATMAP_TZ_ALIASES = {
     "asia/calcutta": "Asia/Kolkata",
@@ -2406,12 +2379,14 @@ _HEATMAP_FIXED_OFFSET_RE = re.compile(r"^(?:GMT|UTC)?([+-])(\d{1,2})(?::?(\d{2})
 _IST_FIXED_TZ = timezone(timedelta(hours=5, minutes=30))
 
 
+# Offset Label
 def _format_utc_offset_label(offset_minutes: int) -> str:
     sign = "+" if offset_minutes >= 0 else "-"
     total = abs(offset_minutes)
     return f"UTC{sign}{total // 60:02d}:{total % 60:02d}"
 
 
+# Timezone Resolution
 def _resolve_student_timezone(
     tz: Optional[str],
     tz_offset_minutes: Optional[int],
@@ -2455,6 +2430,7 @@ def _resolve_student_timezone(
     )
 
 
+# Status Normalization
 def _normalize_heatmap_status(raw_status: Optional[str]) -> str:
     normalized = (raw_status or "").strip().upper()
     if normalized in _HEATMAP_PRESENT_STATUSES:
@@ -2464,6 +2440,7 @@ def _normalize_heatmap_status(raw_status: Optional[str]) -> str:
     return "ABSENT"
 
 
+# Heatmap Level
 def _compute_heatmap_level(present_count: int, absent_count: int) -> int:
     if present_count <= 0:
         return 0
@@ -2480,6 +2457,7 @@ def _compute_heatmap_level(present_count: int, absent_count: int) -> int:
     return 4
 
 
+# Subject Name
 def _clean_heatmap_subject_name(raw_course_name: Optional[str], course_code: Optional[str]) -> Optional[str]:
     raw = (raw_course_name or "").strip()
     if not raw:
@@ -2494,6 +2472,7 @@ def _clean_heatmap_subject_name(raw_course_name: Optional[str], course_code: Opt
     return raw
 
 
+# Bucket Aggregation
 def _aggregate_heatmap_bucket(
     sessions_by_date: dict[str, list[StudentHeatmapSessionItem]],
 ) -> tuple[StudentHeatmapSummary, list[StudentHeatmapDayItem]]:
@@ -2549,6 +2528,38 @@ def _aggregate_heatmap_bucket(
     return summary, day_items
 
 
+# Empty Heatmap
+def _empty_student_heatmap_response(
+    days: int,
+    tz: Optional[str],
+    tz_offset_minutes: Optional[int],
+    default_tz_name: str,
+) -> StudentHeatmapResponse:
+    target_tz, tz_label = _resolve_student_timezone(
+        tz, tz_offset_minutes, default_tz_name=default_tz_name
+    )
+    local_today = datetime.now(timezone.utc).astimezone(target_tz).date()
+    start_local = local_today - timedelta(days=days - 1)
+    return StudentHeatmapResponse(
+        start_date=start_local.isoformat(),
+        end_date=local_today.isoformat(),
+        timezone=tz_label,
+        summary=StudentHeatmapSummary(
+            total_sessions=0,
+            present_count=0,
+            absent_count=0,
+            leave_count=0,
+            attendance_percentage=None,
+            current_streak_days=0,
+            longest_streak_days=0,
+        ),
+        courses=[],
+        days=[],
+        course_views={},
+    )
+
+
+# Heatmap Builder
 async def _build_student_heatmap_for_user(
     db: AsyncSession,
     student: User,
@@ -2609,8 +2620,7 @@ async def _build_student_heatmap_for_user(
     if teacher_id is not None:
         session_filters.append(AttendanceSession.teacher_id == teacher_id)
 
-    # Separate indexed queries instead of OR across student_id/ble_device_id so each
-    # uses its dedicated B-tree index cleanly. Bound student_id rows always take precedence.
+    # Split Query — matches legacy device-key records lacking student_id separately
     bound_res = await db.execute(
         select(*base_columns)
         .join(AttendanceSession, AttendanceRecord.session_id == AttendanceSession.id)
@@ -2638,6 +2648,7 @@ async def _build_student_heatmap_for_user(
     )
     unbound_rows = unbound_res.all()
 
+    # Session Grouping
     seen_session_ids: set[uuid.UUID] = set()
     all_sessions_by_date: dict[str, list[StudentHeatmapSessionItem]] = defaultdict(list)
     by_course_sessions: dict[str, dict[str, list[StudentHeatmapSessionItem]]] = defaultdict(
@@ -2717,6 +2728,7 @@ async def _build_student_heatmap_for_user(
             by_course_sessions[course_code][date_str].append(item)
             course_names.setdefault(course_code, resolved_subject or course_code)
 
+    # Summary Build
     overall_summary, overall_days = _aggregate_heatmap_bucket(all_sessions_by_date)
     course_items = [
         StudentHeatmapCourseItem(course_code=code, course_name=course_names[code])
@@ -2751,6 +2763,7 @@ async def _build_student_heatmap_for_user(
     )
 
 
+# Student Heatmap
 @router.get("/student/heatmap", response_model=StudentHeatmapResponse)
 async def get_student_attendance_heatmap(
     request: Request,
@@ -2764,27 +2777,8 @@ async def get_student_attendance_heatmap(
     college = await get_college_for_user(db, current_user)
     target_term_id = await resolve_college_display_term_id(db, college, term_id)
     if target_term_id is None:
-        target_tz, tz_label = _resolve_student_timezone(
-            tz, tz_offset_minutes, default_tz_name=college.timezone or "Asia/Kolkata"
-        )
-        local_today = datetime.now(timezone.utc).astimezone(target_tz).date()
-        start_local = local_today - timedelta(days=days - 1)
-        empty = StudentHeatmapResponse(
-            start_date=start_local.isoformat(),
-            end_date=local_today.isoformat(),
-            timezone=tz_label,
-            summary=StudentHeatmapSummary(
-                total_sessions=0,
-                present_count=0,
-                absent_count=0,
-                leave_count=0,
-                attendance_percentage=None,
-                current_streak_days=0,
-                longest_streak_days=0,
-            ),
-            courses=[],
-            days=[],
-            course_views={},
+        empty = _empty_student_heatmap_response(
+            days, tz, tz_offset_minutes, college.timezone or "Asia/Kolkata"
         )
         return conditional_json_response(request, empty, StudentHeatmapResponse)
 
@@ -2801,6 +2795,7 @@ async def get_student_attendance_heatmap(
     return conditional_json_response(request, heatmap, StudentHeatmapResponse)
 
 
+# Class Students
 @router.get("/teacher/students", response_model=List[TeacherStudentSummaryItem])
 async def get_teacher_class_students(
     request: Request,
@@ -2846,6 +2841,7 @@ async def get_teacher_class_students(
         except ValueError:
             target_course_uuid = None
 
+    # Matching Sessions
     matching_session_ids: list[uuid.UUID] = []
     if target_term_id is not None:
         sess_stmt = (
@@ -2879,6 +2875,7 @@ async def get_teacher_class_students(
             )
         ]
 
+    # Attendance Counts
     counts_by_student: dict[uuid.UUID, list[int]] = {u.id: [0, 0, 0] for u in students}
     if matching_session_ids:
         key_to_student_id = {user_device_key(u).upper(): u.id for u in students}
@@ -2931,6 +2928,7 @@ async def get_teacher_class_students(
     return conditional_json_response(request, out, List[TeacherStudentSummaryItem])
 
 
+# Teacher Heatmap
 @router.get("/teacher/students/{student_id}/heatmap", response_model=StudentHeatmapResponse)
 async def get_teacher_student_heatmap(
     student_id: uuid.UUID,
@@ -2960,27 +2958,8 @@ async def get_teacher_student_heatmap(
 
     target_term_id = await resolve_college_display_term_id(db, college, term_id)
     if target_term_id is None:
-        target_tz, tz_label = _resolve_student_timezone(
-            tz, tz_offset_minutes, default_tz_name=college.timezone or "Asia/Kolkata"
-        )
-        local_today = datetime.now(timezone.utc).astimezone(target_tz).date()
-        start_local = local_today - timedelta(days=days - 1)
-        empty = StudentHeatmapResponse(
-            start_date=start_local.isoformat(),
-            end_date=local_today.isoformat(),
-            timezone=tz_label,
-            summary=StudentHeatmapSummary(
-                total_sessions=0,
-                present_count=0,
-                absent_count=0,
-                leave_count=0,
-                attendance_percentage=None,
-                current_streak_days=0,
-                longest_streak_days=0,
-            ),
-            courses=[],
-            days=[],
-            course_views={},
+        empty = _empty_student_heatmap_response(
+            days, tz, tz_offset_minutes, college.timezone or "Asia/Kolkata"
         )
         return conditional_json_response(request, empty, StudentHeatmapResponse)
 
@@ -3001,7 +2980,7 @@ async def get_teacher_student_heatmap(
     return conditional_json_response(request, heatmap, StudentHeatmapResponse)
 
 
-# Retrieve detailed session information (display columns only; omits reported_neighbors)
+# Session Details
 @router.get("/sessions/{session_id}", response_model=AttendanceSessionDetailResponse)
 async def get_session_details(
     session_id: str,
@@ -3009,7 +2988,7 @@ async def get_session_details(
     db: AsyncSession = Depends(get_db),
     current_user: Optional[User] = Depends(get_optional_user),
 ):
-    # Require authentication in production
+    # Auth Guard — allows unauthenticated reads only in test mode
     if not current_user and not is_test_environment():
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required")
 
@@ -3028,10 +3007,6 @@ async def get_session_details(
             detail="You are not authorized to view this attendance session",
         )
 
-    # Ownership gate for non-students: TEACHER/STAFF/FACULTY/HOD callers may
-    # only read their own sessions (privileged auditors excepted). Without
-    # this, any authenticated instructor could read the full roster — names,
-    # roll numbers, statuses — of every other teacher's session.
     user_role = (current_user.role or "").upper() if current_user else ""
     if user_role not in ("STUDENT", ""):
         if session_obj.teacher_id != current_user.id and user_role not in ("DEVELOPER", "ADMIN"):
@@ -3040,7 +3015,7 @@ async def get_session_details(
                 detail="You are not authorized to view this attendance session",
             )
 
-    # Lazy trigger (Render/Neon safe): roster fetch / student poll may be the only wakeup.
+    # Lazy Transitions — drives overdue audit or lock on poll if scheduler lagged
     try:
         if await maybe_run_due_audit(session_obj, db):
             await db.refresh(session_obj)
@@ -3049,6 +3024,7 @@ async def get_session_details(
     except Exception as e:
         logger.warning("Lazy audit/lock trigger failed for session %s: %s", session_id, e)
 
+    # Record Query — avoids loading heavy neighbor JSON arrays
     rec_load = load_only(
         AttendanceRecord.id,
         AttendanceRecord.session_id,
@@ -3088,13 +3064,7 @@ async def get_session_details(
     await _populate_record_student_details(session_obj, db)
 
     _attach_wire_salt(session_obj)
-    # H5 gate material must not travel to student clients: the wire salt's
-    # purpose is proving physical presence via the teacher's BLE beacon. The
-    # student app derives the salt from the beacon packet only — it never
-    # reads this route for it — so blanking both salts here raises the cost
-    # of remote check-ins without breaking any client flow. (The gate remains
-    # weak against two in-room colluders sharing the salt out-of-band.)
-    user_role = (current_user.role or "").upper() if current_user else ""
+    # Salt Redaction — prevents students from reading beacon salts via poll API
     if user_role in ("STUDENT", ""):
         session_obj.session_salt = None
         session_obj.session_wire_salt = None
@@ -3106,7 +3076,7 @@ async def get_session_details(
     )
 
 
-# Return duplicate face pairs flagged during instructor session
+# Flagged Faces
 @router.get("/sessions/{session_id}/flagged-faces")
 async def get_flagged_faces(
     session_id: str,
@@ -3120,8 +3090,6 @@ async def get_flagged_faces(
     if session_obj.college_id is not None and session_obj.college_id != college.id:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Session belongs to another college")
 
-    # Owner gate (review §1.3.1): flagged pairs carry students' face crops —
-    # only the session's own teacher (or a privileged auditor) may view them.
     user_role = (current_user.role or "").upper()
     if session_obj.teacher_id != current_user.id and user_role not in ("DEVELOPER", "ADMIN"):
         raise HTTPException(
@@ -3139,7 +3107,7 @@ async def get_flagged_faces(
     }
 
 
-# Override attendance record status manually
+# Record Override
 @router.patch("/records/{record_id}/override", response_model=AttendanceRecordResponse)
 async def override_attendance_record(
     record_id: uuid.UUID,
@@ -3179,15 +3147,7 @@ async def override_attendance_record(
     if payload.remarks:
         record_obj.remarks = payload.remarks
 
-    # Deliberate chimp-gate exemption: the instructor's manual verdict is the
-    # trusted authority, so an override may set VERIFIED without a
-    # passing game_score (the schema whitelist at RecordOverrideRequest bounds
-    # what can be stamped). Counters are recomputed from durable rows (the
-    # helper flushes) so the dashboard reflects the override immediately.
-    # Self-heal poisoned or drifted templates when an instructor manually verifies
-    # an IDENTITY_MISMATCH_REVIEW student in person: clearing the stored refs puts
-    # the student back onto open-set duplicate-checked re-enrollment without ever
-    # ingesting a potentially suspect/low-quality flagged photo vector.
+    # Enrollment Reset — clears stale or poisoned enrollment when teacher overrides mismatch
     if (
         record_obj.pre_override_status == "IDENTITY_MISMATCH_REVIEW"
         and payload.status == "VERIFIED"
@@ -3206,7 +3166,7 @@ async def override_attendance_record(
     return record_obj
 
 
-# Explicitly reset a student's passive face enrollment so clean check-ins rebuild it
+# Reset Enrollment
 @router.post("/students/{student_id}/face-enrollment/reset")
 async def reset_student_face_enrollment(
     student_id: uuid.UUID,
@@ -3239,14 +3199,12 @@ async def reset_student_face_enrollment(
     }
 
 
-# Verify human face presence in diagnostic image
+# Face Check
 @router.post("/lab/face-check", response_model=FaceLabCheckResponse)
 async def lab_face_check(
     payload: FaceLabCheckRequest,
     current_user: User = Depends(require_teacher),
 ):
-    # Per-teacher budget: decode + cv2 inference is the heaviest CPU work in
-    # the app; the gate keeps a misbehaving client from pinning the worker.
     if not await face_lab_limiter.check(str(current_user.id)):
         raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail="Too many face lab requests; slow down")
     if len(payload.face_image_base64) > 5 * 1024 * 1024:
@@ -3262,13 +3220,11 @@ async def lab_face_check(
         )
         return FaceLabCheckResponse(has_face=has_face, remarks=remarks)
     except Exception as e:
-        # R5 (review §5 honesty): failures are server errors, not a pretend
-        # 200 carrying an error string in remarks.
         logger.error(f"[Face Lab] face-check failed: {e}")
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Face processing failed")
 
 
-# Compare two diagnostic face images
+# Face Compare
 @router.post("/lab/face-compare", response_model=FaceLabCompareResponse)
 async def lab_face_compare(
     payload: FaceLabCompareRequest,
@@ -3297,12 +3253,11 @@ async def lab_face_compare(
             remarks=remarks
         )
     except Exception as e:
-        # R5 (review §5 honesty): failures are server errors, not a pretend
-        # 200 carrying an error string in remarks.
         logger.error(f"[Face Lab] compare failed: {e}")
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Image comparison failed")
 
 
+# Engine Request
 class GraphEngineSwitchRequest(BaseModel):
     version: Optional[str] = Field(
         default=None,
@@ -3310,6 +3265,7 @@ class GraphEngineSwitchRequest(BaseModel):
     )
 
 
+# Engine Auth
 def _authorize_graph_engine_control(
     current_user: Optional[User],
     x_admin_key: Optional[str],
@@ -3335,6 +3291,7 @@ def _authorize_graph_engine_control(
     )
 
 
+# Engine Status
 def _graph_engine_status_payload() -> dict:
     return {
         "active_version": get_graph_engine_version(),
@@ -3344,6 +3301,7 @@ def _graph_engine_status_payload() -> dict:
     }
 
 
+# Get Engine
 @router.get("/graph-engine")
 async def get_active_graph_engine(
     current_user: Optional[User] = Depends(get_optional_user),
@@ -3353,13 +3311,13 @@ async def get_active_graph_engine(
     return _graph_engine_status_payload()
 
 
+# Switch Engine
 @router.put("/graph-engine")
 async def switch_active_graph_engine(
     payload: GraphEngineSwitchRequest,
     current_user: Optional[User] = Depends(get_optional_user),
     x_admin_key: Optional[str] = Header(default=None, alias="X-Admin-Key"),
 ):
-    """Hot-switch graph engine between '3.1' and '4.2' (single-worker backend-only toggle)."""
     _authorize_graph_engine_control(current_user, x_admin_key)
     try:
         active = set_graph_engine_version(payload.version)

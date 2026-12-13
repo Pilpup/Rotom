@@ -28,11 +28,13 @@ import org.junit.Test
 import retrofit2.Response
 import java.io.IOException
 
+// LibraryViewModel Tests
 @OptIn(ExperimentalCoroutinesApi::class)
 class LibraryViewModelTest {
 
     private val mainDispatcher = StandardTestDispatcher()
 
+    // Fake API
     private class FakeLibraryApiService(
         var failWithHttpCode: Int? = null,
         var failWithNetworkError: Boolean = false
@@ -76,6 +78,7 @@ class LibraryViewModelTest {
             Response.success(BookLookupResponse(title = "Lookup", author = "Author", isbn = isbn, category = "CS"))
     }
 
+    // Test Fixture
     @Before
     fun setUp() {
         Dispatchers.setMain(mainDispatcher)
@@ -98,6 +101,7 @@ class LibraryViewModelTest {
         Dispatchers.resetMain()
     }
 
+    // Counter Metrics
     @Test
     fun copyCounters_sumTotalAndAvailableCopiesAcrossCatalogue() {
         val vm = LibraryViewModel(apiProvider = { FakeLibraryApiService() }, autoLoad = false)
@@ -113,6 +117,7 @@ class LibraryViewModelTest {
         assertEquals(6, vm.availableCopiesCount)
     }
 
+    // Mutation Rollback
     @Test
     fun staffMutations_rollBackOnHttpRejectionButKeepOfflineFallback() = runTest(mainDispatcher) {
         val fakeApi = FakeLibraryApiService(failWithHttpCode = 403)
@@ -120,7 +125,6 @@ class LibraryViewModelTest {
         val initial = Book("b1", "Original Title", "Author", "9780000000001", "CS", totalCopies = 3, availableCopies = 3)
         LibraryCatalogStore.replaceAll(listOf(initial))
 
-        // HTTP 403 rejection rolls back edit, add, and remove
         vm.editBook(initial.copy(title = "Mutated Title", totalCopies = 7))
         advanceUntilIdle()
         assertEquals("Original Title", LibraryCatalogStore.books.single().title)
@@ -135,7 +139,6 @@ class LibraryViewModelTest {
         assertEquals(1, LibraryCatalogStore.books.size)
         assertEquals("b1", LibraryCatalogStore.books.single().id)
 
-        // Offline IOException preserves local optimistic change as fallback
         fakeApi.failWithHttpCode = null
         fakeApi.failWithNetworkError = true
         vm.addBook("Offline Book", "Author", "9780000000003", "CS", copies = 2)
@@ -143,6 +146,7 @@ class LibraryViewModelTest {
         assertEquals(2, LibraryCatalogStore.books.size)
     }
 
+    // Sample Seeding
     @Test
     fun seedSampleData_populatesSampleCatalogueAndClearEmptiesIt() {
         val vm = LibraryViewModel(apiProvider = { FakeLibraryApiService() }, autoLoad = false)

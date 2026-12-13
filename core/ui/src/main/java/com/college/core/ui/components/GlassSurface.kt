@@ -1,3 +1,4 @@
+// Glass Surface
 package com.college.core.ui.components
 
 import android.os.Build
@@ -72,7 +73,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-// Connected row position inside LazyColumn card islands so outer borders skip internal dividers.
+// Slice Edge — controls outer border continuity across grouped list items
 enum class GlassSliceEdge {
     STANDALONE,
     TOP,
@@ -80,17 +81,19 @@ enum class GlassSliceEdge {
     BOTTOM
 }
 
-// Enables borderless Apple Liquid Glass (ultra-soft specular bevel glints without hard frames).
+// Borderless Mode
 val LocalBorderlessGlass = staticCompositionLocalOf { true }
 
-// Retained for API compatibility with theme/callers.
+// Orb Reactive — kept for composition-local caller compatibility
 val LocalOrbReactiveGlass = staticCompositionLocalOf { true }
 
+// Card Origin
 private class GlassCardOrigin(
     var x: Float = 0f,
     var y: Float = 0f
 )
 
+// Slice Position
 fun connectedSliceEdge(index: Int, totalCount: Int): GlassSliceEdge = when {
     totalCount <= 1 -> GlassSliceEdge.STANDALONE
     index == 0 -> GlassSliceEdge.TOP
@@ -98,7 +101,7 @@ fun connectedSliceEdge(index: Int, totalCount: Int): GlassSliceEdge = when {
     else -> GlassSliceEdge.MIDDLE
 }
 
-// Palette-colored separator for glass islands. Reads cached palette color without string parsing.
+// Glass Divider — reads cached palette color without string parsing
 @Composable
 fun GlassDivider(modifier: Modifier = Modifier, thickness: Dp = 1.dp) {
     val colors = AppTheme.colors
@@ -111,8 +114,7 @@ fun GlassDivider(modifier: Modifier = Modifier, thickness: Dp = 1.dp) {
     )
 }
 
-// Vibrant accent color derived from the active profile palette, falling back
-// to the theme's primary purple when no profile photo is set.
+// Profile Accent
 @Composable
 fun profileAccentColor(): Color {
     val colors = AppTheme.colors
@@ -122,11 +124,11 @@ fun profileAccentColor(): Color {
     }
 }
 
+// Rim Cache
 private class SliceRimPathCache {
     private var lastW = -1f
     private var lastH = -1f
     private var lastEdge: GlassSliceEdge? = null
-    private var lastStroke = -1f
     private var lastRadius = -1f
     val path = Path()
 
@@ -142,7 +144,6 @@ private class SliceRimPathCache {
         lastW = w
         lastH = h
         lastEdge = sliceEdge
-        lastStroke = 0f
         lastRadius = cornerRadiusPx
         val r = cornerRadiusPx.coerceAtMost(minOf(w, h) * 0.5f)
         path.reset()
@@ -177,6 +178,7 @@ private class SliceRimPathCache {
     }
 }
 
+// Slice Stroke
 private fun DrawScope.drawSliceBevelStroke(
     sliceEdge: GlassSliceEdge,
     brush: Brush,
@@ -201,9 +203,7 @@ private fun DrawScope.drawSliceBevelStroke(
     }
 }
 
-// Cached Crystal Liquid Glass surface over the live root BackgroundEngine mesh.
-// Reproduces curved optical glass depth (5.2dp feathered bevel + corner catchlights + slice-continuous
-// side fade) with pure Compose drawWithCache geometry so HWUI caches every card with zero shader/blur work.
+// Glass Surface — draws cached bevel geometry or API 33+ cap shader over the root background mesh
 @Composable
 fun GlassSurface(
     modifier: Modifier = Modifier,
@@ -271,8 +271,7 @@ fun GlassSurface(
         }
     }
 
-    // Clear glass islands stay 100% transparent so root mesh & grain shine through unobstructed;
-    // frosted dialogs/menus keep a rich translucent panel veil for legibility.
+    // Panel Tint — keeps clear islands transparent over the mesh while frosting dialogs for legibility
     val frostedTint = remember(colors.isDark, nested, frosted, backdropBlur, useMesh) {
         when {
             backdropBlur -> if (colors.isDark) {
@@ -311,7 +310,7 @@ fun GlassSurface(
     } else {
         null
     }
-    // Lazy layer activation: untouched cards/list rows allocate zero graphicsLayer RenderNodes.
+    // Lazy Press Layer — avoids allocating graphicsLayer RenderNodes on idle cards
     val pressScaleActive = pressProgressState != null && (isPressed || pressProgressState.value > 0.001f)
 
     val unitSpotBrush = if (pressProgressState != null) {
@@ -426,7 +425,7 @@ fun GlassSurface(
 
                             if (usesShaderCap && capShader != null && radii != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                                 if (orbReactive && engine != null) {
-                                    // Subscribe to 16.5 Hz idle cadence (automatically paused during scroll).
+                                    // Idle Tick — drives 16.5 Hz orb-rim updates paused during scroll
                                     engine.orbRimTick
                                 }
                                 capShader.draw(
@@ -487,7 +486,7 @@ fun GlassSurface(
     }
 }
 
-// Reactive red ambient occlusion glow along the top screen edge while holding & dragging a card upward.
+// Danger Glow
 @Composable
 fun TopDangerAmbientOverlay(
     visible: Boolean,
@@ -545,6 +544,7 @@ fun TopDangerAmbientOverlay(
     )
 }
 
+// Motion Tokens
 internal val LiquidEaseOut = CubicBezierEasing(0.22f, 0.61f, 0.36f, 1.00f)
 
 val OneUiPressSpring = spring<Float>(
@@ -552,6 +552,7 @@ val OneUiPressSpring = spring<Float>(
     stiffness = 480f
 )
 
+// Press Latch — holds brief taps open so spring compression finishes visibly
 @Stable
 internal class LatchedPressState {
     var isPressed by mutableStateOf(false)
@@ -595,10 +596,7 @@ internal fun rememberLatchedPressWithPos(
     return state
 }
 
-/**
- * Latches brief taps open long enough (~100 ms) so quick presses still compress and
- * bounce with [OneUiPressSpring] instead of aborting within a couple of frames.
- */
+// Latched Press — holds brief taps open ~100 ms so spring compression does not abort early
 @Composable
 fun rememberLatchedPressedState(
     interactionSource: InteractionSource,
@@ -635,6 +633,7 @@ fun rememberLatchedPressedState(
     return latchedPressed
 }
 
+// Spring Clickable
 fun Modifier.oneUiSpringClickable(
     enabled: Boolean = true,
     pressScale: Float = 0.96f,
@@ -660,7 +659,7 @@ fun Modifier.oneUiSpringClickable(
         )
 }
 
-// Shared morph transition for Crystal glow button labels and loading states.
+// Button Transition
 fun <S> glassButtonTransition(): AnimatedContentTransitionScope<S>.() -> ContentTransform = {
     (fadeIn(tween(180, easing = LiquidEaseOut)) +
         scaleIn(initialScale = 0.90f, animationSpec = spring(dampingRatio = 0.72f, stiffness = 440f))) togetherWith
@@ -668,7 +667,7 @@ fun <S> glassButtonTransition(): AnimatedContentTransitionScope<S>.() -> Content
             scaleOut(targetScale = 0.94f, animationSpec = tween(140, easing = LiquidEaseOut)))
 }
 
-// Normal Crystal glass action button with subsurface inner glow and subtle outer halo (no film grain).
+// Glow Button
 @Composable
 fun GlassGlowButton(
     onClick: () -> Unit,
@@ -762,10 +761,7 @@ fun GlassGlowButton(
     }
 }
 
-/**
- * Draws the subtle Crystal Glass status tint wash and right-side subsurface radial bloom matching
- * My Attendance / My Applications status previews.
- */
+// Status Accent
 fun Modifier.glassStatusAccent(accent: Color): Modifier = drawWithCache {
     if (size.width <= 0f || size.height <= 0f) {
         return@drawWithCache onDrawBehind {}

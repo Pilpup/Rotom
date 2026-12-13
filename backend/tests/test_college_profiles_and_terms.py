@@ -1,3 +1,5 @@
+# Multi-College Tests
+
 from datetime import date, timedelta
 
 import pytest
@@ -11,6 +13,7 @@ from app.main import app
 from app.models.attendance import Base, EmailOTP
 
 
+# College Registration
 async def _register_with_college(
     client: AsyncClient,
     db_fac: async_sessionmaker[AsyncSession],
@@ -61,6 +64,7 @@ async def _register_with_college(
     return body["access_token"], body["user"]
 
 
+# Isolation & Lifecycle
 @pytest.mark.anyio
 async def test_multi_college_isolation_zero_conflicts_and_semester_lifecycle(tmp_path):
     test_engine = create_async_engine("sqlite+aiosqlite:///:memory:", echo=False)
@@ -68,6 +72,7 @@ async def test_multi_college_isolation_zero_conflicts_and_semester_lifecycle(tmp
         await conn.run_sync(Base.metadata.create_all)
     db_fac = async_sessionmaker(test_engine, class_=AsyncSession, expire_on_commit=False)
 
+    # DB Override
     async def override_get_db():
         async with db_fac() as s:
             yield s
@@ -81,10 +86,9 @@ async def test_multi_college_isolation_zero_conflicts_and_semester_lifecycle(tmp
         async with AsyncClient(transport=transport, base_url="http://test") as client:
             headers_admin = {"X-Admin-Key": settings.ADMIN_API_KEY}
 
-            # Unauthenticated or wrong admin key rejected
+            # Profile Import
             assert (await client.get("/api/v1/admin/colleges")).status_code == 403
 
-            # Import two distinct college profiles with custom passcodes, programs & roll rules
             pack_a = {
                 "college": {
                     "code": "ALPHA",
@@ -188,7 +192,7 @@ async def test_multi_college_isolation_zero_conflicts_and_semester_lifecycle(tmp
             assert imp_b.json()["courses_created"] == 1
             assert imp_b.json()["books_created"] == 1
 
-            # Public college catalog lists both with ETag support
+            # Public Catalog
             pub = await client.get("/api/v1/colleges/public")
             assert pub.status_code == 200
             codes = {c["code"] for c in pub.json()}
@@ -199,7 +203,7 @@ async def test_multi_college_isolation_zero_conflicts_and_semester_lifecycle(tmp
             )
             assert pub_304.status_code == 304
 
-            # Per-college faculty passcode isolation: ALPHA code rejected for BETA
+            # Registration Isolation — same email and roll number allowed across distinct colleges
             wrong_pass = await client.post(
                 "/api/v1/auth/register",
                 json={
@@ -215,7 +219,6 @@ async def test_multi_college_isolation_zero_conflicts_and_semester_lifecycle(tmp
             )
             assert wrong_pass.status_code == 403
 
-            # Register same email & roll number in BOTH ALPHA and BETA -> zero conflict!
             tok_t_a, user_t_a = await _register_with_college(
                 client,
                 db_fac,
@@ -266,7 +269,7 @@ async def test_multi_college_isolation_zero_conflicts_and_semester_lifecycle(tmp
                 semester=1,
             )
 
-            # Courses & Library strictly isolated per college (same course_code CS101, same ISBN)
+            # Tenant Isolation
             c_a = await client.get("/api/v1/attendance/courses", headers={"Authorization": f"Bearer {tok_t_a}"})
             c_b = await client.get("/api/v1/attendance/courses", headers={"Authorization": f"Bearer {tok_t_b}"})
             assert [c["course_name"] for c in c_a.json()] == ["Alpha Intro CS"]
@@ -277,7 +280,6 @@ async def test_multi_college_isolation_zero_conflicts_and_semester_lifecycle(tmp
             assert [b["title"] for b in b_a.json()] == ["Alpha Handbook"]
             assert [b["title"] for b in b_b.json()] == ["Beta Handbook"]
 
-            # Create attendance session in ALPHA & mark Student Alpha VERIFIED manually
             course_a_id = c_a.json()[0]["id"]
             sess_a = await client.post(
                 "/api/v1/attendance/sessions/manual",
@@ -292,14 +294,12 @@ async def test_multi_college_isolation_zero_conflicts_and_semester_lifecycle(tmp
             assert sess_a.status_code == 201, sess_a.text
             sess_a_id = sess_a.json()["id"]
 
-            # BETA user cannot view ALPHA session
             cross_sess = await client.get(
                 f"/api/v1/attendance/sessions/{sess_a_id}",
                 headers={"Authorization": f"Bearer {tok_t_b}"},
             )
             assert cross_sess.status_code in (403, 404)
 
-            # Submit leave application in ALPHA
             today = date.today()
             lv_a = await client.post(
                 "/api/v1/leave/applications",
@@ -312,7 +312,7 @@ async def test_multi_college_isolation_zero_conflicts_and_semester_lifecycle(tmp
             )
             assert lv_a.status_code == 201, lv_a.text
 
-            # ---- END SEMESTER for ALPHA only ----
+            # Semester Pause — read views remain accessible after ending term
             end_a = await client.post(
                 "/api/v1/admin/colleges/ALPHA/semester/end",
                 headers=headers_admin,
@@ -326,12 +326,10 @@ async def test_multi_college_isolation_zero_conflicts_and_semester_lifecycle(tmp
             assert ended_body["ended_term"]["archive_summary"]["total_sessions"] == 1
             assert ended_body["ended_term"]["archive_summary"]["total_leave_applications"] == 1
 
-            # During ALPHA pause: user profile reflects PAUSED
             me_paused = await client.get("/api/v1/auth/me", headers={"Authorization": f"Bearer {tok_s_a}"})
             assert me_paused.json()["semester_status"] == "PAUSED"
             assert me_paused.json()["active_term_id"] is None
 
-            # While paused (before new semester starts), read views keep showing ended-semester data
             paused_hm = await client.get("/api/v1/attendance/student/heatmap", headers={"Authorization": f"Bearer {tok_s_a}"})
             assert paused_hm.status_code == 200
             assert paused_hm.json()["summary"]["total_sessions"] == 1
@@ -347,7 +345,7 @@ async def test_multi_college_isolation_zero_conflicts_and_semester_lifecycle(tmp
             paused_courses = await client.get("/api/v1/attendance/courses", headers={"Authorization": f"Bearer {tok_t_a}"})
             assert [c["course_name"] for c in paused_courses.json()] == ["Alpha Intro CS"]
 
-            # Attendance & Leave writes PAUSE (409) in ALPHA
+            # Pause Guards — attendance and leave writes reject with 409 while library stays open
             paused_sess = await client.post(
                 "/api/v1/attendance/sessions",
                 headers={"Authorization": f"Bearer {tok_t_a}"},
@@ -365,7 +363,6 @@ async def test_multi_college_isolation_zero_conflicts_and_semester_lifecycle(tmp
             )
             assert paused_leave.status_code == 409
 
-            # Library STAYS OPEN in ALPHA during pause!
             book_a_id = b_a.json()[0]["id"]
             res_during_pause = await client.post(
                 f"/api/v1/library/books/{book_a_id}/reserve",
@@ -374,7 +371,7 @@ async def test_multi_college_isolation_zero_conflicts_and_semester_lifecycle(tmp
             assert res_during_pause.status_code == 200
             assert res_during_pause.json()["available_copies"] == 1
 
-            # BETA college is completely unaffected!
+            # Cross-Tenant Independence
             me_beta = await client.get("/api/v1/auth/me", headers={"Authorization": f"Bearer {tok_t_b}"})
             assert me_beta.json()["semester_status"] == "ACTIVE"
             sess_b = await client.post(
@@ -390,7 +387,7 @@ async def test_multi_college_isolation_zero_conflicts_and_semester_lifecycle(tmp
             )
             assert sess_b.status_code == 201
 
-            # ---- START NEW SEMESTER for ALPHA with promote_students + carry_courses ----
+            # Semester Rollover
             start_a = await client.post(
                 "/api/v1/admin/colleges/ALPHA/semester/start",
                 headers=headers_admin,
@@ -407,7 +404,7 @@ async def test_multi_college_isolation_zero_conflicts_and_semester_lifecycle(tmp
             assert started_body["students_promoted"] == 1
             assert started_body["courses_carried"] == 1
 
-            # Fresh semester: old sessions & old leaves are NOT mixed into active endpoints!
+            # Rollover Reset
             fresh_hist = await client.get("/api/v1/attendance/sessions/history", headers={"Authorization": f"Bearer {tok_t_a}"})
             assert fresh_hist.status_code == 200
             assert fresh_hist.json() == []
@@ -422,11 +419,10 @@ async def test_multi_college_isolation_zero_conflicts_and_semester_lifecycle(tmp
             )
             assert fresh_students.status_code == 200
             assert fresh_students.json()[0]["total_sessions"] == 0
-            # Library persisted across semester rollover (still holds reserved book copy count 1)
             books_after = await client.get("/api/v1/library/books", headers={"Authorization": f"Bearer {tok_s_a}"})
             assert books_after.json()[0]["available_copies"] == 1
 
-            # Past Semesters feature: list terms + read archive + export CSV
+            # Term Archives
             terms_res = await client.get("/api/v1/terms", headers={"Authorization": f"Bearer {tok_s_a}"})
             assert terms_res.status_code == 200
             assert [t["code"] for t in terms_res.json()] == ["2027-EVEN", "2026-ODD"]
@@ -450,7 +446,6 @@ async def test_multi_college_isolation_zero_conflicts_and_semester_lifecycle(tmp
             assert "Alpha Intro CS" in csv_res.text
             assert "Family event in Alpha" in csv_res.text
 
-            # Cross-college archive isolation: BETA user cannot view ALPHA's term archive
             cross_arch = await client.get(
                 f"/api/v1/terms/{term1_id}/archive",
                 headers={"Authorization": f"Bearer {tok_s_b}"},

@@ -1,3 +1,5 @@
+// Session Manager
+
 package com.college.core.network
 
 import android.content.Context
@@ -8,7 +10,6 @@ import androidx.security.crypto.MasterKey
 import com.college.core.model.Role
 import com.college.core.model.SessionState
 import com.college.core.model.User
-import com.google.gson.Gson
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -42,31 +43,22 @@ class SessionManager {
     val currentUser: User?
         get() = (_state.value as? SessionState.Authenticated)?.user
 
-    // DEVELOPER-ONLY acting-role preview. When set, `currentUser` reports the
-    // real account wearing the acting role; server authorization is untouched
-    // (the token's account keeps its own server-side checks). Purely a local
-    // lens for previewing student/teacher/staff app flows end to end.
-    //
-    // R8 (review §3.3): both the lens and the unmasked account are StateFlows
-    // now — they used to be plain getters, and `realUser` even re-parsed the
-    // user JSON from prefs with Gson on EVERY read. HomeScreen reads both
-    // during composition: stale-prone UI plus a per-frame deserialization
-    // cost. Compose now collects them like the main session state.
+    // Acting Role — local developer preview lens exposed as StateFlow; server authorization stays unchanged
     private val _actingRole = MutableStateFlow<Role?>(null)
     val actingRole: StateFlow<Role?> = _actingRole.asStateFlow()
 
+    // Real User — unmasked backend account exposed as StateFlow to avoid per-read JSON parsing
     private val _realUser = MutableStateFlow<User?>(null)
-
-    // The signed-in account as the backend returned it, unmasked by any acting role
     val realUser: StateFlow<User?> = _realUser.asStateFlow()
 
-    // Applies the acting-role lens: masks only the roles, keeping identity fields
+    // Acting Lens
     private fun applyActingLens(real: User): User {
         val acting = _actingRole.value
         if (acting == null || real.roles.contains(acting)) return real
         return real.copy(roles = setOf(acting))
     }
 
+    // Role Switch
     fun setActingRole(role: Role?) {
         _actingRole.value = role
         prefs?.edit()?.putString(KEY_ACTING_ROLE, role?.name)?.apply()
@@ -78,6 +70,7 @@ class SessionManager {
         )
     }
 
+    // Async Init
     fun initAsync(context: Context) {
         if (initialized) return
         val appContext = context.applicationContext
@@ -86,6 +79,7 @@ class SessionManager {
         }
     }
 
+    // Session Init
     fun init(context: Context) {
         if (initialized) return
         synchronized(initLock) {
@@ -101,6 +95,7 @@ class SessionManager {
         }
     }
 
+    // Encrypted Prefs — fails closed to RAM-only session on Keystore error and wipes legacy plaintext
     private fun createEncryptedPreferences(context: Context): SharedPreferences? {
         return try {
             val masterKey = MasterKey.Builder(context)
@@ -114,32 +109,23 @@ class SessionManager {
                 EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
             )
         } catch (e: Exception) {
-            // R8 (review §1.7.2): the old branch silently routed JWTs and user
-            // records into a PLAINTEXT prefs file on any Keystore failure
-            // (corrupt vendor keystore, OS upgrade). Fail closed instead:
-            // no persistent store this process — every write/read path is
-            // already null-safe, so the session stays RAM-only until process
-            // death and the user signs in again next launch. Any plaintext
-            // data an older (vulnerable) build left behind is wiped here.
             Log.w(TAG, "Keystore unavailable (${e.message}) — session is memory-only for this process; sign in again next launch")
             try {
                 context.getSharedPreferences(FALLBACK_PREFS_NAME, Context.MODE_PRIVATE)
                     .edit().clear().apply()
             } catch (_: Exception) {
-                // Nothing further we can do; the plaintext file may not exist
             }
             null
         }
     }
 
+    // Session Restore
     private fun restoreSession() {
         val sp = prefs ?: return
         val token = sp.getString(KEY_TOKEN, null)
         val userJson = sp.getString(KEY_USER, null)
         if (!token.isNullOrBlank() && !userJson.isNullOrBlank()) {
-            // A restored JWT with a passed exp must not silently authenticate
-            // the process — the 401 interceptor only fires on the first API
-            // call, so expiry is checked eagerly here.
+            // Eager Expiry — checks JWT exp on restore before any API call fires 401
             if (isJwtExpired(token)) {
                 sp.edit().clear().apply()
                 return
@@ -147,8 +133,7 @@ class SessionManager {
             try {
                 val user = gson.fromJson(userJson, User::class.java)
                 if (user != null && user.id.isNotBlank()) {
-                    // Acting-role lens survives process death for continuity; a
-                    // fresh login always starts unmasked (startSession clears it)
+                    // Lens Restore — preserves acting role across process death until next login
                     _realUser.value = user
                     _actingRole.value = sp.getString(KEY_ACTING_ROLE, null)
                         ?.let { name -> Role.entries.firstOrNull { it.name == name } }
@@ -162,9 +147,7 @@ class SessionManager {
         }
     }
 
-    // Decodes the JWT exp claim (unix seconds). Opaque tokens (no dots) have
-    // no exp to check — treated as unexpired here; the 401 interceptor is
-    // their expiry path.
+    // JWT Expiry — checks exp claim; opaque tokens rely on 401 interceptor
     private fun isJwtExpired(token: String, nowMs: Long = System.currentTimeMillis()): Boolean {
         val parts = token.split(".")
         if (parts.size < 2) return false
@@ -182,12 +165,12 @@ class SessionManager {
         }
     }
 
+    // Session Start — evicts cache on account switch and resets acting-role lens
     fun startSession(user: User, token: String) {
         val previousUid = currentUser?.id
         if (previousUid != null && previousUid != user.id) {
             NetworkClient.evictCacheAsync()
         }
-        // Fresh login always presents the real role; clear any leftover acting mask
         _realUser.value = user
         _actingRole.value = null
         _state.value = SessionState.Authenticated(user = user, token = token)
@@ -198,8 +181,7 @@ class SessionManager {
             ?.apply()
     }
 
-    // Refreshes the stored user after a profile mutation without touching the
-    // token. The acting-role lens stays intact for developer previews.
+    // Profile Refresh — updates stored user while keeping token and acting-role lens
     fun updateUser(user: User) {
         val token = activeToken ?: return
         _realUser.value = user
@@ -207,6 +189,7 @@ class SessionManager {
         prefs?.edit()?.putString(KEY_USER, gson.toJson(user))?.apply()
     }
 
+    // Session End
     fun endSession() {
         _realUser.value = null
         _actingRole.value = null
@@ -216,12 +199,11 @@ class SessionManager {
         DeviceCacheStore.default.clearAllAsync()
     }
 
+    // Session Constants
     companion object {
         private const val SECURE_PREFS_NAME = "college_auth_secure_prefs"
 
-        // R8 (review §1.7.2): no longer usable as a credential store — the
-        // constant survives solely as the wipe target for plaintext data left
-        // by older builds.
+        // Legacy Prefs — kept solely as wipe target for older plaintext credentials
         private const val FALLBACK_PREFS_NAME = "college_auth_fallback_prefs"
         private const val KEY_TOKEN = "auth_session_token"
         private const val KEY_USER = "auth_session_user_json"

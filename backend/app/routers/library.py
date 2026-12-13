@@ -1,19 +1,21 @@
+# Library Router
+
 from __future__ import annotations
 
 import uuid
 from typing import List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
-from app.core.http_cache import conditional_json_response
 from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.college import get_college_for_user
+from app.core.http_cache import conditional_json_response
 from app.core.security import get_current_user, require_staff_or_dev
 from app.database import get_db
-from app.models.library import Book, BookReservation
 from app.models.attendance import User
+from app.models.library import Book, BookReservation
 from app.schemas.library import (
     BookCreateRequest,
     BookLookupResponse,
@@ -26,20 +28,17 @@ from app.services.book_lookup import lookup_book_by_isbn
 router = APIRouter(prefix="/library", tags=["Library"])
 
 
-# Normalize ISBN: delegates to the strict normalizer in book_lookup (strips
-# every non-[0-9X] char and uppercases). The old hyphen-only strip here let
-# "978 013 3594 140" store verbatim — duplicate rows and lookup misses against
-# the same ISBN typed differently.
+# ISBN Normalizer
 def _normalize_isbn(raw: str) -> str:
     return _strict_normalize_isbn(raw)
 
 
-# Normalize category string to uppercase
+# Category Normalizer
 def _normalize_category(raw: str) -> str:
     return raw.strip().upper()
 
 
-# List books in catalogue with optional search, category filter, and pagination
+# List Books
 @router.get("/books", response_model=List[BookResponse])
 async def list_books(
     request: Request,
@@ -53,7 +52,7 @@ async def list_books(
     college = await get_college_for_user(db, current_user)
     query = select(Book).where(Book.college_id == college.id)
 
-    # Filter by search keyword matching title, author, or ISBN
+    # Search Filter
     if search and search.strip():
         pattern = f"%{search.strip()}%"
         query = query.where(
@@ -64,13 +63,11 @@ async def list_books(
             )
         )
 
-    # Filter by category
     if category and category.strip():
         query = query.where(func.lower(Book.category) == category.strip().lower())
 
     query = query.order_by(Book.created_at.desc(), Book.title.asc())
 
-    # Apply pagination offset and limit if provided
     if offset is not None:
         query = query.offset(offset)
     if limit is not None:
@@ -84,7 +81,7 @@ async def list_books(
     )
 
 
-# Look up book details by ISBN from local catalogue or external APIs
+# Lookup ISBN
 @router.get("/books/lookup/{isbn}", response_model=BookLookupResponse)
 async def lookup_book(
     isbn: str,
@@ -94,7 +91,7 @@ async def lookup_book(
     college = await get_college_for_user(db, current_user)
     clean_isbn = _normalize_isbn(isbn)
 
-    # Check local catalogue for this college first
+    # Local Cache — checks college catalogue before calling external ISBN APIs
     existing = await db.execute(
         select(Book).where(Book.college_id == college.id, Book.isbn == clean_isbn)
     )
@@ -112,7 +109,6 @@ async def lookup_book(
             source="Local Catalogue",
         )
 
-    # Query external book metadata providers
     lookup_result = await lookup_book_by_isbn(clean_isbn)
     if not lookup_result:
         raise HTTPException(
@@ -123,7 +119,7 @@ async def lookup_book(
     return lookup_result
 
 
-# Add new book to library inventory
+# Add Book
 @router.post("/books", response_model=BookResponse, status_code=status.HTTP_201_CREATED)
 async def add_book(
     payload: BookCreateRequest,
@@ -134,7 +130,6 @@ async def add_book(
     normalized_isbn = _normalize_isbn(payload.isbn)
     normalized_category = _normalize_category(payload.category)
 
-    # Initialize book with all copies available on shelf
     new_book = Book(
         college_id=college.id,
         title=payload.title.strip(),
@@ -149,7 +144,7 @@ async def add_book(
         table_of_contents=payload.table_of_contents.strip() if payload.table_of_contents and payload.table_of_contents.strip() else None,
     )
 
-    # Verify ISBN uniqueness within this college before insert
+    # Duplicate Check — pre-checks ISBN per college before handling IntegrityError race
     existing = await db.execute(
         select(Book).where(Book.college_id == college.id, Book.isbn == normalized_isbn)
     )
@@ -172,7 +167,7 @@ async def add_book(
     return new_book
 
 
-# Update book details and inventory counts
+# Update Book
 @router.put("/books/{book_id}", response_model=BookResponse)
 async def update_book(
     book_id: uuid.UUID,
@@ -188,7 +183,7 @@ async def update_book(
     if not book:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Book not found")
 
-    # Validate updated ISBN uniqueness within this college
+    # ISBN Check
     updates = payload.model_dump(exclude_unset=True)
     if "isbn" in updates and updates["isbn"] is not None:
         normalized = _normalize_isbn(updates["isbn"])
@@ -212,7 +207,7 @@ async def update_book(
     for field, value in updates.items():
         setattr(book, field, value)
 
-    # Ensure available copies do not exceed total inventory
+    # Inventory Guard
     if book.available_copies > book.total_copies:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
@@ -231,7 +226,7 @@ async def update_book(
     return book
 
 
-# Delete book from library catalogue
+# Delete Book
 @router.delete("/books/{book_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_book(
     book_id: uuid.UUID,
@@ -248,17 +243,13 @@ async def delete_book(
 
     await db.delete(book)
     await db.commit()
-    return None
 
 
-# Hoarding guardrail (review §1.3.2): a single account must not tie up the
-# catalog. Counts this account's ACTIVE holds only; best-effort under
-# concurrency — inventory truth lives on the locked Book row, this cap just
-# prevents one user from mass-holding every title.
+# Reservation Limit — max simultaneous active holds per user
 MAX_ACTIVE_RESERVATIONS_PER_USER = 3
 
 
-# Reserve a copy of a book with row-level locking
+# Reserve Book
 @router.post("/books/{book_id}/reserve", response_model=BookResponse)
 async def reserve_book(
     book_id: uuid.UUID,
@@ -266,7 +257,7 @@ async def reserve_book(
     current_user: User = Depends(get_current_user),
 ):
     college = await get_college_for_user(db, current_user)
-    # Lock row to prevent concurrent over-reservation
+    # Row Lock — FOR UPDATE serializes concurrent holds against available_copies
     result = await db.execute(
         select(Book).where(Book.id == book_id, Book.college_id == college.id).with_for_update()
     )
@@ -287,7 +278,7 @@ async def reserve_book(
             detail="You already have an active reservation for this book",
         )
 
-    # Per-user hoarding guard (review §1.3.2): count this account's ACTIVE holds
+    # Quota & Stock
     active_hold_count = (
         await db.execute(
             select(func.count())
@@ -307,14 +298,12 @@ async def reserve_book(
             ),
         )
 
-    # Check copy availability
     if book.available_copies <= 0:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="No copies available: this title is fully checked out",
         )
 
-    # Decrement available count and save reservation
     book.available_copies -= 1
     db.add(
         BookReservation(
@@ -329,7 +318,7 @@ async def reserve_book(
     return book
 
 
-# Cancel active book reservation and restore available copy count
+# Cancel Reservation
 @router.post("/reservations/{reservation_id}/cancel", response_model=BookResponse)
 async def cancel_reservation(
     reservation_id: uuid.UUID,
@@ -349,17 +338,15 @@ async def cancel_reservation(
     if not reservation:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Reservation not found")
 
-    # Status re-checked under the row lock: a concurrent double-cancel blocks
-    # here until the first transaction commits, then sees CANCELLED -> 400
-    # instead of restoring a phantom available copy.
+    # Auth Check
     if reservation.status != "ACTIVE":
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Reservation is not active")
 
-    # Authorize cancellation by owner or library staff
     user_role = (current_user.role or "").upper()
     if reservation.user_id != current_user.id and user_role not in ("STAFF", "DEVELOPER", "ADMIN"):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Cannot cancel another user's reservation")
 
+    # Restore Stock — FOR UPDATE on book row clamps available_copies to total_copies
     book_res = await db.execute(select(Book).where(Book.id == reservation.book_id).with_for_update())
     book = book_res.scalars().first()
     if book:

@@ -1,3 +1,5 @@
+// Session State
+
 package com.college.core.model
 
 sealed interface SessionState {

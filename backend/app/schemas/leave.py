@@ -1,3 +1,5 @@
+# Leave Schemas
+
 import base64
 import binascii
 import os
@@ -8,14 +10,10 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator, model_validator
 
-# Hard cap so a stray submit can't create a semester-long range by accident
+# Leave Limits
 MAX_LEAVE_SPAN_DAYS = 90
-
-# Applicant remark limits (the form shows a live counter against these)
 MIN_REASON_LENGTH = 3
 MAX_REASON_LENGTH = 1000
-
-# Strictly under 1 MB (< 1_000_000 bytes) so attachments never bloat Postgres.
 MAX_LEAVE_ATTACHMENT_BYTES = 1_000_000
 
 _EXT_FOR_MIME = {
@@ -26,6 +24,7 @@ _EXT_FOR_MIME = {
 }
 
 
+# Magic Sniffing — validates file type from header bytes instead of trusting client MIME
 def _sniff_attachment_mime(raw: bytes) -> Optional[str]:
     if raw.startswith(b"%PDF-"):
         return "application/pdf"
@@ -38,21 +37,19 @@ def _sniff_attachment_mime(raw: bytes) -> Optional[str]:
     return None
 
 
+# Filename Sanitizer — strips path segments and forces extension matching sniffed MIME
 def _sanitize_attachment_filename(raw_name: Optional[str], mime: str) -> str:
     base = os.path.basename((raw_name or "").replace("\\", "/")).strip()
     cleaned = re.sub(r"[^A-Za-z0-9._-]", "_", base).strip("._")
     ext = _EXT_FOR_MIME[mime]
     if not cleaned:
         return f"attachment.{ext}"
-    stem, _, _old_ext = cleaned.partition(".")
+    stem = cleaned.partition(".")[0]
     safe_stem = (stem or "attachment")[:80]
     return f"{safe_stem}.{ext}"
 
 
-# Student request to apply for leave: explicit selected dates (or legacy From/To range),
-# written reason, and optional <1MB image/PDF attachment.
-# `applicant_reason` is the v2 contract name; `reason` stays accepted for
-# compatibility with older clients.
+# Leave Create
 class LeaveCreateRequest(BaseModel):
     from_date: Optional[date] = None
     to_date: Optional[date] = None
@@ -67,7 +64,7 @@ class LeaveCreateRequest(BaseModel):
     _canonical_mime: Optional[str] = PrivateAttr(default=None)
     _safe_filename: Optional[str] = PrivateAttr(default=None)
 
-    # Strips surrounding whitespace from whichever reason field was used
+    # Reason Trimmer
     @field_validator("applicant_reason", "reason", mode="before")
     @classmethod
     def clean_reason(cls, v):
@@ -75,11 +72,10 @@ class LeaveCreateRequest(BaseModel):
             return v.strip()
         return v
 
-    # Dates & range must be well-formed, bounded, have a valid reason, and any
-    # attachment must decode cleanly under 1 MB with verified image/PDF magic bytes.
+    # Request Validator
     @model_validator(mode="after")
     def validate_request(self):
-        # Effective reason: v2 field wins, legacy field is the fallback
+        # Reason Check
         reason = self.applicant_reason or self.reason
         if not reason or len(reason) < MIN_REASON_LENGTH:
             raise ValueError(
@@ -87,6 +83,7 @@ class LeaveCreateRequest(BaseModel):
             )
         self.applicant_reason = reason
 
+        # Date Bounds
         if self.selected_dates:
             unique_dates = sorted(set(self.selected_dates))
             self.selected_dates = unique_dates
@@ -102,6 +99,7 @@ class LeaveCreateRequest(BaseModel):
         if span_days > MAX_LEAVE_SPAN_DAYS:
             raise ValueError(f"Leave span cannot exceed {MAX_LEAVE_SPAN_DAYS} days")
 
+        # Attachment Decode — enforces size cap and magic-byte verification before storage
         if self.attachment_base64 is not None and self.attachment_base64.strip():
             payload_str = self.attachment_base64.strip()
             if payload_str.startswith("data:") and "," in payload_str:
@@ -123,13 +121,12 @@ class LeaveCreateRequest(BaseModel):
         return self
 
 
-# HOD verdict on a pending application. Feedback is OPTIONAL when approving,
-# MANDATORY when rejecting — the applicant must be able to read why.
+# Leave Review
 class LeaveReviewRequest(BaseModel):
     decision: Literal["APPROVED", "REJECTED"]
     comment: Optional[str] = Field(default=None, max_length=500)
 
-    # Strips surrounding whitespace from the optional review comment
+    # Comment Normalizer
     @field_validator("comment", mode="before")
     @classmethod
     def clean_comment(cls, v: Optional[str]) -> Optional[str]:
@@ -138,6 +135,7 @@ class LeaveReviewRequest(BaseModel):
             return stripped or None
         return v
 
+    # Rejection Guard — ensures students receive feedback when leave is denied
     @model_validator(mode="after")
     def require_feedback_on_rejection(self):
         if self.decision == "REJECTED" and not self.comment:
@@ -145,14 +143,11 @@ class LeaveReviewRequest(BaseModel):
         return self
 
 
-# One leave application as seen by students and the HOD.
-# v2 contract names (user_id / applicant_reason / reviewer_feedback) are
-# surfaced alongside the legacy keys for compatibility.
+# Leave Response
 class LeaveApplicationResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: UUID
-    # v2 contract name — same value as student_id
     user_id: Optional[UUID] = None
     student_id: UUID
     student_name: Optional[str] = None
@@ -163,7 +158,6 @@ class LeaveApplicationResponse(BaseModel):
     from_date: date
     to_date: date
     selected_dates: Optional[List[str]] = None
-    # v2 contract name — same value as reason
     applicant_reason: Optional[str] = None
     reason: str
     attachment_url: Optional[str] = None
@@ -171,11 +165,9 @@ class LeaveApplicationResponse(BaseModel):
     attachment_mime: Optional[str] = None
     attachment_size: Optional[int] = None
     status: str
-    # v2 contract name — same value as review_comment
     reviewer_feedback: Optional[str] = None
     review_comment: Optional[str] = None
     reviewer_name: Optional[str] = None
     reviewed_at: Optional[datetime] = None
     created_at: Optional[datetime] = None
-    # True only for the department HOD viewing the queue
     can_review: bool = False

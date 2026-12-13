@@ -1,6 +1,8 @@
-import uuid
+# College Models
+
 from datetime import datetime, timezone
 from typing import Optional
+import uuid
 
 from sqlalchemy import Boolean, CheckConstraint, DateTime, ForeignKey, Index, Integer, JSON, String, UniqueConstraint, text
 from sqlalchemy.dialects.postgresql import JSONB, UUID
@@ -9,9 +11,8 @@ from sqlalchemy.orm import Mapped, mapped_column
 from app.models.attendance import Base
 
 
+# College Model
 class College(Base):
-    """Tenant college profile storing academic structure and semester state."""
-
     __tablename__ = "colleges"
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
@@ -45,9 +46,8 @@ class College(Base):
     )
 
 
+# Academic Term — partial unique index enforces at most one active term per college
 class AcademicTerm(Base):
-    """Per-college semester cycle isolating attendance, courses, and leaves."""
-
     __tablename__ = "academic_terms"
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)

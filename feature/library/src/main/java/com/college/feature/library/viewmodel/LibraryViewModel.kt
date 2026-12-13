@@ -25,14 +25,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.UUID
 
-/**
- * Single in-memory catalogue state — an object so the dashboard card can show
- * LIVE counts without owning a ViewModel. [LibraryViewModel] is the only
- * writer; seedSample()/clearCache() are restricted to developers via it.
- */
+// Catalog Store — singleton so dashboard card reads live counts without a ViewModel
 object LibraryCatalogStore {
 
-    /** Realistic college titles seeded when a developer triggers sample seeding. */
     private val sampleCatalogue = listOf(
         Book(
             id = "sample-1",
@@ -66,37 +61,27 @@ object LibraryCatalogStore {
         )
     )
 
-    /** Starts empty until cached/remote catalogue hydrates. */
     val books = mutableStateListOf<Book>()
 
+    // Seed Catalogue
     fun seedSample() {
         books.clear()
         books.addAll(sampleCatalogue)
     }
 
+    // Clear Cache
     fun clearCache() {
         books.clear()
     }
 
-    /** Replaces the store with server truth (called after a successful cloud fetch). */
+    // Replace All
     fun replaceAll(remote: List<Book>) {
         books.clear()
         books.addAll(remote.distinctBy { it.id })
     }
 }
 
-/**
- * Library Explorer engine (Phase 3):
- *
- *  - Reads the active user from SessionManager.default for ALL role gates —
- *    students get browsing/reserving, staff get inventory CRUD, developers
- *    additionally get catalogue seeding/maintenance.
- *  - Search & filter state drives the catalogue tab.
- *  - The backend /api/v1/library routes are not deployed yet: every
- *    mutation is applied to the in-memory catalogue first (offline mock
- *    fallback by design), then a best-effort cloud sync is attempted through
- *    LibraryApiClient; a notice surfaces when cloud is unreachable.
- */
+// Library ViewModel — applies optimistic local updates first and syncs best-effort to backend
 class LibraryViewModel internal constructor(
     private val apiProvider: () -> LibraryApiService = { LibraryApiClient.service },
     private val autoLoad: Boolean = true,
@@ -109,12 +94,11 @@ class LibraryViewModel internal constructor(
         ioDispatcher = Dispatchers.IO
     )
 
-    // ---- Search & filter state ------------------------------------------
+    // Filter State
     var searchQuery by mutableStateOf("")
-    var selectedCategory by mutableStateOf<String?>(null) // null = "All"
+    var selectedCategory by mutableStateOf<String?>(null)
     var onlyAvailable by mutableStateOf(false)
 
-    /** Set when a cloud sync fails; null while the view reflects reality. */
     var cloudStatusMessage by mutableStateOf<String?>(null)
         private set
 
@@ -123,19 +107,17 @@ class LibraryViewModel internal constructor(
 
     private var lastLoadedScope: String? = null
 
-    // ---- Role gates (from the shared session, not injected props) --------
+    // Role Gates — derived from SessionManager rather than injected props
     private val currentUser
         get() = SessionManager.default.currentUser
 
-    /** STAFF & DEVELOPER: inventory CRUD in catalogue & inventory tabs. */
     val canUseStaffTools: Boolean
         get() = currentUser?.canAccessStaffTools() == true
 
-    /** DEVELOPER only: the distinct maintenance tier. */
     val isDeveloper: Boolean
         get() = currentUser?.isDeveloper() == true
 
-    // ---- Diagnostics (used by the dashboard card & dev tab) --------------
+    // Catalog Metrics
     val catalogueSize: Int by derivedStateOf { LibraryCatalogStore.books.size }
     val availableCount: Int by derivedStateOf { LibraryCatalogStore.books.count { it.isAvailable } }
     val totalCopiesCount: Int by derivedStateOf { LibraryCatalogStore.books.sumOf { it.totalCopies } }
@@ -157,14 +139,12 @@ class LibraryViewModel internal constructor(
         }
     }
 
-    // ---- Ordinary member actions ----------------------------------------
-
-    /** Active in-flight book reservations, to prevent duplicate clicks and show loading feedback. */
+    // Member Reservations
     val inFlightReservations = mutableStateListOf<String>()
 
     fun isReserving(bookId: String): Boolean = inFlightReservations.contains(bookId)
 
-    /** Any signed-in member can reserve an available copy. */
+    // Reserve Book — optimistic decrement rolled back on any failure
     fun reserveBook(bookId: String) {
         if (inFlightReservations.contains(bookId)) return
         val index = LibraryCatalogStore.books.indexOfFirst { it.id == bookId }
@@ -173,12 +153,10 @@ class LibraryViewModel internal constructor(
         if (!book.isAvailable) return
 
         inFlightReservations.add(bookId)
-        // Optimistic local decrement
         LibraryCatalogStore.books[index] = book.copy(availableCopies = book.availableCopies - 1)
 
         syncAfterMutation(
             onFailure = { _ ->
-                // Roll back optimistic decrement on any failure, including transport/offline errors.
                 val idx = LibraryCatalogStore.books.indexOfFirst { it.id == bookId }
                 if (idx != -1) {
                     val curr = LibraryCatalogStore.books[idx]
@@ -195,15 +173,14 @@ class LibraryViewModel internal constructor(
         }
     }
 
-    // ---- Staff / developer inventory actions ------------------------------
+    // Staff Inventory
 
-    /** Staff update information or copies for an existing book. */
+    // Edit Book — preserves invariant 0 <= available <= total
     fun editBook(updated: Book) {
         if (!canUseStaffTools) return
         val index = LibraryCatalogStore.books.indexOfFirst { it.id == updated.id }
         if (index == -1) return
 
-        // Preserve the catalogue invariant: 0 <= available <= total
         val total = updated.totalCopies.coerceAtLeast(0)
         val available = updated.availableCopies.coerceIn(0, total)
         val fixed = updated.copy(totalCopies = total, availableCopies = available)
@@ -236,7 +213,7 @@ class LibraryViewModel internal constructor(
         }
     }
 
-    /** Staff add a title to the catalogue (available == total on intake). */
+    // Add Book
     fun addBook(
         title: String,
         author: String,
@@ -290,23 +267,17 @@ class LibraryViewModel internal constructor(
         }
     }
 
-    /** Active book lookup state (for UI loading indicators). */
+    // Lookup State — counter keeps shared flag accurate across concurrent lookups
     var isLookingUpBook by mutableStateOf(false)
         private set
-    // Concurrent lookups share one flag: an early finisher must not clear it
-    // while another lookup is still in flight. Counter keeps it in sync.
     private var pendingLookups = 0
 
-    /**
-     * Look up book details by ISBN barcode using the cascading Google Books,
-     * OpenLibrary, and ISBNdb providers.
-     */
+    // Book Lookup
     fun lookupBook(isbn: String, onResult: (BookLookupResponse?) -> Unit) {
         pendingLookups++
         isLookingUpBook = true
         viewModelScope.launch(ioDispatcher) {
             val body = try {
-                // Single source of truth: the backend scraper (Google Books -> OpenLibrary -> ISBNdb).
                 apiProvider().lookupBook(isbn).body()
             } catch (_: Exception) {
                 null
@@ -321,7 +292,7 @@ class LibraryViewModel internal constructor(
         }
     }
 
-    /** Staff remove a title from the catalogue entirely. */
+    // Remove Book
     fun removeBook(bookId: String) {
         if (!canUseStaffTools) return
         val index = LibraryCatalogStore.books.indexOfFirst { it.id == bookId }
@@ -337,29 +308,23 @@ class LibraryViewModel internal constructor(
         ) { it.deleteBook(removed.id) }
     }
 
-    // ---- Developer maintenance tier ---------------------------------------
+    // Dev Maintenance
 
-    /** DEVELOPER only: rebuild the in-memory test catalogue from the sample set. */
+    // Seed Sample
     fun seedSampleData() {
         if (!isDeveloper) return
         LibraryCatalogStore.seedSample()
         cloudStatusMessage = null
     }
 
-    /** DEVELOPER only: empty the in-memory cache (Seed refills it). */
+    // Clear Catalogue
     fun clearCatalogueCache() {
         if (!isDeveloper) return
         LibraryCatalogStore.clearCache()
         cloudStatusMessage = "In-memory catalogue cache cleared"
     }
 
-    // ---- Cloud sync (best-effort; in-memory list is the fallback truth) ----
-
-    /**
-     * Every mutation has already committed locally; this reports the outcome
-     * of the matching cloud call and, on success (or on 409 conflict), refetches
-     * the catalogue so the store converges to Neon truth (authoritative copy counters).
-     */
+    // Cloud Sync — converges to backend truth on success or 409 conflict
     private fun syncAfterMutation(
         onFailure: (suspend (failureCode: Int) -> Unit)? = null,
         onComplete: (suspend () -> Unit)? = null,
@@ -371,53 +336,48 @@ class LibraryViewModel internal constructor(
                 val res = block(service)
                 if (res.isSuccessful) null else res.code()
             } catch (_: Exception) {
-                -1 // transport failure (offline / DNS / timeout)
+                -1
             }
 
-                var snapshotToCache: List<Book>? = null
-                withContext(Dispatchers.Main) {
-                    if (failureCode != null) {
-                        onFailure?.invoke(failureCode)
-                    }
-                    onComplete?.invoke()
+            var snapshotToCache: List<Book>? = null
+            withContext(Dispatchers.Main) {
+                if (failureCode != null) {
+                    onFailure?.invoke(failureCode)
+                }
+                onComplete?.invoke()
 
-                    cloudStatusMessage = when {
-                        failureCode == null -> null
-                        failureCode == -1 ->
-                            "Could not reach the backend — changes kept in the in-memory catalogue"
-                        failureCode == 401 ->
-                            "Live persistence needs a real backend sign-in — change kept locally for now"
-                        failureCode == 403 ->
-                            "The backend rejected this role for cloud persistence — change kept locally for now"
-                        failureCode == 409 ->
-                            "This book was just taken by another reader — catalogue updated"
-                        else ->
-                            "Backend refused the change (HTTP $failureCode) — kept in the in-memory catalogue"
-                    }
-
-                    if (failureCode == null || failureCode == 409) {
-                        snapshotToCache = LibraryCatalogStore.books.toList()
-                        refreshFromCloud()
-                    }
+                cloudStatusMessage = when {
+                    failureCode == null -> null
+                    failureCode == -1 ->
+                        "Could not reach the backend — changes kept in the in-memory catalogue"
+                    failureCode == 401 ->
+                        "Live persistence needs a real backend sign-in — change kept locally for now"
+                    failureCode == 403 ->
+                        "The backend rejected this role for cloud persistence — change kept locally for now"
+                    failureCode == 409 ->
+                        "This book was just taken by another reader — catalogue updated"
+                    else ->
+                        "Backend refused the change (HTTP $failureCode) — kept in the in-memory catalogue"
                 }
 
-                snapshotToCache?.let { booksSnapshot ->
-                    try {
-                        DeviceCacheStore.default.write(CACHE_KEY_BOOKS, booksSnapshot)
-                    } catch (_: Exception) {
-                        // Best-effort cache write.
-                    }
+                if (failureCode == null || failureCode == 409) {
+                    snapshotToCache = LibraryCatalogStore.books.toList()
+                    refreshFromCloud()
                 }
+            }
+
+            snapshotToCache?.let { booksSnapshot ->
+                try {
+                    DeviceCacheStore.default.write(CACHE_KEY_BOOKS, booksSnapshot)
+                } catch (_: Exception) {
+                }
+            }
         }
     }
 
     private var refreshJob: Job? = null
 
-    /**
-     * Hydrates the catalogue from the live backend (every authenticated role
-     * may GET). A successful fetch replaces the local store with server truth
-     * and clears the fallback banner; failures leave local data untouched.
-     */
+    // Cloud Hydration — loads device cache first and resets store on scope change
     fun refreshFromCloud() {
         if (!SessionManager.default.isLoggedIn) return
         val scope = "${ServerConfigManager.default.activeHttpUrl}|${SessionManager.default.currentUser?.id.orEmpty()}"
@@ -455,14 +415,13 @@ class LibraryViewModel internal constructor(
                     try {
                         DeviceCacheStore.default.write(CACHE_KEY_BOOKS, remoteBooks)
                     } catch (_: Exception) {
-                        // Best-effort cache write.
                     }
                     withContext(Dispatchers.Main) {
                         isLoading = false
                         if (LibraryCatalogStore.books.toList() != remoteBooks) {
                             LibraryCatalogStore.replaceAll(remoteBooks)
                         }
-                        // Do not clear the 409 notice if we just alerted the user about a concurrency race
+                        // Conflict Notice — keep 409 race alert visible after refresh
                         if (cloudStatusMessage?.contains("just taken") != true) {
                             cloudStatusMessage = null
                         }
@@ -491,9 +450,9 @@ class LibraryViewModel internal constructor(
         }
     }
 
+    // Startup Sync — runs after property delegates initialize
     init {
         if (autoLoad) {
-            // Hydrate cached and remote catalogue only after all state delegates are initialized.
             refreshFromCloud()
         }
     }
@@ -502,7 +461,7 @@ class LibraryViewModel internal constructor(
         private const val CACHE_KEY_BOOKS = "library_books"
     }
 
-    /** Guard against Gson Unsafe setting non-nullable String fields to null on stale cache files. */
+    // Cache Sanitizer — guards against Gson Unsafe leaving non-null Strings null on stale caches
     private fun Book.sanitizedOrNull(): Book? {
         val safeId = (id as String?)?.takeIf { it.isNotBlank() } ?: return null
         val safeTitle = (title as String?)?.takeIf { it.isNotBlank() } ?: return null
@@ -520,7 +479,7 @@ class LibraryViewModel internal constructor(
         )
     }
 
-    /** Wire format → domain (server rows carry the authoritative copy counts). */
+    // DTO Mapper
     private fun BookDto.toDomain(): Book? {
         val safeId = (id as String?)?.takeIf { it.isNotBlank() } ?: return null
         val safeTitle = (title as String?)?.takeIf { it.isNotBlank() } ?: return null

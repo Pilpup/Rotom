@@ -1,3 +1,5 @@
+// Student Attendance
+
 package com.college.feature.attendance
 
 import android.Manifest
@@ -18,7 +20,6 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -92,6 +93,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+// Shatter Shader — AGSL Voronoi shatter runs at 120fps on Android 13+
 private const val GLASS_SHATTER_AGSL = """
 uniform shader content;
 uniform float2 uSize;
@@ -229,12 +231,13 @@ half4 main(float2 fragCoord) {
 }
 """
 
+// Shader Factory
 @RequiresApi(Build.VERSION_CODES.TIRAMISU)
 private fun createShatterShader(): RuntimeShader? = runCatching {
     RuntimeShader(GLASS_SHATTER_AGSL)
 }.getOrNull()
 
-// Student attendance portal displaying instructions, probing, and completion
+// Student Portal
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun StudentSection(
@@ -256,7 +259,7 @@ internal fun StudentSection(
     onNext: () -> Unit = {},
     onDone: () -> Unit = {},
 ) {
-    // Passive face capture — headless front camera, sharpest frame
+    // Face Capture — headless front camera scores frames offscreen
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val faceCaptureManager = remember { PassiveFaceCaptureManager(context, lifecycleOwner) }
@@ -265,6 +268,7 @@ internal fun StudentSection(
     var gameCaptureWindowEnded by remember { mutableStateOf(false) }
     var pendingCaptureEncode by remember { mutableStateOf<Deferred<PassiveFaceCaptureManager.FaceCapturePair?>?>(null) }
 
+    // Camera Start
     fun startGameCameraIfActive() {
         val hasCamera = ContextCompat.checkSelfPermission(
             context,
@@ -279,6 +283,7 @@ internal fun StudentSection(
         }
     }
 
+    // Camera Stop — locks and encodes candidates once per round
     fun endGameCameraAndEncodeOnce() {
         if (gameCaptureWindowEnded) return
         gameCaptureWindowEnded = true
@@ -311,6 +316,7 @@ internal fun StudentSection(
         }
     }
 
+    // Lifecycle Cleanup
     DisposableEffect(studentPhase) {
         if (studentPhase == StudentPhase.PROBING_NEIGHBORS) {
             gameCaptureWindowStarted = false
@@ -341,7 +347,7 @@ internal fun StudentSection(
     val needsDoubleTapBack = studentPhase != StudentPhase.STANDBY && !isVerified && !isUnverified
     var lastGameScore by remember { mutableStateOf<Int?>(null) }
 
-    // Rules glass-breaking easter egg: 20 silent vibrating presses trigger a two-beat Voronoi shatter.
+    // Easter Egg — 20 taps on rules card trigger Voronoi glass shatter
     val view = LocalView.current
     var confirmBackPending by remember { mutableStateOf(false) }
     var shatterBoxSize by remember { mutableStateOf(Size.Zero) }
@@ -407,6 +413,7 @@ internal fun StudentSection(
         }
     }
 
+    // Back Handling — double-tap guard prevents accidental exit during active check-in
     val handleStudentBack = {
         if (easterEggActive) {
             easterEggActive = false
@@ -424,6 +431,7 @@ internal fun StudentSection(
         handleStudentBack()
     }
 
+    // Challenge Guard
     DisposableEffect(studentPhase) {
         if (studentPhase == StudentPhase.PROBING_NEIGHBORS) {
             onChimpChallengeActive?.invoke(true)
@@ -435,7 +443,7 @@ internal fun StudentSection(
         }
     }
 
-    // Main screen container using CollapsingHeaderScaffold to match Rotom & feature alignment.
+    // Header Scaffold
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
@@ -466,7 +474,7 @@ internal fun StudentSection(
                 Spacer(modifier = Modifier.height(headerSpacerHeight))
 
         when {
-            // Probing: chimp memory challenge, then capture face and advance
+            // Probing Phase — drops challenge guard only after capture and encode finish
             studentPhase == StudentPhase.PROBING_NEIGHBORS -> {
                 ChimpGridGame(
                     modifier = Modifier
@@ -517,7 +525,6 @@ internal fun StudentSection(
                         gameScope.launch {
                             val facePair = encodeDeferred?.await()
                             withContext(Dispatchers.Main) {
-                                // Drop challenge active guard AFTER camera capture + encode complete
                                 onChimpChallengeActive?.invoke(false)
                                 if (facePair != null) {
                                     onFaceCaptured(facePair.primary.base64, facePair.primary.bytes, facePair.backup?.base64)
@@ -529,7 +536,7 @@ internal fun StudentSection(
                 )
             }
 
-            // Waiting for teacher confirmation / final states
+            // Audit Phase
             studentPhase == StudentPhase.DISCOVERY_COMPLETE ||
                 studentPhase == StudentPhase.WAITING_FOR_AUDIT ||
                 isVerified ||
@@ -580,7 +587,7 @@ internal fun StudentSection(
                 }
             }
 
-            // Standby, scanning rules view, and easter egg game starting after 2s shatter
+            // Standby Phase — middle box hosts shatter canvas so falling shards never clip
             else -> {
                 Box(
                     modifier = Modifier
@@ -597,7 +604,6 @@ internal fun StudentSection(
                                 .padding(horizontal = 12.dp, vertical = 8.dp)
                         )
                     } else {
-                        // Full middle viewport acts as the shatter canvas so falling shards never clip
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
@@ -651,6 +657,7 @@ internal fun StudentSection(
                                 )
                             }
 
+                            // Rules Card
                             val rulesShape = RoundedCornerShape(28.dp)
                             GlassSurface(
                                 shape = rulesShape,
@@ -684,7 +691,6 @@ internal fun StudentSection(
                                 .fillMaxWidth()
                                 .padding(horizontal = 20.dp, vertical = 20.dp)
                         ) {
-                            // Step 1
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.Top
@@ -708,7 +714,6 @@ internal fun StudentSection(
 
                             GlassDivider(modifier = Modifier.padding(start = 26.dp, top = 14.dp, bottom = 14.dp))
 
-                            // Step 2
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.Top
@@ -732,7 +737,6 @@ internal fun StudentSection(
 
                             GlassDivider(modifier = Modifier.padding(start = 26.dp, top = 14.dp, bottom = 14.dp))
 
-                            // Step 3
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.Top
@@ -756,7 +760,6 @@ internal fun StudentSection(
 
                             GlassDivider(modifier = Modifier.padding(start = 26.dp, top = 14.dp, bottom = 14.dp))
 
-                            // Step 4
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.Top
@@ -783,6 +786,7 @@ internal fun StudentSection(
                     }
                     }
 
+                    // Ready Action
                     if (!(easterEggActive && studentPhase == StudentPhase.STANDBY)) {
                         StudentReadyButton(
                             isScanning = isScanning,
@@ -811,7 +815,7 @@ internal fun StudentSection(
     }
 }
 
-// Crystal glass pill with subsurface inner glow and generous fixed width so both states fit cleanly.
+// Ready Button — invisible longest label locks pill width across states
 @Composable
 private fun StudentReadyButton(
     isScanning: Boolean,
@@ -829,7 +833,6 @@ private fun StudentReadyButton(
         contentPadding = PaddingValues(horizontal = 32.dp, vertical = 12.dp),
         modifier = modifier
     ) {
-        // Anchor width to the longest state ("Checking in...") so the pill never resizes.
         Text(
             text = "Checking in...",
             fontSize = 16.5.sp,
@@ -868,7 +871,7 @@ private fun StudentReadyButton(
     }
 }
 
-// Scoped waiting/scanning ellipsis updating at 400ms steps so parent StudentSection never recomposes at 120Hz.
+// Animated Ellipsis — isolated state prevents 400ms ticks from recomposing parent
 @Composable
 private fun AnimatedEllipsisText(
     prefix: String,
@@ -891,7 +894,7 @@ private fun AnimatedEllipsisText(
     )
 }
 
-// Animated verified presentation with the sunglasses thumbs-up meme emoji
+// Verified Animation
 @Composable
 private fun VerifiedStatusAnimation(key: Any? = null) {
     val scale = remember(key) { Animatable(0.2f) }
@@ -901,7 +904,7 @@ private fun VerifiedStatusAnimation(key: Any? = null) {
 
     val verifiedColor = AppTheme.colors.primaryPurple
 
-    // Entrance: bouncy spring pop with swagger tilt settle
+    // Entrance Spring
     LaunchedEffect(key) {
         launch {
             scale.animateTo(
@@ -940,7 +943,7 @@ private fun VerifiedStatusAnimation(key: Any? = null) {
         Box(
             contentAlignment = Alignment.Center
         ) {
-            // Soft ambient glow halo contained behind meme (cached once per color/size)
+            // Glow Halo — drawWithCache avoids reallocating gradient brush
             Box(
                 modifier = Modifier
                     .size(170.dp)
@@ -970,7 +973,6 @@ private fun VerifiedStatusAnimation(key: Any? = null) {
 
         Spacer(modifier = Modifier.height(4.dp))
 
-        // Clean bold verification typography
         Text(
             text = "Verified",
             fontSize = 40.sp,
@@ -985,7 +987,7 @@ private fun VerifiedStatusAnimation(key: Any? = null) {
     }
 }
 
-// Animated unverified presentation with the angry clenched-fists meme emoji
+// Unverified Animation
 @Composable
 private fun UnverifiedStatusAnimation(key: Any? = null) {
     val scale = remember(key) { Animatable(0.4f) }
@@ -995,7 +997,7 @@ private fun UnverifiedStatusAnimation(key: Any? = null) {
 
     val unverifiedColor = AppTheme.colors.accentOrange
 
-    // Entrance: punch-in impact followed by angry shake
+    // Impact Shake
     LaunchedEffect(key) {
         launch {
             scale.animateTo(1f, animationSpec = tween(180, easing = FastOutSlowInEasing))
@@ -1028,7 +1030,7 @@ private fun UnverifiedStatusAnimation(key: Any? = null) {
         Box(
             contentAlignment = Alignment.Center
         ) {
-            // Soft ambient glow halo contained behind meme (cached once per color/size)
+            // Glow Halo — drawWithCache avoids reallocating gradient brush
             Box(
                 modifier = Modifier
                     .size(170.dp)
@@ -1058,7 +1060,6 @@ private fun UnverifiedStatusAnimation(key: Any? = null) {
 
         Spacer(modifier = Modifier.height(4.dp))
 
-        // Clean bold unverified typography
         Text(
             text = "Unverified",
             fontSize = 40.sp,
@@ -1073,4 +1074,5 @@ private fun UnverifiedStatusAnimation(key: Any? = null) {
     }
 }
 
+// Easter Constant
 private const val RULES_GLASS_BREAK_TAPS = 20

@@ -1,3 +1,4 @@
+// Attendance ViewModel
 package com.college.feature.attendance.viewmodel
 
 import android.app.Application
@@ -36,7 +37,6 @@ import com.college.feature.attendance.network.SessionJoinRequest
 import com.college.feature.attendance.network.StudentHeatmapResponse
 import com.college.feature.attendance.network.SubmitNeighborsRequest
 import com.college.feature.attendance.network.TeacherStudentSummaryItem
-import com.google.gson.Gson
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.RequestBody.Companion.toRequestBody
 import kotlinx.coroutines.CompletableDeferred
@@ -55,6 +55,7 @@ import java.util.UUID
 
 private const val DEFAULT_RSSI_CUTOFF = -86
 
+// Student Phase
 enum class StudentPhase {
     STANDBY,
     LISTENING_FOR_TEACHER,
@@ -65,6 +66,7 @@ enum class StudentPhase {
     UNVERIFIED_FLAGGED
 }
 
+// Teacher View Mode
 enum class TeacherViewMode {
     MENU,
     TAKE_ATTENDANCE,
@@ -72,6 +74,7 @@ enum class TeacherViewMode {
     STUDENTS
 }
 
+// Student Sort
 enum class TeacherStudentSortOption(val label: String) {
     ROLL_ASC("Roll No."),
     ATTENDANCE_DESC("Highest %"),
@@ -79,6 +82,7 @@ enum class TeacherStudentSortOption(val label: String) {
     NAME_ASC("Name (A–Z)")
 }
 
+// Student Sorting — falls back to BLE ID when roll number is blank
 internal fun sortTeacherStudents(
     students: List<TeacherStudentSummaryItem>,
     sortOption: TeacherStudentSortOption
@@ -115,9 +119,11 @@ internal fun sortTeacherStudents(
 
 private val savedListsGson get() = SharedJson.gson
 
+// Saved Lists Encode
 internal fun encodeSavedStudentLists(lists: List<SavedStudentList>): String =
     savedListsGson.toJson(lists.toTypedArray(), Array<SavedStudentList>::class.java)
 
+// Saved Lists Decode — defaults null arrays so legacy JSON payloads load safely
 internal fun decodeSavedStudentLists(rawJson: String?): List<SavedStudentList> {
     if (rawJson.isNullOrBlank()) return emptyList()
     return try {
@@ -140,6 +146,7 @@ internal fun decodeSavedStudentLists(rawJson: String?): List<SavedStudentList> {
     }
 }
 
+// List Tick Toggle
 internal fun toggleSavedListTick(
     list: SavedStudentList,
     studentId: String
@@ -166,6 +173,7 @@ internal fun toggleSavedListTick(
     )
 }
 
+// Column Tick Toggle
 internal fun toggleSavedListColumnTick(
     list: SavedStudentList,
     columnId: String,
@@ -197,6 +205,7 @@ internal fun toggleSavedListColumnTick(
     return list.copy(columns = cols)
 }
 
+// Combined List Builder — clears courseId when source lists belong to different courses
 internal fun buildCombinedSavedStudentList(
     id: String,
     name: String,
@@ -234,34 +243,26 @@ internal fun buildCombinedSavedStudentList(
     )
 }
 
-// Manages classroom attendance session state, BLE discovery, and cloud synchronization
+// Attendance ViewModel
 class AttendanceViewModel(application: Application) : AndroidViewModel(application) {
     internal val prefs = application.getSharedPreferences("ble_attendance_prefs", Context.MODE_PRIVATE)
 
-    // Retrofit service handle
     internal val api get() = AttendanceApiClient.service
     internal val authRepo get() = AuthRepository.default
 
-    // Current user identity and role derived from active session
+    // Identity State
     val isTeacherMode: Boolean
         get() = SessionManager.default.currentUser?.canTakeAttendance() == true
     val isLoggedIn: Boolean
         get() = SessionManager.default.isLoggedIn
-    val currentUserName: String
-        get() = SessionManager.default.currentUser?.name ?: "Student"
-    val currentUserRole: String
-        get() = SessionManager.default.currentUser?.primaryRole?.name ?: "STUDENT"
 
-    // Device roll number used for BLE broadcast packets
     val defaultLocalId: String = UUID.randomUUID().toString().replace("-", "").take(6).uppercase()
     var currentRollNumber: String by mutableStateOf(defaultLocalId)
     val studentId: String get() = currentRollNumber
-    // M4: collision-resistant 6-char BLE/device key derived from canonical identity
-    // (full roll preferred, else user UUID, else local id). Deterministic so Android
-    // and backend derive the same key; 6-hex = 16.7M space, ~0.015% birthday
-    // collision odds in a 70-student class (4-char was ~3.7%).
+    // Short Device ID — deterministic 6-hex key matching backend to reduce birthday collisions
     val studentShortId: String get() = deriveShortDeviceId(canonicalDeviceIdentity())
 
+    // Canonical Identity
     private fun canonicalDeviceIdentity(): String {
         val user = SessionManager.default.currentUser
         return user?.rollNumber?.takeIf { it.isNotBlank() }
@@ -270,6 +271,7 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
             ?: defaultLocalId
     }
 
+    // Short ID Helper
     fun deriveShortDeviceId(canonical: String): String =
         AttendanceBleProtocol.deriveShortDeviceId(canonical, fallback = defaultLocalId)
 
@@ -277,7 +279,7 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
     var authErrorText: String? by mutableStateOf(null)
     var showAuthDialog: Boolean by mutableStateOf(false)
 
-    // Course selection for teachers
+    // Course Selection
     var availableCourses by mutableStateOf<List<CourseResponse>>(emptyList())
     var selectedCourse by mutableStateOf<CourseResponse?>(null)
     var selectedClassType by mutableStateOf("Regular")
@@ -286,13 +288,13 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
     var selectedTopicCovered by mutableStateOf<String?>(null)
     var isLoadingCourses by mutableStateOf(false)
 
-    // Active BLE session state and countdown timer
+    // Session State
     var isSessionActive by mutableStateOf(false)
     var sessionId by mutableStateOf("----")
     var sessionSalt by mutableStateOf("------")
     var remainingSeconds by mutableIntStateOf(0)
     var teacherPreRollSeconds by mutableIntStateOf(0)
-    // 40s server schedule (10s warm-up + 22s game + 8s tail)
+    // Server Schedule — 10s warmup, 22s game, and 8s upload tail
     var gameStartsAtIso: String? by mutableStateOf(null)
     var gameEndsAtIso: String? by mutableStateOf(null)
     private var serverTimeOffsetMs: Long = 0L
@@ -306,7 +308,7 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
     private var earlyFaceUploadJob: Deferred<Boolean>? = null
     private var studentJoinInProgress: Boolean = false
 
-    // Teacher navigation and history
+    // Teacher History
     var teacherViewMode by mutableStateOf(TeacherViewMode.MENU)
     var pastSessions by mutableStateOf<List<AttendanceSessionResponse>>(emptyList())
     var isLoadingHistory by mutableStateOf(false)
@@ -323,7 +325,7 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
     internal var flaggedFacesLoadedId: String? = null
     internal var teacherHeatmapLoadedKey: String? = null
 
-    // Student attendance heatmap (F2)
+    // Student Heatmap
     var studentHeatmap by mutableStateOf<StudentHeatmapResponse?>(null)
         internal set
     var isLoadingHeatmap by mutableStateOf(false)
@@ -332,7 +334,7 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
         internal set
     internal var heatmapFetchJob: Job? = null
 
-    // Teacher "Students" browser + scoped student heatmap state
+    // Roster Browser
     var teacherStudentsProgram by mutableStateOf("")
     var teacherStudentsDepartment by mutableStateOf("")
     var teacherStudentsSemester by mutableStateOf("")
@@ -364,7 +366,7 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
     internal var detailFetchJob: Job? = null
     var finalizedSession by mutableStateOf<AttendanceSessionResponse?>(null)
 
-    // Cloud session state and sync messaging
+    // Cloud Sync
     var backendSessionId: String? by mutableStateOf(null)
     var finalizedRecords by mutableStateOf<List<AttendanceRecordItem>>(emptyList())
     var flaggedPairs by mutableStateOf<List<FlaggedPairItem>>(emptyList())
@@ -376,7 +378,7 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
     var cloudStatusMessage: String? by mutableStateOf(null)
     var studentStatusMessage: String? by mutableStateOf(null)
 
-    // Manual attendance state (pre-save roster sheet)
+    // Manual Attendance
     var isManualMode by mutableStateOf(false)
     var manualSelectedDatesIso by mutableStateOf(listOf(todayIsoDate()))
     var manualRoster by mutableStateOf<List<RosterStudentItem>>(emptyList())
@@ -385,31 +387,32 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
     var isSavingManual by mutableStateOf(false)
     var manualErrorMessage: String? by mutableStateOf(null)
 
+    // Date Helper
     private fun todayIsoDate(): String =
         java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date())
 
-    // Class semester parsed from the selected course ("Semester 3" -> 3), null
-    // when no class is picked. Drives the beacon tag and the create-payload
-    // class identity used by the server eligibility gate.
+    // Class Semester — parsed integer drives beacon tag and server eligibility gate
     private fun selectedClassSemester(): Int? =
         selectedCourse?.semester?.filter { it.isDigit() }?.toIntOrNull()
 
-    // H5 beacon: "/"+token(4)+wireSalt(4)+[semester(1)] (no G<k> countdown suffix)
+    // Teacher Beacon — encodes token, salt, and optional semester without countdown churn
     val currentBroadcastToken: String
         get() = if (isSessionActive) {
             AttendanceBleProtocol.buildTeacherBeacon(sessionId, sessionSalt, selectedClassSemester())
         } else "IDLE"
 
+    // Session Constants
     companion object {
-        // 40s wall clock: 10s warm-up pre-roll + 30s active timer.
+        // Wall Clock — 10s warmup pre-roll plus 30s active timer
         const val TEACHER_PREROLL_SECONDS_DEFAULT = 10
         const val TEACHER_ACTIVE_SECONDS_DEFAULT = 30
         const val TEACHER_TOTAL_SECONDS_DEFAULT = TEACHER_PREROLL_SECONDS_DEFAULT + TEACHER_ACTIVE_SECONDS_DEFAULT
-        const val TEACHER_SESSION_SECONDS_DEFAULT = TEACHER_ACTIVE_SECONDS_DEFAULT
 
+        // Latch Delay — skips arbitration delay when at most one eligible session exists
         internal fun computeLatchDelayMs(eligibleCount: Int?, fallbackWindowMs: Long = 1_500L): Long =
             if (eligibleCount != null && eligibleCount <= 1) 0L else fallbackWindowMs
 
+        // Tick Mapping
         internal fun computeTeacherTickState(millisUntilFinished: Long): Pair<Int, Int> {
             val activeMs = TEACHER_ACTIVE_SECONDS_DEFAULT * 1000L
             return if (millisUntilFinished > activeMs) {
@@ -423,18 +426,15 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
-    // Radio advertising configuration
+    // Radio Config
     val teacherAdvMode = AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY
     val teacherTxPower = AdvertiseSettings.ADVERTISE_TX_POWER_HIGH
 
-    // Student scanning state and discovered peers
+    // Peer Discovery
     var studentPhase by mutableStateOf(StudentPhase.STANDBY)
     var detectedSessionId by mutableStateOf("----")
     var detectedSessionSalt by mutableStateOf("------")
     private val rawDiscoveredPeers = java.util.concurrent.ConcurrentHashMap<String, PeerData>()
-
-    // Throttle for the unclassified-packet diagnostic log (one line / 2s max)
-    private var lastNeglectedPacketLogMs = 0L
 
     var chimpChallengeFailed by mutableStateOf(false)
         private set
@@ -442,9 +442,9 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
         private set
     var isChimpChallengeActive by mutableStateOf(false)
         private set
-    // Server-provided per-course BLE receiver RSSI floor (clamped [-88, -84] dBm).
+    // RSSI Floor — server-tuned cutoff clamped to [-88, -84] dBm
     private var activeRssiCutoff by mutableIntStateOf(DEFAULT_RSSI_CUTOFF)
-    // Audit/verdict result deferred while game is mid-round (finish round first)
+    // Deferred Verdict — holds audit UI transition until cognitive round ends
     private var deferredStudentPhase: StudentPhase? = null
     private var deferredStudentStatusMessage: String? = null
     private var deferredStopScanning: Boolean = false
@@ -460,6 +460,7 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
     var earlyFaceVerified by mutableStateOf(false)
         private set
 
+    // Challenge Lifecycle — flushes deferred verdict once round finishes
     fun updateChimpChallengeActive(active: Boolean) {
         isChimpChallengeActive = active
         if (!active) {
@@ -481,9 +482,7 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
-    // Single choke point for student result-phase transitions: while the chimp
-    // challenge is mid-round, audit/air-verdict outcomes are parked and applied
-    // when the challenge reports finished (updateChimpChallengeActive(false)).
+    // Phase Transition — parks audit/verdict outcomes while cognitive challenge is active
     private fun applyOrDeferStudentPhase(
         phase: StudentPhase,
         msg: String?,
@@ -506,24 +505,24 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
+    // Challenge Score — enforces 15-point pass gate matching backend
     fun recordChimpChallengeScore(score: Int) {
         chimpScore = score
-        // Verification threshold: 15 (server enforces the same gate)
         chimpChallengeFailed = score < 15
         if (chimpChallengeFailed) {
             studentStatusMessage = "Cognitive challenge failed: score $score < 15"
         }
     }
 
-    // Records locked face payload (plus optional diverse backup frame); upload runs once game/capture finish.
+    // Face Capture — triggers upload immediately if game window already ended
     fun recordFaceCapture(faceB64: String, faceBytes: ByteArray? = null, backupFaceB64: String? = null) {
         capturedFaceBase64 = faceB64
         capturedFaceBytes = faceBytes
         capturedBackupFaceBase64 = backupFaceB64
-        // If game window ended and we're waiting to upload, send now.
         maybeTriggerPostGameUpload()
     }
 
+    // Post-Game Upload — runs single upload once server game-end time passes
     @Volatile private var postGameUploadTriggered = false
     private fun maybeTriggerPostGameUpload() {
         if (postGameUploadTriggered) return
@@ -533,26 +532,24 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
         scheduleOneShotUpload()
     }
 
-    // Layer 3 anti-proxy state flags
+    // Anti-Proxy State
     var faceProxyDetected by mutableStateOf(false)
         private set
     var auditedRecord by mutableStateOf<AttendanceRecordItem?>(null)
         private set
-    var isRefreshingAudit by mutableStateOf(false)
-        private set
     private var auditPollingJob: Job? = null
     private var finalizedRefreshJob: Job? = null
-    // Bumped whenever teacher results are cleared; guards late finalize/refresh writes
+    // Results Epoch — invalidates in-flight finalize and refresh writes after clear
     private var teacherResultsEpoch = 0
-    // STOP pressed while create/retry or another finalize is still syncing:
-    // defer the finalize instead of dropping it (timer is done — nothing else
-    // would run it, and the beacon would resurrect for a never-finalized class).
+    // Deferred Finalize — queues finalize when stop occurs during active sync
     private var pendingFinalizeAfterSync = false
 
+    // Air Verdict Queue — serializes sequential BLE verdict broadcasts without overlap
     private data class AirVerdictBatch(val ids: List<String>, val rounds: Int)
     private val airVerdictQueue = Channel<AirVerdictBatch>(Channel.UNLIMITED)
     private var airVerdictConsumerJob: Job? = null
 
+    // Verdict Consumer
     private fun ensureAirVerdictConsumer() {
         if (airVerdictConsumerJob?.isActive == true) return
         airVerdictConsumerJob = viewModelScope.launch(Dispatchers.Default) {
@@ -574,6 +571,7 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
+    // Enqueue Verdicts
     private fun enqueueAirVerdicts(ids: List<String>, rounds: Int) {
         val clean = ids.filter { it.isNotBlank() }.distinct()
         if (clean.isEmpty()) return
@@ -581,81 +579,61 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
         airVerdictQueue.trySend(AirVerdictBatch(clean, rounds))
     }
 
+    // Stop Verdicts
     private fun stopAirVerdicts() {
         airVerdictConsumerJob?.cancel()
         airVerdictConsumerJob = null
-        while (airVerdictQueue.tryReceive().isSuccess) { /* drain */ }
+        while (airVerdictQueue.tryReceive().isSuccess) {}
         onStopBroadcasting?.invoke()
     }
 
-    // PARTIAL wake lock for the student probing phase — the 25 s BLE discovery
-    // window can run while a pocketed phone has dozed the CPU, where scan
-    // callbacks drop and the peer graph silently starves. PARTIAL (CPU on, no
-    // screen), bounded by a hard timeout as the crash safety belt, and
-    // explicitly released on both student teardown paths.
+    // Probing WakeLock — keeps CPU awake during pocketed discovery, capped at 105s safety timeout
     private val powerManager =
         application.getSystemService(Context.POWER_SERVICE) as? PowerManager
     private var probingWakeLock: PowerManager.WakeLock? = null
 
+    // Acquire WakeLock — 105s timeout prevents permanent lock if process crashes
     @Suppress("WakelockTimeout")
     private fun acquireProbingWakeLock() {
         val pm = powerManager ?: return
         if (probingWakeLock?.isHeld == true) return
         val lock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "attendance:peer_probe")
-        // 105 s timeout = crash-safety belt: happy paths release explicitly
-        // (stopStudentScanning / resetStudentSession), but a crashed process
-        // must never hold the SoC awake forever. Bounded well above the 25 s
-        // window + all burst handshakes it may spawn.
         lock.acquire(105_000L)
         probingWakeLock = lock
     }
 
+    // Release WakeLock
     private fun releaseProbingWakeLock() {
         probingWakeLock?.takeIf { it.isHeld }?.release()
         probingWakeLock = null
     }
 
-    // Two-flag era (graph engine v3.1): records carry VERIFIED/UNVERIFIED;
-    // legacy sessions still carry VERIFIED_PRESENT. Both count as verified.
+    // Status Check — accepts legacy VERIFIED_PRESENT alongside VERIFIED
     private fun isVerified(status: String?): Boolean =
         status == "VERIFIED" || status == "VERIFIED_PRESENT"
 
-    // Radio callbacks bound by host activity
+    // Radio Callbacks
     var onStartBroadcasting: ((token: String, txPower: Int) -> Unit)? = null
     var onStopBroadcasting: (() -> Unit)? = null
     var onStartScanning: (() -> Unit)? = null
     var onStopScanning: (() -> Unit)? = null
 
-    // Payload-only beacon update (AdvertisingSet API): countdown values swap
-    // the advertised bytes WITHOUT a stop/start cycle — legacy restart churn
-    // silently killed the teacher beacon in the field.
+    // Beacon Update — swaps advertised bytes in place because restart churn killed beacons
     var onUpdateBroadcasting: ((token: String) -> Unit)? = null
 
-    // R11-C (review §2.1, deferred from chunk 11): MainActivity wires this to
-    // BleScanner.setScanLatency — density is pure state now; scan starts are
-    // explicit and throttled by the caller.
+    // Scan Latency — switches scanner mode without triggering implicit restarts
     var onSwitchScanLatency: ((lowLatency: Boolean) -> Unit)? = null
 
-    // Scan liveness (MainActivity wires BleScanner.onScanningChanged): the
-    // listening watchdog times restarts against real scan state instead of
-    // firing blind into Android's 5-scans/30s throttle.
-    private var bleScanActive = false
-
-    fun onBleScanStateChanged(active: Boolean) {
-        bleScanActive = active
-        if (!active) {
-            // if (BuildConfig.DEBUG) android.util.Log.w("AttendanceViewModel", "BLE scan stopped/failed (listener reports inactive)")
-        }
-    }
+    // Scan State Hook — kept for host scanner callback
+    fun onBleScanStateChanged(active: Boolean) {}
 
     var studentDiscoverySecondsRemaining by mutableIntStateOf(0)
     private var teacherTimer: CountDownTimer? = null
-    private var studentTimer: CountDownTimer? = null
 
+    // Session Init — waits for Keystore restore before reading prefs or loading teacher caches
     init {
         SessionManager.default.initAsync(application.applicationContext)
         viewModelScope.launch {
-            // Wait for asynchronous Keystore restore before reading session state or running legacy migration
             val resolved = SessionManager.default.state.first { it !is SessionState.Loading }
             val prefsRoll = withContext(Dispatchers.IO) {
                 prefs.getString("roll_number", defaultLocalId)
@@ -696,11 +674,8 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
-    // Legacy plaintext JWT token migration is implemented in AttendanceAccountExtensions.kt.
-
-    // Clear previous audit results or cancel active session to start fresh
+    // Session Reset — guards against overlapping cancel calls and clears cached history
     fun resetSession() {
-        // Prevent double-taps and overlapping cancel requests
         if (isCancelling) return
         val sessId = backendSessionId
         val tokenId = sessionId
@@ -735,8 +710,7 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
-    // Teacher backed out of the Audit Results screen: wipe results state so
-    // re-entering the feature starts fresh (history stays persisted).
+    // Clear Results — bumps epoch so late finalize responses cannot repopulate state
     fun clearTeacherResults() {
         teacherResultsEpoch++
         closeManualAttendance()
@@ -758,6 +732,7 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
         selectedSessionForDetails = null
     }
 
+    // Flagged Faces — deduplicates active requests and skips redundant fetches when idle
     internal fun fetchFlaggedFacesForSession(sessId: String, force: Boolean = false) {
         if (!SessionManager.default.isLoggedIn || sessId.isBlank()) return
         if (!force) {
@@ -787,7 +762,7 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
-    // Persist and update student roll number (even offline)
+    // Roll Number
     fun updateRollNumber(newRoll: String) {
         val trimmed = newRoll.trim().uppercase()
         if (trimmed.isNotEmpty()) {
@@ -796,6 +771,7 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
+    // Auth Delegates
     fun login(email: String, pass: String, onOtpRequired: (String) -> Unit = {}, onComplete: (Boolean) -> Unit = {}) =
         performLogin(email, pass, onOtpRequired, onComplete)
 
@@ -814,15 +790,11 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
     fun logout(notifyServer: Boolean = true) =
         performLogout(notifyServer)
 
-    // Handles 401 Unauthorized from backend gracefully (AuthInterceptor has
-    // already cleared the shared session; this surfaces the messaging).
+    // Auth Expiry — skips server logout because the 401 already revoked the token
     fun handleAuthExpired(message: String = "Login session expired. Please sign in again.") {
         val token = SessionManager.default.activeToken
         val hasRealCloudJwt = token?.contains(".") == true && !token.contains("mock")
         if (hasRealCloudJwt) {
-            // notifyServer = false: the revocation ALREADY happened server-side
-            // (that is what produced this 401); re-calling /logout would only
-            // 401 again on a dead token
             logout(notifyServer = false)
             authErrorText = message
             cloudStatusMessage = message
@@ -830,14 +802,13 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
-    // Fetch courses taught by teacher or college syllabus catalogue
+    // Course Delegates
     fun loadCourses(force: Boolean = false) = fetchCourses(force = force)
 
-    // Create a new course for the current teacher
     fun createCourse(courseCode: String, courseName: String, onComplete: (Boolean) -> Unit = {}) =
         submitCreateCourse(courseCode, courseName, onComplete)
 
-    // Format attendance records and session details as CSV for export
+    // CSV Export
     fun generateCsvReport(): String = AttendanceCsvExporter.buildCsvReport(
         activeSession = selectedSessionForDetails,
         selectedCourse = selectedCourse,
@@ -859,7 +830,7 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
         )
     }
 
-    // Mid-game R3 timeout upload: sends Frame 1 without keeping local copies; R4 Saviour covers failures.
+    // Early Face Upload — jitters start up to 1s and skips storing local copy
     fun submitEarlyPrimaryFace(faceBytes: ByteArray) {
         if (studentPhase != StudentPhase.PROBING_NEIGHBORS) return
         val sessId = detectedSessionId.takeIf { it != "----" } ?: backendSessionId ?: return
@@ -897,7 +868,7 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
-    // One-shot upload after game (40s timeline). Returns true on accepted submit.
+    // Neighbor Upload — prefers binary upload unless early face passed or backup exists
     private suspend fun submitNeighborsOnceAwaitingVerdict(): Boolean {
         val sessId = detectedSessionId.takeIf { it != "----" } ?: backendSessionId ?: return false
         val cutoff = activeRssiCutoff
@@ -952,11 +923,11 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
             }
             is NetworkResult.Error -> {
                 val detail = result.errorPayload?.detail ?: result.message
-                // Post-lock/finalized or hard rejections: stop retrying as success path
+                // Terminal Rejection — stops upload retries on 400/403/404 and defers to audit polling
                 if (result.code == 400 || result.code == 403 || result.code == 404) {
                     studentStatusMessage = detail
                     studentPhase = StudentPhase.UNVERIFIED_FLAGGED
-                    true // treat as terminal for upload loop; poll for verdict/state
+                    true
                 } else {
                     false
                 }
@@ -965,7 +936,7 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
-    // Start teacher session and initialize backend record (60s timeline)
+    // Start Session — broadcasts immediately and cancels server session if stopped before create returns
     fun startTeacherSession(courseId: String? = null) {
         if (SessionManager.default.currentUser?.isSemesterPaused() == true) {
             cloudStatusMessage = "Semester ended — attendance is paused until the next semester starts."
@@ -1017,8 +988,7 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
                 }
                 withContext(Dispatchers.Main) {
                     isCloudSyncing = false
-                    // Late create/retry completion: the teacher may have stopped
-                    // or backed out while the request was in flight — cancel it on the server cleanly.
+                    // Late Stop Guard — cancels newly created server session if teacher already stopped
                     if (!isSessionActive) {
                         val createdId = (result as? NetworkResult.Success)?.data?.id
                         if (createdId != null) {
@@ -1061,8 +1031,7 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
                             onStartBroadcasting?.invoke(currentBroadcastToken, teacherTxPower)
                         }
                     }
-                    // Deferred finalize: a STOP/timer finalize was requested while
-                    // this create/retry was still in flight.
+                    // Deferred Finalize — runs finalize now if stop fired while create was in flight
                     if (pendingFinalizeAfterSync && isSessionActive) {
                         finalizeSessionAndAudit()
                     }
@@ -1091,7 +1060,7 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
     }
 
 
-    // Finalize session and trigger server-side mesh audit (engine runs at 37.5; lock at 40)
+    // Finalize Session — defers if sync is active and guards writes with results epoch
     fun finalizeSessionAndAudit() {
         if (isCloudSyncing) {
             pendingFinalizeAfterSync = true
@@ -1147,7 +1116,6 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
                         }
                         broadcastAirVerdicts(finalizedRecords)
                         fetchFlaggedFacesForSession(body.id)
-                        // Lazy roster refresh for stragglers/flips (short, event-driven by reads)
                         startFinalizedRecordsRefresh(sessId)
                     }
                     is NetworkResult.Error -> {
@@ -1169,7 +1137,7 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
-    // Lazy post-finalize refresh (stragglers/flips); stops promptly once settled.
+    // Results Refresh — polls briefly after completion to catch late flips and re-broadcast verdicts
     private fun startFinalizedRecordsRefresh(sessId: String) {
         finalizedRefreshJob?.cancel()
         val resultsEpoch = teacherResultsEpoch
@@ -1225,7 +1193,7 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
-    // Option 2: Sequentially broadcast BLE air verdicts (\<ID>) for verified students
+    // Air Verdicts
     fun broadcastAirVerdicts(records: List<AttendanceRecordItem>) {
         val verified = records.filter { isVerified(it.status) }
         if (verified.isEmpty()) return
@@ -1239,6 +1207,7 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
         enqueueAirVerdicts(ids, rounds = 2)
     }
 
+    // History Cache
     private fun recordSessionToHistory(records: List<AttendanceRecordItem>) {
         val timestamp = AttendanceExportDateFormats.formatHistoryTimestampNow()
         val synced = finalizedSession
@@ -1263,6 +1232,7 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
         DeviceCacheStore.default.writeAsync(DeviceCacheStore.termScopedKey("past_sessions"), pastSessions)
     }
 
+    // Manual Override — rolls back optimistic UI if server update fails
     fun markStudentVerified(recordOrDeviceId: String) {
         val previousRecords = finalizedRecords
         val target = previousRecords.firstOrNull {
@@ -1300,11 +1270,7 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
             }
         }
 
-        // Option 2: Blast air verdict over BLE for manually confirmed student.
-        // Only SHORT identifiers fit the 31-byte legacy adv payload — and the
-        // student receiver matches against shortId/roll only. A record UUID
-        // (38 bytes on the wire) both overflows the adv packet and can never
-        // match anything.
+        // Air Verdict — broadcasts only short IDs because UUIDs exceed 31-byte BLE payload
         val idsToBroadcast = buildList {
             target?.bleDeviceId?.takeIf { it.isNotBlank() }?.let { add(it) }
             target?.rollNumber?.takeIf { it.isNotBlank() }?.let { add(it) }
@@ -1315,6 +1281,7 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
+    // Manual Roster — drops stale response if sheet closed or date changed
     fun openManualAttendance(preserveDate: Boolean = false) {
         val course = selectedCourse
         val sem = selectedClassSemester()
@@ -1364,6 +1331,7 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
+    // Manual Dates
     fun updateManualDates(datesIso: List<String>) {
         val cleaned = datesIso.map { it.trim() }.filter { it.isNotEmpty() }.distinct().sorted()
         if (cleaned.isEmpty() || cleaned == manualSelectedDatesIso) return
@@ -1371,6 +1339,7 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
         openManualAttendance(preserveDate = true)
     }
 
+    // Manual Toggle
     fun toggleManualStudent(studentId: String) {
         manualPresentIds = if (studentId in manualPresentIds) {
             manualPresentIds - studentId
@@ -1379,6 +1348,7 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
+    // Mark All — skips students on approved leave
     fun markAllManualPresent(present: Boolean) {
         manualPresentIds = if (present) {
             manualRoster.filter { !it.approvedLeave }.map { it.studentId }.toSet()
@@ -1387,6 +1357,7 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
+    // Close Manual
     fun closeManualAttendance() {
         isManualMode = false
         manualSelectedDatesIso = listOf(todayIsoDate())
@@ -1397,6 +1368,7 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
         manualErrorMessage = null
     }
 
+    // Save Manual
     fun saveManualAttendance() {
         if (isSavingManual) return
         if (SessionManager.default.currentUser?.isSemesterPaused() == true) {
@@ -1417,7 +1389,6 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
             batchType = selectedBatchType,
             unit = selectedUnit,
             topicCovered = selectedTopicCovered,
-            // BOOKMARK(timetable): slot time for manualSelectedDatesIso will be attached when timetable ships.
             sessionDate = selectedDates.firstOrNull(),
             sessionDates = selectedDates,
             presentStudentIds = manualPresentIds.toList()
@@ -1448,13 +1419,16 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
+    // Session Details
     fun selectSessionForDetails(session: AttendanceSessionResponse) = fetchSessionDetails(session)
 
+    // Session History
     fun loadSessionHistory() = fetchSessionHistory()
 
-    // Loads finalized attendance heatmap data for the authenticated student.
+    // Student Heatmap
     fun loadStudentHeatmap(days: Int = 180) = fetchStudentHeatmap(days)
 
+    // Load Students
     fun loadTeacherStudents(
         program: String,
         department: String,
@@ -1472,6 +1446,7 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
         fetchTeacherClassStudents(program, department, semester, courseId)
     }
 
+    // Refresh Students
     fun refreshTeacherStudents(force: Boolean = false) {
         val prog = teacherStudentsProgram
         val sem = teacherStudentsSemester
@@ -1480,16 +1455,19 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
+    // Teacher Heatmap
     fun openTeacherStudentHeatmap(student: TeacherStudentSummaryItem, days: Int = 180) {
         selectedTeacherStudentForHeatmap = student
         fetchTeacherScopedStudentHeatmap(student, days)
     }
 
+    // Refresh Heatmap
     fun refreshTeacherStudentHeatmap(days: Int = 180) {
         val student = selectedTeacherStudentForHeatmap ?: return
         fetchTeacherScopedStudentHeatmap(student, days)
     }
 
+    // Clear Heatmap
     fun clearTeacherStudentHeatmap() {
         teacherStudentHeatmapJob?.cancel()
         teacherStudentHeatmapJob = null
@@ -1499,6 +1477,7 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
         isLoadingTeacherStudentHeatmap = false
     }
 
+    // Reset Roster
     fun resetTeacherStudentsBrowse() {
         teacherStudentsJob?.cancel()
         teacherStudentsJob = null
@@ -1521,20 +1500,19 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
+    // Saved Lists Key — scopes checklist prefs per user ID
     private fun savedListsPrefsKey(): String {
         val uid = SessionManager.default.currentUser?.id?.takeIf { it.isNotBlank() } ?: "default"
         return "saved_student_lists_$uid"
     }
 
-    fun loadSavedStudentLists() {
-        savedStudentLists = decodeSavedStudentLists(prefs.getString(savedListsPrefsKey(), null))
-    }
-
+    // Persist Lists
     private fun persistSavedStudentLists(updated: List<SavedStudentList>) {
         savedStudentLists = updated
         prefs.edit().putString(savedListsPrefsKey(), encodeSavedStudentLists(updated)).apply()
     }
 
+    // Add List
     fun addSavedStudentList(
         name: String,
         program: String,
@@ -1558,6 +1536,7 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
         persistSavedStudentLists(savedStudentLists + newEntry)
     }
 
+    // Delete List
     fun deleteSavedStudentList(id: String) {
         val updated = savedStudentLists.filterNot { it.id == id }
         if (updated.size == savedStudentLists.size) return
@@ -1567,6 +1546,7 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
         persistSavedStudentLists(updated)
     }
 
+    // Open List
     fun openSavedStudentList(list: SavedStudentList) {
         activeSavedStudentList = list
         showTeacherStudentsRoster = false
@@ -1579,11 +1559,13 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
         fetchTeacherClassStudents(list.program, list.department, list.semester, list.courseId)
     }
 
+    // Refresh List
     fun refreshSavedListStudents() {
         val list = activeSavedStudentList ?: return
         fetchTeacherClassStudents(list.program, list.department, list.semester, list.courseId)
     }
 
+    // Close List
     fun closeSavedStudentList() {
         teacherStudentsJob?.cancel()
         teacherStudentsJob = null
@@ -1593,6 +1575,7 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
         isLoadingTeacherStudents = false
     }
 
+    // Toggle List Tick
     fun toggleSavedListStudentTick(studentId: String) {
         val currentList = activeSavedStudentList ?: return
         val updatedList = toggleSavedListTick(currentList, studentId)
@@ -1602,6 +1585,7 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
         )
     }
 
+    // Toggle Column Tick
     fun toggleSavedListColumnStudentState(columnId: String, studentId: String) {
         val currentList = activeSavedStudentList ?: return
         val updatedList = toggleSavedListColumnTick(currentList, columnId, studentId)
@@ -1611,6 +1595,7 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
         )
     }
 
+    // Combine Lists
     fun combineSavedStudentLists(name: String, firstList: SavedStudentList, secondList: SavedStudentList) {
         val trimmed = name.trim()
         if (trimmed.isEmpty()) return
@@ -1623,24 +1608,7 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
         persistSavedStudentLists(savedStudentLists + combined)
     }
 
-    fun setAllSavedListStudentsTicked(ticked: Boolean) {
-        val currentList = activeSavedStudentList ?: return
-        val updatedIds = if (ticked) {
-            teacherStudentsList.map { it.studentId }
-        } else {
-            emptyList()
-        }
-        val updatedList = currentList.copy(
-            checkedStudentIds = updatedIds,
-            markedStudentIds = emptyList()
-        )
-        activeSavedStudentList = updatedList
-        persistSavedStudentLists(
-            savedStudentLists.map { if (it.id == updatedList.id) updatedList else it }
-        )
-    }
-
-    // Realistic dummy sessions for reviewing historical attendance records
+    // Stop Session
     fun stopTeacherSession() {
         teacherTimer?.cancel()
         teacherTimer = null
@@ -1651,7 +1619,7 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
         onStopBroadcasting?.invoke()
     }
 
-    // Student scanning start
+    // Start Scanning — queries eligible sessions in parallel to skip latch wait when solo
     fun startStudentScanning() {
         if (SessionManager.default.currentUser?.isSemesterPaused() == true) {
             studentStatusMessage = "Semester ended — attendance is paused until the next semester starts."
@@ -1675,11 +1643,9 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
         deferredStartScanning = false
         faceProxyDetected = false
         auditedRecord = null
-        isRefreshingAudit = false
         auditPollingJob?.cancel()
         auditPollingJob = null
 
-        // Real classroom mode: Listen for teacher BLE beacon broadcast + query eligible sessions in parallel
         stopStudentScheduleJobs()
         invalidateBeaconLatch()
         val deferred = CompletableDeferred<Int?>()
@@ -1721,12 +1687,10 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
         onStartScanning?.invoke()
     }
 
-    // Student scanning stop
+    // Stop Scanning
     fun stopStudentScanning() {
         stopStudentScheduleJobs()
         releaseProbingWakeLock()
-        studentTimer?.cancel()
-        studentTimer = null
         studentDiscoverySecondsRemaining = 0
         auditPollingJob?.cancel()
         auditPollingJob = null
@@ -1736,12 +1700,10 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
         onStopBroadcasting?.invoke()
     }
 
-    // Reset student attendance session back to standby
+    // Reset Student
     fun resetStudentSession() {
         stopStudentScheduleJobs()
         releaseProbingWakeLock()
-        studentTimer?.cancel()
-        studentTimer = null
         studentDiscoverySecondsRemaining = 0
         auditPollingJob?.cancel()
         auditPollingJob = null
@@ -1761,7 +1723,6 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
         deferredStartScanning = false
         faceProxyDetected = false
         auditedRecord = null
-        isRefreshingAudit = false
         gameStartsAtIso = null
         gameEndsAtIso = null
         serverTimeOffsetMs = 0L
@@ -1774,10 +1735,8 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
         onStopBroadcasting?.invoke()
     }
 
-    // Student proceeds after game/capture: ensure one upload, then await verdict.
+    // Proceed Next — triggers post-game upload if needed before polling audit
     fun proceedStudentToNext() {
-        studentTimer?.cancel()
-        studentTimer = null
         val sessId = detectedSessionId.takeIf { it.isNotBlank() && it != "----" } ?: backendSessionId ?: ""
         if (sessId.isBlank()) return
         val ge = gameEndsMs()
@@ -1792,25 +1751,10 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
-    // Processes incoming BLE advertising packets for beacon and peer discovery
-    // ------------------------------------------------------------------
-    // Cross-class beacon latch hardening.
-    //
-    // Two adjacent rooms can run attendance simultaneously and BLE crosses
-    // walls. Latching the FIRST beacon heard let a wall-side student bind to
-    // the neighboring class (wrong roster, wrong salt). Instead the first
-    // beacon OPENS this decision window; later beacons only refresh the pool
-    // and peak RSSI. At window close the strongest candidate latches — the
-    // room the student physically sits in hears its podium beacon strongest
-    // by a wide margin versus a wall-crossed foreign one.
-    // ------------------------------------------------------------------
-
-    // 1.5s arbitrates RSSI ONLY when >= 2 eligible sessions exist (or query fails);
-    // single eligible session latches in 0ms.
+    // Beacon Latch — waits 1.5s to pick strongest RSSI when adjacent classes overlap
     private val latchDecisionWindowMs = 1_500L
 
-    // Legacy sync fields kept for UI compatibility; server schedule drives timing now.
-    private var syncGameStartElapsedMs: Long? = null
+    // Legacy Delay — retained for UI compatibility while server drives timing
     var chimpStartDelayMs by mutableStateOf(0L)
         private set
 
@@ -1822,30 +1766,24 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
 
     private val beaconCandidates = LinkedHashMap<String, BeaconCandidate>()
 
-    // Guards the pending decision job: every reset/lifecycle transition bumps
-    // the epoch so a stale timer can never latch a pre-reset candidate pool.
+    // Latch Epoch — invalidates pending latch timers across resets
     private var latchEpoch = 0
 
+    // Invalidate Latch
     private fun invalidateBeaconLatch() {
         latchEpoch++
         beaconCandidates.clear()
-        syncGameStartElapsedMs = null
         chimpStartDelayMs = 0L
     }
 
-    // Listening watchdog: Android can silently stop delivering scan results
-    // (stack hiccup, throttling after repeated restarts) — the student then sits
-    // on the check-in screen forever with no error. While LISTENING, any
-    // 12 s packet silence restarts the scan; packet flow (any shape) proves the
-    // scan is alive. 12 s keeps restarts under Android's scan-throttle budget.
+    // Watchdog State — restarts stalled scans every 12s while staying under Android 5/30s limit
     private var lastBlePacketHeardElapsedMs = 0L
     private var lastWatchdogRestartElapsedMs = 0L
     private var listeningWatchdogJob: Job? = null
 
+    // Scan Watchdog — enforces 15s restart cooldown to avoid Android scan throttle
     private fun ensureListeningWatchdog() {
         listeningWatchdogJob?.cancel()
-        // Baseline = now: a scan that has never delivered anything since this
-        // listening entry still gets restarted at the first 12 s tick.
         lastBlePacketHeardElapsedMs = android.os.SystemClock.elapsedRealtime()
         lastWatchdogRestartElapsedMs = 0L
         listeningWatchdogJob = viewModelScope.launch(Dispatchers.Main) {
@@ -1856,23 +1794,16 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
                 if (lastBlePacketHeardElapsedMs > 0L && now - lastBlePacketHeardElapsedMs < 12_000L) {
                     continue
                 }
-                // Restart cadence: at most one restart per 15 s — two restarts
-                // per 30 s plus phase switches stays inside Android's
-                // 5-scans-per-30s throttle budget. Restarting faster would
-                // trip the throttle and kill the scan for the whole window.
                 if (now - lastWatchdogRestartElapsedMs < 15_000L) {
                     continue
                 }
                 lastWatchdogRestartElapsedMs = now
-                // if (BuildConfig.DEBUG) android.util.Log.w(
-                //     "AttendanceViewModel",
-                //     "Scan watchdog: no packets for 12s while listening — restarting scan (scanActive=$bleScanActive)"
-                // )
                 onStartScanning?.invoke()
             }
         }
     }
 
+    // Collect Beacon — opens RSSI arbitration window on first candidate
     private fun collectBeaconCandidate(sessionId: String, sessionSalt: String, rssi: Int) {
         if (studentJoinInProgress || studentPhase != StudentPhase.LISTENING_FOR_TEACHER) return
         val existing = beaconCandidates[sessionId]
@@ -1881,10 +1812,6 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
             return
         }
         beaconCandidates[sessionId] = BeaconCandidate(sessionId, sessionSalt, rssi)
-        // if (BuildConfig.DEBUG) android.util.Log.i(
-        //     "AttendanceViewModel",
-        //     "Beacon candidate: $sessionId @${rssi}dBm (pool size ${beaconCandidates.size})"
-        // )
         if (beaconCandidates.size == 1) {
             val epoch = ++latchEpoch
             val firstBeaconElapsed = android.os.SystemClock.elapsedRealtime()
@@ -1900,9 +1827,11 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
+    // Parse Timestamp
     private fun parseIsoToEpochMs(iso: String?): Long? =
         AttendanceBleProtocol.parseIsoToEpochMs(iso)
 
+    // Latch Session — starts radio probing immediately while fail-closed join runs in parallel
     private fun resolveBeaconLatch(epoch: Int) {
         if (epoch != latchEpoch || studentJoinInProgress || studentPhase != StudentPhase.LISTENING_FOR_TEACHER) return
         val chosen = beaconCandidates.values
@@ -1912,8 +1841,6 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
         detectedSessionId = chosen.sessionId
         detectedSessionSalt = chosen.sessionSalt
 
-        // Latch: radio starts immediately; join runs in parallel (8s), fail closed.
-        // Block game/gather UI until join verdict.
         studentJoinInProgress = true
         studentStatusMessage = "Joining session…"
         rawDiscoveredPeers.clear()
@@ -1957,11 +1884,9 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
                 activeRssiCutoff = (joinData.rssiCutoff ?: DEFAULT_RSSI_CUTOFF).coerceIn(-88, -84)
                 listeningCapJob?.cancel(); listeningCapJob = null
                 studentStatusMessage = null
-                // Join OK: enter probing/game phase per server schedule
                 studentPhase = StudentPhase.PROBING_NEIGHBORS
                 startStudentScheduleLoop()
-                // Teardown +330s from game start = 5min after teacher's 40s timer end
-                // (game starts at session start + 10s; 40 + 300 - 10 = 330)
+                // Safety Teardown — ends radio phases 5min after session end while preserving verdict UI
                 teardownJob?.cancel()
                 teardownJob = viewModelScope.launch {
                     val gs = gameStartsMs()
@@ -1969,8 +1894,6 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
                         val delayMs = (gs + 330_000L - serverNowMs()).coerceAtLeast(0L)
                         delay(delayMs)
                         withContext(Dispatchers.Main) {
-                            // Verdict/waiting screens persist until the user backs out or
-                            // closes the app; teardown only ends radio-era phases.
                             if (studentPhase == StudentPhase.PROBING_NEIGHBORS ||
                                 studentPhase == StudentPhase.DISCOVERY_COMPLETE
                             ) {
@@ -1984,11 +1907,11 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
+    // Abort Session
     private fun abortStudentSession(reason: String) {
         studentJoinInProgress = false
         stopStudentScheduleJobs()
         releaseProbingWakeLock()
-        studentTimer?.cancel(); studentTimer = null
         auditPollingJob?.cancel(); auditPollingJob = null
         onStopScanning?.invoke()
         onStopBroadcasting?.invoke()
@@ -1999,6 +1922,7 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
         isChimpChallengeActive = false
     }
 
+    // Stop Jobs
     private fun stopStudentScheduleJobs() {
         uploadJob?.cancel(); uploadJob = null
         postGameFallbackJob?.cancel(); postGameFallbackJob = null
@@ -2010,12 +1934,14 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
         earlyFaceUploadJob?.cancel(); earlyFaceUploadJob = null
     }
 
+    // Schedule Clock
     private fun serverNowMs(): Long = System.currentTimeMillis() + serverTimeOffsetMs
     fun currentServerTimeOffsetMs(): Long = serverTimeOffsetMs
     fun gameStartsAtMsValue(): Long? = parseIsoToEpochMs(gameStartsAtIso)
     private fun gameStartsMs(): Long? = gameStartsAtMsValue()
     private fun gameEndsMs(): Long? = parseIsoToEpochMs(gameEndsAtIso)
 
+    // Schedule Loop — stops probing radio at game end and schedules fallback upload
     private fun startStudentScheduleLoop() {
         postGameUploadTriggered = false
         scheduleTickJob?.cancel()
@@ -2025,12 +1951,10 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
                 val ge = gameEndsMs()
                 val now = serverNowMs()
                 if (ge != null && now >= ge) {
-                    // Game over: stop gather radio; wait for face capture/score then upload.
                     studentDiscoverySecondsRemaining = 0
                     onSwitchScanLatency?.invoke(false)
                     onStopScanning?.invoke()
                     onStopBroadcasting?.invoke()
-                    // Fallback: if capture hasn't arrived shortly, upload anyway.
                     postGameFallbackJob?.cancel()
                     postGameFallbackJob = viewModelScope.launch {
                         delay(1500L)
@@ -2044,6 +1968,7 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
+    // One-Shot Upload — jitters start and awaits early face check before retrying inside 8s tail
     private fun scheduleOneShotUpload() {
         if (uploadJob?.isActive == true) return
         uploadJob = viewModelScope.launch(Dispatchers.Main) {
@@ -2052,7 +1977,6 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
             if (!earlyFaceVerified && earlyFaceUploadJob?.isActive == true) {
                 withTimeoutOrNull(1_500L) { earlyFaceUploadJob?.await() }
             }
-            // Upload window inside 8s post-game tail; retry quickly if transient error.
             var attempts = 0
             while (attempts < 4 && studentPhase != StudentPhase.STANDBY) {
                 attempts++
@@ -2065,7 +1989,6 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
                 delay(800L)
             }
             if (studentPhase == StudentPhase.PROBING_NEIGHBORS) {
-                // keep light scan for verdict/poll if upload unresolved
                 onSwitchScanLatency?.invoke(false)
                 onStartScanning?.invoke()
                 studentPhase = if (hasLocalDefenseFailed) StudentPhase.UNVERIFIED_FLAGGED else StudentPhase.WAITING_FOR_AUDIT
@@ -2074,14 +1997,15 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
+    // Packet Handler — ignores teacher mode and routes verdicts, beacons, and peer probes
     fun onPacketReceived(rssi: Int, messageText: String) {
         val cleanMsg = messageText.trim()
 
         if (isTeacherMode) return
-        // Any received packet proves the scan is alive (watchdog silence check)
+        // Watchdog Heartbeat
         lastBlePacketHeardElapsedMs = android.os.SystemClock.elapsedRealtime()
 
-        // Process teacher air verdict packets with offline/online gating (H5 '\'+targetId or legacy V:<id>:OK)
+        // Air Verdict — confirms immediately offline or notes match while online poll verifies
         val verdictTarget = AttendanceBleProtocol.parseVerdictTarget(cleanMsg)
         if (verdictTarget != null) {
             if (AttendanceBleProtocol.matchesVerdictTarget(verdictTarget, studentShortId, currentRollNumber)) {
@@ -2103,10 +2027,9 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
             return
         }
 
-        // Teacher beacon: H5 '/'+token(4)+wireSalt(4)+[semester], legacy S:/SESSION:
+        // Teacher Beacon — pre-filters mismatched semester for UX before server gate checks
         val beacon = AttendanceBleProtocol.parseTeacherBeacon(cleanMsg)
         if (beacon != null && studentPhase == StudentPhase.LISTENING_FOR_TEACHER && !studentJoinInProgress) {
-            // Local class pre-filter (UX only — server gate is authoritative)
             val profileSemester = SessionManager.default.currentUser?.semester
             if (beacon.semester != null && profileSemester != null && beacon.semester != profileSemester) {
                 studentStatusMessage = "Nearby class is Semester ${beacon.semester} — your profile says Semester $profileSemester"
@@ -2116,7 +2039,7 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
             return
         }
 
-        // Student peer discovery packet: "<latched session token (4 chars)><peer short id (6 chars)>"
+        // Peer Probe
         val peerId = if (studentPhase == StudentPhase.PROBING_NEIGHBORS) {
             AttendanceBleProtocol.parsePeerProbe(cleanMsg, detectedSessionId, studentShortId)
         } else null
@@ -2130,14 +2053,9 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
             rawDiscoveredPeers[peerId] = updatedPeer
             return
         }
-
-        // Throttled diagnostic point for unrecognized/ignored packets
-        val nowMs = android.os.SystemClock.elapsedRealtime()
-        if (nowMs - lastNeglectedPacketLogMs > 2000) {
-            lastNeglectedPacketLogMs = nowMs
-        }
     }
 
+    // Audit Poll — polls up to 3min for completion and holds false failure during cognitive rescue
     fun startPollingForAudit(sessionId: String) {
         if (sessionId.isBlank() || sessionId == "----") return
         auditPollingJob?.cancel()
@@ -2145,7 +2063,7 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
             var attempts = 0
             var postCompletedAttempts = 0
             var nextDelayMs = 2000L
-            while (isActive && attempts < 90) { // Poll for ~3 minutes while teacher session completes
+            while (isActive && attempts < 90) {
                 attempts++
                 delay(nextDelayMs)
                 try {
@@ -2177,10 +2095,7 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
                                             stopBcast = true
                                         )
                                     } else if (pendingCognitiveRescue) {
-                                        // Teacher finalized while this game was still running;
-                                        // the server stamped a pending-score failure and our
-                                        // final check-in rescues it within the grace window —
-                                        // keep waiting instead of flashing a false failure.
+                                        // Cognitive Rescue — waits for late check-in when teacher finalized mid-game
                                         applyOrDeferStudentPhase(StudentPhase.WAITING_FOR_AUDIT, null)
                                     } else {
                                         val msg = when {
@@ -2211,7 +2126,7 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
                             } else if (postCompletedAttempts >= 3) {
                                 break
                             } else {
-                                // Brief slow window for immediate post-finalize instructor override; manual refresh covers later flips.
+                                // Override Window — slows poll before stopping so immediate teacher overrides appear
                                 nextDelayMs = 5000L
                             }
                         } else if (session?.status == "CANCELLED") {
@@ -2228,8 +2143,7 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
                     }
                 } catch (_: Exception) { }
             }
-            // Poll exhausted without a verdict — surface an honest result instead
-            // of hanging on the waiting screen forever.
+            // Poll Timeout — surfaces flagged state instead of spinning forever
             withContext(Dispatchers.Main) {
                 if (studentPhase == StudentPhase.WAITING_FOR_AUDIT) {
                     studentPhase = StudentPhase.UNVERIFIED_FLAGGED
@@ -2240,10 +2154,8 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
-    // Reset student state and resume scanning when session is cancelled
+    // Session Cancelled — resets capture state and resumes listening
     private fun handleSessionCancelled() {
-        studentTimer?.cancel()
-        studentTimer = null
         studentDiscoverySecondsRemaining = 0
         onStopBroadcasting?.invoke()
         rawDiscoveredPeers.clear()
@@ -2264,12 +2176,8 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
         onStartScanning?.invoke()
     }
 
-    // Reset student state and resume scanning when the session expired before the audit
-    // completed (H3: teacher re-created the session or it lapsed mid-audit — students should
-    // not hang on a session that will never reach COMPLETED).
+    // Session Expired — resumes listening so students do not hang on expired sessions
     private fun handleSessionExpired() {
-        studentTimer?.cancel()
-        studentTimer = null
         studentDiscoverySecondsRemaining = 0
         onStopBroadcasting?.invoke()
         rawDiscoveredPeers.clear()
@@ -2290,72 +2198,11 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
         onStartScanning?.invoke()
     }
 
-    fun refreshAuditStatus() {
-        val sessId = detectedSessionId.takeIf { it != "----" } ?: backendSessionId ?: return
-        viewModelScope.launch(Dispatchers.IO) {
-            withContext(Dispatchers.Main) { isRefreshingAudit = true }
-            try {
-                val res = api.getSessionDetails(sessId)
-                if (res.isSuccessful) {
-                    val session = res.body()
-                    if (session != null && session.status == "COMPLETED") {
-                        val currentUserId = SessionManager.default.currentUser?.id
-                        val myRecord = session.records?.firstOrNull { rec ->
-                            rec.bleDeviceId.equals(studentShortId, ignoreCase = true) ||
-                            (rec.rollNumber != null && rec.rollNumber.equals(currentRollNumber, ignoreCase = true)) ||
-                            (currentUserId != null && rec.studentId == currentUserId)
-                        }
-                        withContext(Dispatchers.Main) {
-                            auditedRecord = myRecord
-                            if (myRecord != null) {
-                                if (isVerified(myRecord.status)) {
-                                    applyOrDeferStudentPhase(
-                                        StudentPhase.VERIFIED_PRESENT,
-                                        "Attendance Confirmed",
-                                        stopScan = true,
-                                        stopBcast = true
-                                    )
-                                } else if (
-                                    myRecord.status == "COGNITIVE_CHALLENGE_FAILED" &&
-                                    chimpScore != null && (chimpScore as Int) >= 15
-                                ) {
-                                    applyOrDeferStudentPhase(StudentPhase.WAITING_FOR_AUDIT, null)
-                                } else {
-                                    val msg = when {
-                                        hasLocalDefenseFailed -> "Attendance not confirmed. Please see instructor."
-                                        myRecord.status == "SPOOFER_REJECTED" -> "Peer claims unconfirmed — please ask your instructor to review"
-                                        myRecord.status == "UNVERIFIED" -> "Attendance not confirmed — instructor will verify"
-                                        myRecord.status == "ISOLATED_FLAGGED" -> "Needs instructor confirmation"
-                                        myRecord.status == "FLAGGED_WITNESSED" -> "Verified classmates witnessed you — instructor confirmation needed"
-                                        else -> "Attendance not confirmed"
-                                    }
-                                    applyOrDeferStudentPhase(StudentPhase.UNVERIFIED_FLAGGED, msg, startScan = true)
-                                }
-                            }
-                        }
-                    } else if (session?.status == "CANCELLED") {
-                        withContext(Dispatchers.Main) {
-                            handleSessionCancelled()
-                        }
-                    } else if (session?.status == "EXPIRED") {
-                        withContext(Dispatchers.Main) {
-                            handleSessionExpired()
-                        }
-                    }
-                }
-            } catch (_: Exception) {
-            } finally {
-                withContext(Dispatchers.Main) { isRefreshingAudit = false }
-            }
-        }
-    }
-
+    // Teardown — cancels timers/jobs and nulls Activity-bound radio lambdas to prevent leaks
     override fun onCleared() {
         super.onCleared()
         teacherTimer?.cancel()
         teacherTimer = null
-        studentTimer?.cancel()
-        studentTimer = null
         listeningCapJob?.cancel()
         listeningCapJob = null
         scheduleTickJob?.cancel()
@@ -2380,11 +2227,6 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
         auditPollingJob?.cancel()
         auditPollingJob = null
         releaseProbingWakeLock()
-        // R8 (review §0.2): drop the Activity-wired BLE bridge lambdas. The
-        // cleared ViewModel used to keep referencing lambdas that capture the
-        // scanner bound to the (destroying) Activity — an Activity leak for as
-        // long as the VM lived on. All invoke sites are `?.invoke()`, so the
-        // nulled bridges simply become no-ops.
         onStartBroadcasting = null
         onStopBroadcasting = null
         onStartScanning = null
@@ -2393,10 +2235,7 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
     }
 }
 
-/**
- * Retries session finalization across transient network/DNS drops and falls back
- * to reading session details when the server's scheduled timer has already completed it.
- */
+// Finalize Recovery — retries transient drops and reads session details if timer already completed it
 internal suspend fun finalizeSessionWithRecovery(
     retryDelaysMs: List<Long> = listOf(1200L, 2500L, 4000L),
     isCancelled: () -> Boolean = { false },
@@ -2428,6 +2267,7 @@ internal suspend fun finalizeSessionWithRecovery(
     return result
 }
 
+// Transient Check
 private fun <T> isTransientFinalizationFailure(result: NetworkResult<T>): Boolean {
     return result is NetworkResult.Exception ||
         (result as? NetworkResult.Error)?.code?.let { it in 500..599 || it == 408 || it == 429 } == true

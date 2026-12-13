@@ -20,9 +20,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.TimeZone
 
-// Auth, session hydration, course catalogue, session history, and heatmap fetching extensions
-// extracted from AttendanceViewModel to separate CRUD/account concerns from live BLE timing logic.
+// Account Extensions — auth, cache hydration, courses, history, and heatmaps separated from live BLE timing
 
+// Legacy Hydration — migrates old SharedPreferences auth tokens into SessionManager once
 internal fun AttendanceViewModel.hydrateSessionFromLegacyPrefs() {
     val legacyToken = prefs.getString("auth_token", null)
     if (SessionManager.default.isLoggedIn) {
@@ -48,6 +48,7 @@ internal fun AttendanceViewModel.hydrateSessionFromLegacyPrefs() {
     prefs.edit().remove("auth_token").apply()
 }
 
+// Prefs Sync
 internal fun AttendanceViewModel.syncLocalSessionPrefs(roll: String?, name: String, role: String) {
     roll?.let { currentRollNumber = it }
     prefs.edit()
@@ -57,6 +58,7 @@ internal fun AttendanceViewModel.syncLocalSessionPrefs(roll: String?, name: Stri
         .apply()
 }
 
+// Login
 internal fun AttendanceViewModel.performLogin(
     email: String,
     pass: String,
@@ -100,6 +102,7 @@ internal fun AttendanceViewModel.performLogin(
     }
 }
 
+// Login OTP
 internal fun AttendanceViewModel.performVerifyLoginOtp(
     email: String,
     otpCode: String,
@@ -133,6 +136,7 @@ internal fun AttendanceViewModel.performVerifyLoginOtp(
     }
 }
 
+// Register
 internal fun AttendanceViewModel.performRegister(
     req: RegisterRequest,
     onOtpRequired: (String) -> Unit,
@@ -162,6 +166,7 @@ internal fun AttendanceViewModel.performRegister(
     }
 }
 
+// Register OTP
 internal fun AttendanceViewModel.performVerifyRegisterOtp(
     email: String,
     otpCode: String,
@@ -197,6 +202,7 @@ internal fun AttendanceViewModel.performVerifyRegisterOtp(
     }
 }
 
+// Resend OTP
 internal fun AttendanceViewModel.performResendOtp(
     email: String,
     purpose: String,
@@ -223,6 +229,7 @@ internal fun AttendanceViewModel.performResendOtp(
     }
 }
 
+// Term Reset — clears session, course, and heatmap caches across term/user switches
 fun AttendanceViewModel.clearTermScopedState() {
     stopTeacherSession()
     resetStudentSession()
@@ -249,6 +256,7 @@ fun AttendanceViewModel.clearTermScopedState() {
     cloudStatusMessage = null
 }
 
+// Logout — revokes real JWTs non-cancellably because local session clears immediately
 internal fun AttendanceViewModel.performLogout(notifyServer: Boolean) {
     if (notifyServer) {
         val token = SessionManager.default.activeToken
@@ -259,7 +267,6 @@ internal fun AttendanceViewModel.performLogout(notifyServer: Boolean) {
                     try {
                         AttendanceApiClient.service.logout("Bearer $token")
                     } catch (_: Exception) {
-                        // Server unreachable or token already revoked — local logout proceeds either way
                     }
                 }
             }
@@ -277,13 +284,14 @@ internal fun AttendanceViewModel.performLogout(notifyServer: Boolean) {
         .apply()
 }
 
+// Cache Keys
 private const val CACHE_KEY_COURSES = "courses"
 private const val CACHE_KEY_PAST_SESSIONS = "past_sessions"
 
-private fun coursesCacheKey(user: com.college.core.model.User? = SessionManager.default.currentUser): String =
+private fun coursesCacheKey(user: User? = SessionManager.default.currentUser): String =
     DeviceCacheStore.termScopedKey(CACHE_KEY_COURSES, user)
 
-private fun pastSessionsCacheKey(user: com.college.core.model.User? = SessionManager.default.currentUser): String =
+private fun pastSessionsCacheKey(user: User? = SessionManager.default.currentUser): String =
     DeviceCacheStore.termScopedKey(CACHE_KEY_PAST_SESSIONS, user)
 
 private fun teacherStudentsCacheKey(
@@ -305,6 +313,7 @@ private fun teacherHeatmapCacheKey(
     "teacher_heatmap_${studentId}_${program.trim().lowercase()}_${department.orEmpty().trim().lowercase()}_${semester ?: 0}_$days"
 )
 
+// Disk Hydration
 internal fun AttendanceViewModel.hydrateAcademicCachesFromDisk() {
     val user = SessionManager.default.currentUser ?: return
     val uid = user.id
@@ -325,6 +334,7 @@ internal fun AttendanceViewModel.hydrateAcademicCachesFromDisk() {
     }
 }
 
+// Course Catalogue — throttles repeated fetches to 5s unless forced
 internal fun AttendanceViewModel.fetchCourses(force: Boolean = false) {
     val coursesKey = coursesCacheKey()
     val nowMs = System.currentTimeMillis()
@@ -388,6 +398,7 @@ internal fun AttendanceViewModel.fetchCourses(force: Boolean = false) {
     }
 }
 
+// Create Course
 internal fun AttendanceViewModel.submitCreateCourse(
     courseCode: String,
     courseName: String,
@@ -419,6 +430,7 @@ internal fun AttendanceViewModel.submitCreateCourse(
     }
 }
 
+// Flagged Check
 private fun AttendanceSessionResponse.mayHaveFlaggedFaces(): Boolean {
     if (sessionToken.startsWith("MAN-", ignoreCase = true) ||
         classType.equals("MANUAL", ignoreCase = true)
@@ -438,6 +450,7 @@ private fun AttendanceSessionResponse.mayHaveFlaggedFaces(): Boolean {
     }
 }
 
+// Session Details — merges list metadata into detail response when fields are omitted
 internal fun AttendanceViewModel.fetchSessionDetails(session: AttendanceSessionResponse) {
     detailFetchJob?.cancel()
     detailFetchJob = null
@@ -522,6 +535,7 @@ internal fun AttendanceViewModel.fetchSessionDetails(session: AttendanceSessionR
     }
 }
 
+// Session History — treats cached empty list as truth so skeletons do not flash
 internal fun AttendanceViewModel.fetchSessionHistory() {
     if (!SessionManager.default.isLoggedIn) return
     val sessionsKey = pastSessionsCacheKey()
@@ -530,7 +544,6 @@ internal fun AttendanceViewModel.fetchSessionHistory() {
         if (!alreadyLoaded) {
             val cached = DeviceCacheStore.default.readList<AttendanceSessionResponse>(sessionsKey)
             if (cached != null) {
-                // Disk cache (even empty []) is known truth; avoid flashing skeletons before refreshing.
                 withContext(Dispatchers.Main) {
                     pastSessionsLoadedKey = sessionsKey
                     if (pastSessions != cached) {
@@ -567,6 +580,7 @@ internal fun AttendanceViewModel.fetchSessionHistory() {
     }
 }
 
+// Student Heatmap
 internal fun AttendanceViewModel.fetchStudentHeatmap(days: Int) {
     if (!SessionManager.default.isLoggedIn) return
     heatmapFetchJob?.cancel()
@@ -625,6 +639,7 @@ internal fun AttendanceViewModel.fetchStudentHeatmap(days: Int) {
     }
 }
 
+// Class Roster
 internal fun AttendanceViewModel.fetchTeacherClassStudents(
     program: String,
     department: String,
@@ -706,6 +721,7 @@ internal fun AttendanceViewModel.fetchTeacherClassStudents(
     }
 }
 
+// Student Audit
 internal fun AttendanceViewModel.fetchTeacherScopedStudentHeatmap(
     student: TeacherStudentSummaryItem,
     days: Int = 180

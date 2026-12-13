@@ -1,3 +1,5 @@
+# Email Service
+
 import asyncio
 import logging
 import secrets
@@ -10,15 +12,12 @@ import httpx
 from app.config import settings
 from app.core.security import is_test_environment
 
-# uvicorn.error is the app-wide logger with a Render-visible handler: the
-# generic "email_service" logger had no handler configured anywhere, so every
-# dispatch line (including successful Brevo 202s) vanished from production
-# logs and non-delivery was undiagnosable.
 logger = logging.getLogger("uvicorn.error")
 
 _email_clients_by_loop: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, httpx.AsyncClient] = weakref.WeakKeyDictionary()
 
 
+# Email Client — cached per event loop to avoid cross-loop socket reuse
 def _get_email_client() -> httpx.AsyncClient:
     loop = asyncio.get_running_loop()
     client = _email_clients_by_loop.get(loop)
@@ -28,12 +27,12 @@ def _get_email_client() -> httpx.AsyncClient:
     return client
 
 
-# Generates a cryptographically secure 6-digit numeric OTP code
+# OTP Generator
 def generate_otp() -> str:
     return f"{secrets.randbelow(900000) + 100000}"
 
 
-# Dispatches plain text email via Brevo HTTPS API
+# Brevo Transport
 async def _send_brevo_email_async(to_email: str, subject: str, text_content: str) -> bool:
     if not settings.BREVO_API_KEY:
         return False
@@ -64,7 +63,7 @@ async def _send_brevo_email_async(to_email: str, subject: str, text_content: str
         return False
 
 
-# Sends plain text email using standard SMTP
+# SMTP Transport
 def _send_smtp_email_sync(to_email: str, subject: str, text_content: str) -> bool:
     if not settings.SMTP_HOST:
         return False
@@ -88,20 +87,20 @@ def _send_smtp_email_sync(to_email: str, subject: str, text_content: str) -> boo
         return False
 
 
-# Dispatches OTP verification email via Brevo API or SMTP fallback
+# OTP Sender
 async def send_otp_email(to_email: str, otp_code: str, purpose: str = "LOGIN") -> bool:
     subject = f"{otp_code} is your verification code"
     text_content = f"Your verification code is: {otp_code}\n\nThis code will expire in {settings.OTP_EXPIRE_MINUTES} minutes."
 
-    # Log email dispatch event without leaking plaintext code
+    # Dispatch Log — never log the OTP value itself
     logger.info(f"[OTP DISPATCH] To: {to_email} | Purpose: {purpose}")
 
-    # Dispatches email via Brevo HTTPS API if configured
+    # Brevo Primary
     if settings.BREVO_API_KEY:
         if await _send_brevo_email_async(to_email, subject, text_content):
             return True
 
-    # Falls back to SMTP server if configured
+    # SMTP Fallback
     if settings.SMTP_HOST:
         if settings.BREVO_API_KEY:
             logger.info(f"[OTP DISPATCH] Brevo failed — trying SMTP fallback for {to_email}")
@@ -109,7 +108,7 @@ async def send_otp_email(to_email: str, otp_code: str, purpose: str = "LOGIN") -
             logger.info(f"[OTP DISPATCH] Sending via SMTP to {to_email}")
         return await asyncio.to_thread(_send_smtp_email_sync, to_email, subject, text_content)
 
-    # Return success for local test suites when mailers are disabled
+    # Test Bypass — skips real network delivery in test environments
     if is_test_environment():
         return True
 
@@ -117,9 +116,7 @@ async def send_otp_email(to_email: str, otp_code: str, purpose: str = "LOGIN") -
     return False
 
 
-# Background-task wrapper: FastAPI BackgroundTasks discard coroutine return
-# values, so dispatch failures would silently vanish at the call sites. This
-# wrapper observes the result and logs a loud error when no email is sent.
+# Background Dispatch
 async def dispatch_otp_email(to_email: str, otp_code: str, purpose: str = "LOGIN") -> None:
     sent = await send_otp_email(to_email, otp_code, purpose=purpose)
     if not sent:

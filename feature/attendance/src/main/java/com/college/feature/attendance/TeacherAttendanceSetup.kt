@@ -1,3 +1,5 @@
+// Attendance Setup
+
 package com.college.feature.attendance
 
 import com.college.core.ui.components.GlassDropdownField
@@ -26,7 +28,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.college.feature.attendance.network.CourseResponse
 
-// Course selection and session configuration form
+// Setup Form — cascades course metadata and resets dependent fields so stale selections cannot start a session
 @Composable
 internal fun TakeAttendanceSelectionView(
     onStartSession: () -> Unit,
@@ -48,6 +50,7 @@ internal fun TakeAttendanceSelectionView(
     var selectedUnit by remember { mutableStateOf("NONE") }
     var topicCovered by remember { mutableStateOf("NONE") }
 
+    // Filter Cascade — normalizes dots to dashes so legacy program names match college config
     val programOptions = remember(availableCourses) {
         availableCourses.mapNotNull { it.program?.replace(".", "-")?.trim() }
             .filter { it.isNotBlank() }
@@ -172,6 +175,7 @@ internal fun TakeAttendanceSelectionView(
         )
     }
 
+    // Academic Selectors
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -278,7 +282,7 @@ internal fun TakeAttendanceSelectionView(
             onBeforeExpand = onSnapHeaderUp
         )
 
-        // Cloud sync and audit status banner
+        // Sync Banner
         if (cloudStatusMessage != null || isCloudSyncing) {
             GlassSurface(
                 modifier = Modifier.fillMaxWidth(),
@@ -304,7 +308,7 @@ internal fun TakeAttendanceSelectionView(
 
         Spacer(modifier = Modifier.height(6.dp))
 
-        // Plain "Manual" trigger to the left of the "Start Attendance" pill (no island on manual)
+        // Launch Controls — keeps Manual as plain text so Start Attendance stays the primary action
         val canStart = selectedCourseObj != null &&
             subjectName != "NONE" &&
             selectedUnit != "NONE" &&
@@ -371,5 +375,3 @@ internal fun TakeAttendanceSelectionView(
         Spacer(modifier = Modifier.height(16.dp))
     }
 }
-
-// Formats session start timestamp into clean date and time

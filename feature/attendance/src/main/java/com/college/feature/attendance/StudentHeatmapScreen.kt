@@ -1,3 +1,5 @@
+// Student Heatmap
+
 package com.college.feature.attendance
 
 import androidx.compose.animation.AnimatedContent
@@ -62,7 +64,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
-import kotlinx.coroutines.launch
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -82,6 +83,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -107,10 +109,12 @@ import com.college.feature.attendance.network.StudentHeatmapResponse
 import com.college.feature.attendance.network.StudentHeatmapSessionItem
 import com.college.feature.attendance.network.StudentHeatmapSummary
 import com.college.feature.attendance.viewmodel.AttendanceViewModel
+import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Locale
 import java.util.TimeZone
 
+// Day Snapshot
 internal data class HeatmapDaySnapshot(
     val date: String,
     val presentCount: Int,
@@ -120,23 +124,27 @@ internal data class HeatmapDaySnapshot(
     val level: Int
 )
 
+// Week Column
 internal data class HeatmapWeekColumn(
     val weekIndex: Int,
     val monthLabel: String?,
     val days: List<String?>
 )
 
+// Month Block
 internal data class HeatmapMonthBlock(
     val monthLabel: String,
     val columns: List<HeatmapWeekColumn>
 )
 
+// Selection State
 internal data class HeatmapSelectionState(
     val summary: StudentHeatmapSummary,
     val daySnapshotsByDate: Map<String, HeatmapDaySnapshot>,
     val sessionsByDate: Map<String, List<StudentHeatmapSessionItem>>
 )
 
+// Date Formatting — ThreadLocal avoids recreating SimpleDateFormat across recompositions
 private val HEATMAP_UTC: TimeZone = UtcIsoDateFormat.UTC_ZONE
 private val HEATMAP_MONTH_LABELS = arrayOf(
     "Jan", "Feb", "Mar", "Apr", "May", "Jun",
@@ -147,6 +155,7 @@ private val HEATMAP_PRETTY_DAY = object : ThreadLocal<SimpleDateFormat>() {
         SimpleDateFormat("EEE, dd MMM yyyy", Locale.getDefault()).apply { timeZone = HEATMAP_UTC }
 }
 
+// ISO Parsing
 private fun parseIsoYmd(raw: String): IntArray? {
     val s = raw.trim()
     if (s.length != 10 || s[4] != '-' || s[7] != '-') return null
@@ -157,7 +166,7 @@ private fun parseIsoYmd(raw: String): IntArray? {
     return intArrayOf(y, m, d)
 }
 
-// Howard Hinnant Gregorian civil->epoch-day conversion (0 = 1970-01-01 Thursday).
+// Epoch Math — Howard Hinnant civil-to-epoch conversion avoids java.time allocation
 private fun daysFromCivil(year: Int, month: Int, day: Int): Int {
     val y = year - if (month <= 2) 1 else 0
     val era = if (y >= 0) y / 400 else (y - 399) / 400
@@ -168,6 +177,7 @@ private fun daysFromCivil(year: Int, month: Int, day: Int): Int {
     return era * 146097 + doe - 719468
 }
 
+// Month Length
 private fun daysInMonth(year: Int, month: Int): Int = when (month) {
     1, 3, 5, 7, 8, 10, 12 -> 31
     4, 6, 9, 11 -> 30
@@ -175,6 +185,7 @@ private fun daysInMonth(year: Int, month: Int): Int = when (month) {
     else -> 30
 }
 
+// ISO Formatting
 private fun formatCivilYmd(year: Int, month: Int, day: Int): String = buildString(10) {
     append(year)
     append('-')
@@ -185,7 +196,7 @@ private fun formatCivilYmd(year: Int, month: Int, day: Int): String = buildStrin
     append(day)
 }
 
-// Builds discrete month-separated Mon-Sun week blocks over [startDate..endDate] with pure integer Gregorian math.
+// Month Blocks — pure integer Gregorian math avoids java.time allocation per cell
 internal fun buildHeatmapMonthBlocks(startDate: String, endDate: String): List<HeatmapMonthBlock> {
     val startYmd = parseIsoYmd(startDate) ?: return emptyList()
     val endYmd = parseIsoYmd(endDate) ?: return emptyList()
@@ -206,7 +217,7 @@ internal fun buildHeatmapMonthBlocks(startDate: String, endDate: String): List<H
         val effEndDay = if (curYear == endYear && curMonth == endMonth) endYmd[2] else monthDaysCount
         if (effStartDay <= effEndDay) {
             val effStartEpoch = daysFromCivil(curYear, curMonth, effStartDay)
-            // 1970-01-01 was Thursday (index 3 in Mon=0..Sun=6)
+            // Weekday Offset — 1970-01-01 was Thursday (index 3 in Mon=0..Sun=6)
             val startDowMonZero = Math.floorMod(effStartEpoch + 3, 7)
             val monthLabel = HEATMAP_MONTH_LABELS[curMonth - 1]
             val monthColumns = ArrayList<HeatmapWeekColumn>(6)
@@ -249,10 +260,11 @@ internal fun buildHeatmapMonthBlocks(startDate: String, endDate: String): List<H
     return blocks
 }
 
+// Calendar Columns
 internal fun buildHeatmapCalendarColumns(startDate: String, endDate: String): List<HeatmapWeekColumn> =
     buildHeatmapMonthBlocks(startDate, endDate).flatMap { it.columns }
 
-// Selects backend-computed overall or per-course summaries & day levels without recomputing formulas client-side.
+// Selection Resolver — uses backend day levels and summaries without recomputing client-side
 internal fun resolveHeatmapSelection(
     response: StudentHeatmapResponse,
     selectedCourseCode: String?
@@ -312,12 +324,14 @@ internal fun resolveHeatmapSelection(
     )
 }
 
+// Header Formatting
 internal fun formatPrettyDayHeader(dateStr: String): String {
     val out = HEATMAP_PRETTY_DAY.get() ?: return dateStr
     val parsed = UtcIsoDateFormat.parseDate(dateStr) ?: return dateStr
     return out.format(parsed)
 }
 
+// Heatmap Screen
 @Composable
 fun StudentAttendanceHeatmapScreen(
     viewModel: AttendanceViewModel,
@@ -377,6 +391,7 @@ fun StudentAttendanceHeatmapScreen(
     }
 }
 
+// Heatmap Body
 @Composable
 internal fun AttendanceHeatmapBody(
     heatmap: StudentHeatmapResponse?,
@@ -386,7 +401,7 @@ internal fun AttendanceHeatmapBody(
     emptySessionsText: String = "No attendance sessions recorded yet.",
     alwaysShowStats: Boolean = false,
     onRetry: () -> Unit,
-    contentHorizontalPadding: androidx.compose.ui.unit.Dp = 0.dp,
+    contentHorizontalPadding: Dp = 0.dp,
     modifier: Modifier = Modifier
 ) {
     val colors = AppTheme.colors
@@ -399,14 +414,14 @@ internal fun AttendanceHeatmapBody(
         heatmap?.let { resolveHeatmapSelection(it, selectedCourseCode) }
     }
 
-    // Reset course selection cleanly if no longer present in refreshed payload.
+    // Course Reset — clears stale filter when refreshed payload omits that course
     LaunchedEffect(heatmap) {
         if (selectedCourseCode != null && heatmap != null && !heatmap.courseViews.containsKey(selectedCourseCode)) {
             selectedCourseCode = null
         }
     }
 
-    // Auto-select today (if active) or latest active day when data loads or subject filter switches.
+    // Initial Day — defaults to today or latest active day when data loads or filter changes
     LaunchedEffect(selection, heatmap?.startDate, heatmap?.endDate) {
         if (heatmap == null || selection == null) return@LaunchedEffect
         val cur = selectedDate
@@ -425,6 +440,7 @@ internal fun AttendanceHeatmapBody(
             .verticalEdgeFade(topEdgeHeight = 18.dp, bottomEdgeHeight = 44.dp)
     ) {
         when {
+            // Loading State
             heatmap == null && isLoading -> {
                 HeatmapSkeletonBody(
                     modifier = Modifier
@@ -433,6 +449,7 @@ internal fun AttendanceHeatmapBody(
                 )
             }
 
+            // Error State
             heatmap == null && errorMsg != null -> {
                 Column(
                     modifier = Modifier
@@ -480,6 +497,7 @@ internal fun AttendanceHeatmapBody(
                 }
             }
 
+            // Content List
             heatmap != null && selection != null -> {
                 val monthBlocks = remember(heatmap.startDate, heatmap.endDate) {
                     buildHeatmapMonthBlocks(heatmap.startDate, heatmap.endDate)
@@ -507,7 +525,7 @@ internal fun AttendanceHeatmapBody(
                         }
                     }
 
-                    // Subject filter bar (Filter + All, matching OlderSessionsView)
+                    // Filter Bar
                     if (heatmap.courses.isNotEmpty()) {
                         item(key = "course_filter_bar") {
                             HeatmapFilterBar(
@@ -520,7 +538,7 @@ internal fun AttendanceHeatmapBody(
                         }
                     }
 
-                    // GitHub-style heatmap + attendance % summary merged into one island
+                    // Heatmap Card
                     item(key = "heatmap_grid") {
                         val effectiveStatsExpanded = alwaysShowStats || isStatsExpanded
                         HeatmapGridCard(
@@ -549,7 +567,7 @@ internal fun AttendanceHeatmapBody(
                         )
                     }
 
-                    // Day details header (date only)
+                    // Day Header
                     item(key = "day_details_header") {
                         AnimatedContent(
                             targetState = activeDay,
@@ -568,7 +586,7 @@ internal fun AttendanceHeatmapBody(
                         }
                     }
 
-                    // Selected day sessions list (connected Library-style slices)
+                    // Session List
                     if (daySessions.isEmpty()) {
                         item(key = "day_sessions_empty") {
                             GlassSurface(
@@ -620,6 +638,7 @@ internal fun AttendanceHeatmapBody(
     }
 }
 
+// Summary Stats
 @Composable
 private fun HeatmapSummaryContent(
     summary: StudentHeatmapSummary,
@@ -711,6 +730,7 @@ private fun HeatmapSummaryContent(
     }
 }
 
+// Filter Bar
 @Composable
 private fun HeatmapFilterBar(
     hasActiveFilter: Boolean,
@@ -782,6 +802,7 @@ private fun HeatmapFilterBar(
     }
 }
 
+// Filter Dialog
 @Composable
 private fun HeatmapCourseFilterDialog(
     courses: List<StudentHeatmapCourseItem>,
@@ -898,6 +919,7 @@ private fun HeatmapCourseFilterDialog(
     }
 }
 
+// Heatmap Grid
 @Composable
 private fun HeatmapGridCard(
     monthBlocks: List<HeatmapMonthBlock>,
@@ -915,6 +937,7 @@ private fun HeatmapGridCard(
     val haptic = LocalHapticFeedback.current
     val scrollState = rememberScrollState()
 
+    // Auto Scroll — lands on the newest month column after initial layout
     LaunchedEffect(monthBlocks.size) {
         if (monthBlocks.isNotEmpty()) {
             scrollState.scrollTo(scrollState.maxValue)
@@ -967,7 +990,7 @@ private fun HeatmapGridCard(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.Top
             ) {
-                // Sticky left M T W T F S S weekday axis matched identically to month column structure
+                // Weekday Axis — aligned to month grid row offsets
                 Column(modifier = Modifier.padding(end = 8.dp)) {
                     Box(modifier = Modifier.height(monthHeaderHeight))
                     Spacer(modifier = Modifier.height(monthGridGap))
@@ -986,7 +1009,7 @@ private fun HeatmapGridCard(
                     }
                 }
 
-                // Horizontally scrollable discrete month blocks rendered onto a single Canvas (replaces ~200 nested cell Boxes)
+                // Month Canvas — single Canvas avoids ~200 nested cell composables
                 val density = LocalDensity.current
                 val textMeasurer = rememberTextMeasurer()
                 val cellPx = with(density) { cellSize.toPx() }
@@ -1034,9 +1057,7 @@ private fun HeatmapGridCard(
                         modifier = Modifier
                             .size(width = totalCanvasWidthDp, height = totalCanvasHeightDp)
                             .semantics {
-                                contentDescription = selectedDate?.let {
-                                    buildCellDescription(it, snapshotsByDate[it])
-                                } ?: "Attendance heatmap"
+                                contentDescription = buildCellDescription(selectedDate, snapshotsByDate[selectedDate])
                             }
                             .pointerInput(cellPx, cellGapPx, monthGapPx, headerPx, headerGridGapPx) {
                                 detectTapGestures { offset ->
@@ -1120,7 +1141,7 @@ private fun HeatmapGridCard(
 
             Spacer(modifier = Modifier.height(12.dp))
 
-            // Expand stats chevron (when collapsible) + borderless legend row: Less -> More ramp
+            // Legend Row
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = if (showStatsToggle) Arrangement.SpaceBetween else Arrangement.End,
@@ -1168,6 +1189,7 @@ private fun HeatmapGridCard(
                 }
             }
 
+            // Expandable Summary
             AnimatedVisibility(
                 visible = isStatsExpanded,
                 enter = expandVertically(
@@ -1188,6 +1210,7 @@ private fun HeatmapGridCard(
     }
 }
 
+// Tile Colors
 private val HEATMAP_EMPTY_TILE_COLOR = Color.Black.copy(alpha = 0.42f)
 private val HEATMAP_MISSED_TILE_COLOR = Color(0xFF451A1E)
 
@@ -1208,11 +1231,13 @@ private fun heatmapCellFillColor(snapshot: HeatmapDaySnapshot?): Color {
     return GITHUB_HEAT_GREENS[(snapshot.level - 1).coerceIn(0, GITHUB_HEAT_GREENS.lastIndex)]
 }
 
+// Cell Accessibility
 private fun buildCellDescription(dateStr: String, snapshot: HeatmapDaySnapshot?): String {
     if (snapshot == null || snapshot.totalSessionsCount == 0) return "$dateStr: No sessions"
     return "$dateStr: ${snapshot.presentCount} present, ${snapshot.absentCount} absent, ${snapshot.leaveCount} leave"
 }
 
+// Session Row
 @Composable
 private fun HeatmapSessionRow(
     session: StudentHeatmapSessionItem,
@@ -1278,6 +1303,7 @@ private fun HeatmapSessionRow(
     }
 }
 
+// Skeleton Loader
 @Composable
 private fun HeatmapSkeletonBody(modifier: Modifier = Modifier) {
     val transition = rememberInfiniteTransition(label = "heatmap_skeleton")

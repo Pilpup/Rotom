@@ -1,3 +1,5 @@
+// Protocol Tests
+
 package com.college.feature.attendance
 
 import com.college.feature.attendance.network.AttendanceRecordItem
@@ -13,8 +15,10 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
+// Protocol Suite
 class AttendanceProtocolAndCsvTest {
 
+    // Device ID
     @Test
     fun deriveShortDeviceId_isDeterministicUppercaseSixHexChars() {
         val a = AttendanceBleProtocol.deriveShortDeviceId("23cs001")
@@ -27,6 +31,7 @@ class AttendanceProtocolAndCsvTest {
         assertEquals(AttendanceBleProtocol.deriveShortDeviceId("LOCAL1"), fallback)
     }
 
+    // Beacon Codec
     @Test
     fun beaconBuildAndParse_supportsCompactAndLegacyPackets() {
         assertEquals("/A1B2Z9Y83", AttendanceBleProtocol.buildTeacherBeacon("A1B2", "Z9Y8", 3))
@@ -58,6 +63,7 @@ class AttendanceProtocolAndCsvTest {
         assertNull(AttendanceBleProtocol.parseTeacherBeacon("UNRELATED"))
     }
 
+    // Verdict Matching
     @Test
     fun verdictParsingAndMatching_coversCompactAndLegacyShapes() {
         assertEquals("3fA9c1", AttendanceBleProtocol.parseVerdictTarget(" \\3fA9c1 "))
@@ -73,6 +79,7 @@ class AttendanceProtocolAndCsvTest {
         assertFalse(AttendanceBleProtocol.matchesVerdictTarget("   ", "3FA9C1", "23CS015"))
     }
 
+    // Peer Probes — ignores self-echo and malformed prefixes to prevent mesh loops
     @Test
     fun peerProbeParsing_rejectsOwnEchoPrefixesAndGarbage() {
         assertEquals("DEAD01", AttendanceBleProtocol.parsePeerProbe("A1B2dead01", "A1B2", "CAFE99"))
@@ -84,6 +91,7 @@ class AttendanceProtocolAndCsvTest {
         assertNull(AttendanceBleProtocol.parsePeerProbe("ZZZZDEAD01", "A1B2", "CAFE99"))
     }
 
+    // RSSI Median — caps ring buffer at 10 samples and picks upper-middle index
     @Test
     fun peerDataRingBuffer_capsWindowAndComputesMedian() {
         var peer = PeerData("PEER01")
@@ -91,15 +99,15 @@ class AttendanceProtocolAndCsvTest {
             peer = peer.withSample(rssi, maxSamples = 10)
         }
         assertEquals(10, peer.sampleCount)
-        // Sorted remaining samples: -80, -70, -60, -50, -40, -30, -20, -10, -5, -1 -> index 5 = -30
         assertEquals(-30, peer.medianRssi)
     }
 
+    // Peer Ranking — drops 1-packet passersby unless <= 2 peers exist for desk testing
     @Test
     fun filterAndRankPeers_dropsSinglePacketHallwayFlukesAndRanksPersistence() {
         val singlePacketPasserby = PeerData("PASSER").withSample(-60)
-        val solidMid = PeerData("SOLID1").withSample(-74).withSample(-72) // median -72 (2 samples)
-        val morePersistentTie = PeerData("SOLID2").withSample(-73).withSample(-72).withSample(-71) // median -72 (3 samples)
+        val solidMid = PeerData("SOLID1").withSample(-74).withSample(-72)
+        val morePersistentTie = PeerData("SOLID2").withSample(-73).withSample(-72).withSample(-71)
         val tooWeak = PeerData("WEAK01").withSample(-90).withSample(-89)
 
         val ranked = AttendanceBleProtocol.filterAndRankPeers(
@@ -108,7 +116,6 @@ class AttendanceProtocolAndCsvTest {
         )
         assertEquals(listOf("SOLID2", "SOLID1"), ranked)
 
-        // Two-phone desk test (<= 2 peers): single packet stays allowed
         val twoPhoneRanked = AttendanceBleProtocol.filterAndRankPeers(
             peers = listOf(singlePacketPasserby),
             rssiCutoff = -86
@@ -116,6 +123,7 @@ class AttendanceProtocolAndCsvTest {
         assertEquals(listOf("PASSER"), twoPhoneRanked)
     }
 
+    // Timestamp Parsing
     @Test
     fun parseIsoToEpochMs_handlesIsoVariantsAndRejectsGarbage() {
         val utcZ = AttendanceBleProtocol.parseIsoToEpochMs("2026-12-03T06:00:00Z")
@@ -129,6 +137,7 @@ class AttendanceProtocolAndCsvTest {
         assertNull(AttendanceBleProtocol.parseIsoToEpochMs("not-a-timestamp"))
     }
 
+    // CSV Export — verifies numeric roll sorting and BTech-only Branch row
     @Test
     fun csvExporter_sortsLongRollNumbersNumericallyAndRespectsCourseFields() {
         val records = listOf(
@@ -200,6 +209,7 @@ class AttendanceProtocolAndCsvTest {
         assertFalse(bcaCsv.contains("\nBranch,"))
     }
 
+    // Teacher Helpers
     @Test
     fun teacherSectionHelpers_classifyStatusAndCompareRolls() {
         val verified = AttendanceRecordItem(bleDeviceId = "A", status = "VERIFIED", verificationMethod = "MESH")

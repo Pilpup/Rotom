@@ -1,3 +1,5 @@
+// App Theme
+
 package com.college.core.ui.theme
 
 import android.app.Activity
@@ -16,7 +18,7 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalView
 import androidx.core.view.WindowCompat
 
-// Color palette tokens supporting light and dark themes
+// Theme Tokens
 @Immutable
 data class AppColors(
     val background: Color,
@@ -52,7 +54,7 @@ data class AppColors(
     val featureAbout: Color = Color(0xFF94A3B8)
 )
 
-// Fixed Dark Mode color tokens
+// Dark Palette
 val DarkColors = AppColors(
     background = Color(0xFF0C0A17),
     surface = Color(0xFF161326),
@@ -78,10 +80,10 @@ val DarkColors = AppColors(
     isDark = true
 )
 
-// CompositionLocal for theme color palette (locked to DarkColors)
+// Theme Local — locked to DarkColors
 val LocalAppColors = staticCompositionLocalOf { DarkColors }
 
-// Global accessor for active theme colors
+// Theme Accessor
 object AppTheme {
     val colors: AppColors
         @Composable
@@ -89,14 +91,14 @@ object AppTheme {
         get() = LocalAppColors.current
 }
 
-// Root theme wrapper locked to Dark Mode (matching DarkColors regardless of system theme)
+// App Theme — locks to DarkColors regardless of system dark-mode toggle
 @Composable
 fun CollegeAppTheme(
     content: @Composable () -> Unit
 ) {
     val colors = DarkColors
 
-    // Synchronize system status and navigation bar icons for dark background.
+    // System Bars — disables contrast scrims and matches window background to avoid IME flashes
     val view = LocalView.current
     if (!view.isInEditMode) {
         DisposableEffect(colors.background) {
@@ -111,7 +113,6 @@ fun CollegeAppTheme(
                     window.isStatusBarContrastEnforced = false
                     window.isNavigationBarContrastEnforced = false
                 }
-                // Match the window background to DarkColors so IME transitions never flash.
                 window.setBackgroundDrawable(ColorDrawable(colors.background.toArgb()))
                 window.decorView.setBackgroundColor(colors.background.toArgb())
                 WindowCompat.getInsetsController(window, view).apply {

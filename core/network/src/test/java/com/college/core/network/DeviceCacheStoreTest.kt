@@ -1,3 +1,4 @@
+// Device Cache Tests
 package com.college.core.network
 
 import org.junit.Assert.assertEquals
@@ -6,13 +7,16 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
+// Cache Tests
 class DeviceCacheStoreTest {
 
     @get:Rule
     val tempFolder = TemporaryFolder()
 
+    // Test Fixture
     data class CachedItem(val id: String, val name: String, val count: Int)
 
+    // Persistence Isolation
     @Test
     fun writeAndReadList_persistsAcrossInstances_andIsolatesUsersAndServers() {
         val dir = tempFolder.newFolder("cache")
@@ -20,7 +24,7 @@ class DeviceCacheStoreTest {
         val itemsA = listOf(CachedItem("c1", "Algorithms", 3), CachedItem("c2", "OS", 5))
         writer.write("courses", itemsA, userId = "user-a", baseUrl = "https://college-a.example/")
 
-        // Cold restart: fresh store reading the same folder gets exact data back
+        // Cold Restart
         val reader = DeviceCacheStore().apply { initDirectory(dir) }
         val restored = reader.readList<CachedItem>(
             "courses",
@@ -29,7 +33,7 @@ class DeviceCacheStoreTest {
         )
         assertEquals(itemsA, restored)
 
-        // Different user or different server URL never reads user-a's cached data
+        // Scope Isolation
         assertNull(
             reader.readList<CachedItem>(
                 "courses",
@@ -47,6 +51,7 @@ class DeviceCacheStoreTest {
         assertNull(reader.readList<CachedItem>("courses", userId = null, baseUrl = "https://college-a.example/"))
     }
 
+    // Corrupt Recovery
     @Test
     fun corruptCacheFile_recoversGracefullyAndClearAllWipesDisk() {
         val dir = tempFolder.newFolder("corrupt_cache")
@@ -55,11 +60,11 @@ class DeviceCacheStoreTest {
         val cachedFiles = dir.listFiles().orEmpty()
         assertEquals(1, cachedFiles.size)
 
-        // Corrupt JSON on disk should yield null instead of throwing
+        // Corrupt JSON — must degrade to null instead of crashing app startup
         cachedFiles[0].writeText("{not valid json", Charsets.UTF_8)
         assertNull(store.readList<CachedItem>("courses", userId = "u1", baseUrl = "https://srv/"))
 
-        // Re-write clean entry and verify clearAll deletes it
+        // Cache Wipe
         store.write("courses", listOf(CachedItem("c2", "AI", 2)), userId = "u1", baseUrl = "https://srv/")
         assertEquals(1, dir.listFiles()?.size ?: 0)
         store.clearAll()

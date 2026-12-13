@@ -1,3 +1,5 @@
+# ORM Models
+
 from app.models.attendance import (
     AttendanceRecord,
     AttendanceSession,
@@ -11,7 +13,6 @@ from app.models.attendance import (
 from app.models.college import AcademicTerm, College
 from app.models.library import Book, BookReservation
 
-# Central database models export
 __all__ = [
     "AcademicTerm",
     "AttendanceRecord",

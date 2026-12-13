@@ -1,3 +1,4 @@
+// Leave API
 package com.college.feature.leave.network
 
 import retrofit2.Response
@@ -6,27 +7,30 @@ import retrofit2.http.GET
 import retrofit2.http.POST
 import retrofit2.http.Path
 
+// Leave Endpoints
 interface LeaveApiService {
 
-    // Student submits and views own applications
+    // Submit Leave
     @POST("api/v1/leave/applications")
     suspend fun submitLeaveApplication(
         @Body body: LeaveCreateRequest
     ): Response<LeaveApplicationResponse>
 
+    // Student History
     @GET("api/v1/leave/applications/mine")
     suspend fun getMyLeaveApplications(): Response<List<LeaveApplicationResponse>>
 
-    // Student withdraws their own still-pending application (removed from DB)
+    // Withdraw Leave — deletes still-pending row server-side
     @POST("api/v1/leave/applications/{applicationId}/cancel")
     suspend fun cancelLeaveApplication(
         @Path("applicationId") applicationId: String
     ): Response<Unit>
 
-    // Department queue (HOD) and HOD review
+    // Department Queue
     @GET("api/v1/leave/applications")
     suspend fun getDepartmentLeaveApplications(): Response<List<LeaveApplicationResponse>>
 
+    // HOD Review
     @POST("api/v1/leave/applications/{applicationId}/review")
     suspend fun reviewLeaveApplication(
         @Path("applicationId") applicationId: String,

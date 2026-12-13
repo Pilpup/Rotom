@@ -27,7 +27,6 @@ Lcom/college/core/ui/components/GlassRenderCache;
 Lcom/college/core/ui/components/GlassStaticAssets;
 Lcom/college/core/ui/components/TransparentGlassCapKt;
 Lcom/college/core/ui/components/TransparentGlassCapShader;
-Lcom/college/core/ui/components/FrostedBackdropController;
 Lcom/college/core/ui/components/ProfilePaletteLocalKt;
 Lcom/college/core/ui/components/AppComponentsKt;
 Lcom/college/core/ui/components/CollapsingHeaderKt;

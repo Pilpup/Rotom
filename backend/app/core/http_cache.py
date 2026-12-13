@@ -1,3 +1,5 @@
+# HTTP Cache
+
 from __future__ import annotations
 
 import hashlib
@@ -6,9 +8,11 @@ from typing import Any, Optional
 from fastapi import Request, Response
 from pydantic import TypeAdapter
 
+# Adapter Cache — avoids rebuilding Pydantic TypeAdapters per request
 _ADAPTER_CACHE: dict[Any, TypeAdapter[Any]] = {}
 
 
+# Adapter Lookup
 def _get_adapter(schema_type: Any) -> TypeAdapter[Any]:
     adapter = _ADAPTER_CACHE.get(schema_type)
     if adapter is None:
@@ -17,6 +21,7 @@ def _get_adapter(schema_type: Any) -> TypeAdapter[Any]:
     return adapter
 
 
+# ETag Normalization
 def _strip_etag(tag: str) -> str:
     cleaned = tag.strip()
     if cleaned.startswith(("W/", "w/")):
@@ -26,6 +31,7 @@ def _strip_etag(tag: str) -> str:
     return cleaned
 
 
+# ETag Match — supports wildcard, weak prefixes, and comma-separated If-None-Match headers
 def etag_matches(header_value: Optional[str], current_etag: str) -> bool:
     if not header_value:
         return False
@@ -40,6 +46,7 @@ def etag_matches(header_value: Optional[str], current_etag: str) -> bool:
     return False
 
 
+# Conditional JSON — computes private ETag from serialized bytes and returns 304 on match
 def conditional_json_response(
     request: Optional[Request],
     payload: Any,
@@ -48,7 +55,6 @@ def conditional_json_response(
     vary_auth: bool = True,
     cacheable: bool = True,
 ) -> Response:
-    """Serialize payload once with Pydantic and return 304 Not Modified on ETag match."""
     adapter = _get_adapter(schema_type)
     validated = adapter.validate_python(payload, from_attributes=True)
     raw_bytes = adapter.dump_json(validated)

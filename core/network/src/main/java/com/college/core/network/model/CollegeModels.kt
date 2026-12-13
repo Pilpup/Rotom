@@ -1,3 +1,4 @@
+// College DTOs
 package com.college.core.network.model
 
 import com.college.core.model.AcademicTermInfo
@@ -9,18 +10,22 @@ import com.college.core.model.RollNumberRule
 import com.college.core.model.TermArchiveSummary
 import com.google.gson.annotations.SerializedName
 
+// Branch Config
 data class BranchConfigDto(
     val code: String = "",
     val name: String = ""
 ) {
+    // Domain Mapping
     fun toDomain(): BranchConfig = BranchConfig(code = code, name = name)
 }
 
+// Program Config
 data class ProgramConfigDto(
     val name: String = "",
     @SerializedName("semester_count") val semesterCount: Int = 8,
     val branches: List<BranchConfigDto> = emptyList()
 ) {
+    // Domain Mapping
     fun toDomain(): ProgramConfig = ProgramConfig(
         name = name,
         semesterCount = semesterCount,
@@ -28,14 +33,17 @@ data class ProgramConfigDto(
     )
 }
 
+// Roll Rule
 data class RollNumberRuleDto(
     val regex: String? = null,
     val example: String? = null,
     val hint: String? = null
 ) {
+    // Domain Mapping
     fun toDomain(): RollNumberRule = RollNumberRule(regex = regex, example = example, hint = hint)
 }
 
+// Academic Config
 data class CollegeAcademicConfigDto(
     val programs: List<ProgramConfigDto> = emptyList(),
     @SerializedName("roll_number_rule") val rollNumberRule: RollNumberRuleDto? = null,
@@ -43,6 +51,7 @@ data class CollegeAcademicConfigDto(
     @SerializedName("class_types") val classTypes: List<String> = listOf("Regular", "Extra", "Adjustment"),
     @SerializedName("batch_types") val batchTypes: List<String> = listOf("Lecture", "Lab", "Tutorial")
 ) {
+    // Domain Mapping
     fun toDomain(): CollegeAcademicConfig = CollegeAcademicConfig(
         programs = programs.map { it.toDomain() },
         rollNumberRule = rollNumberRule?.toDomain(),
@@ -52,6 +61,7 @@ data class CollegeAcademicConfigDto(
     )
 }
 
+// Archive Summary
 data class TermArchiveSummaryDto(
     @SerializedName("total_courses") val totalCourses: Int = 0,
     @SerializedName("total_sessions") val totalSessions: Int = 0,
@@ -65,6 +75,7 @@ data class TermArchiveSummaryDto(
     @SerializedName("pending_leaves") val pendingLeaves: Int = 0,
     val notes: String? = null
 ) {
+    // Domain Mapping
     fun toDomain(): TermArchiveSummary = TermArchiveSummary(
         totalCourses = totalCourses,
         totalSessions = totalSessions,
@@ -80,6 +91,7 @@ data class TermArchiveSummaryDto(
     )
 }
 
+// Academic Term
 data class AcademicTermDto(
     val id: String,
     @SerializedName("college_id") val collegeId: String,
@@ -91,6 +103,7 @@ data class AcademicTermDto(
     @SerializedName("ended_at") val endedAt: String? = null,
     @SerializedName("archive_summary") val archiveSummary: TermArchiveSummaryDto? = null
 ) {
+    // Domain Mapping
     fun toDomain(): AcademicTermInfo = AcademicTermInfo(
         id = id,
         collegeId = collegeId,
@@ -104,6 +117,7 @@ data class AcademicTermDto(
     )
 }
 
+// Public Profile
 data class CollegePublicDto(
     val id: String,
     val code: String,
@@ -114,6 +128,7 @@ data class CollegePublicDto(
     @SerializedName("active_term") val activeTerm: AcademicTermDto? = null,
     @SerializedName("academic_config") val academicConfig: CollegeAcademicConfigDto? = null
 ) {
+    // Domain Mapping
     fun toDomain(): CollegePublicProfile = CollegePublicProfile(
         id = id,
         code = code,
@@ -125,57 +140,3 @@ data class CollegePublicDto(
         academicConfig = academicConfig?.toDomain() ?: CollegeAcademicConfig()
     )
 }
-
-data class ArchivedCourseDto(
-    val id: String,
-    @SerializedName("course_code") val courseCode: String,
-    @SerializedName("course_name") val courseName: String,
-    val program: String? = null,
-    val department: String? = null,
-    val semester: Int? = null
-)
-
-data class ArchivedSessionDto(
-    val id: String,
-    @SerializedName("course_id") val courseId: String,
-    @SerializedName("course_code") val courseCode: String? = null,
-    @SerializedName("course_name") val courseName: String? = null,
-    @SerializedName("teacher_name") val teacherName: String? = null,
-    @SerializedName("eligibility_program") val eligibilityProgram: String? = null,
-    @SerializedName("eligibility_department") val eligibilityDepartment: String? = null,
-    @SerializedName("eligibility_semester") val eligibilitySemester: Int? = null,
-    @SerializedName("class_type") val classType: String? = null,
-    @SerializedName("batch_type") val batchType: String? = null,
-    val unit: String? = null,
-    @SerializedName("topic_covered") val topicCovered: String? = null,
-    val status: String,
-    @SerializedName("started_at") val startedAt: String,
-    @SerializedName("ended_at") val endedAt: String? = null,
-    @SerializedName("total_enrolled") val totalEnrolled: Int = 0,
-    @SerializedName("total_verified") val totalVerified: Int = 0,
-    @SerializedName("total_unverified") val totalUnverified: Int = 0,
-    @SerializedName("student_status") val studentStatus: String? = null
-)
-
-data class ArchivedLeaveDto(
-    val id: String,
-    @SerializedName("student_id") val studentId: String,
-    @SerializedName("student_name") val studentName: String? = null,
-    @SerializedName("roll_number") val rollNumber: String? = null,
-    val department: String,
-    @SerializedName("from_date") val fromDate: String,
-    @SerializedName("to_date") val toDate: String,
-    val reason: String,
-    val status: String,
-    @SerializedName("review_comment") val reviewComment: String? = null,
-    @SerializedName("created_at") val createdAt: String
-)
-
-data class TermArchiveResponseDto(
-    @SerializedName("college_code") val collegeCode: String,
-    @SerializedName("college_name") val collegeName: String,
-    val term: AcademicTermDto,
-    val courses: List<ArchivedCourseDto> = emptyList(),
-    val sessions: List<ArchivedSessionDto> = emptyList(),
-    val leaves: List<ArchivedLeaveDto> = emptyList()
-)

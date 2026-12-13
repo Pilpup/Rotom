@@ -14,7 +14,7 @@ import com.google.mlkit.vision.face.FaceDetectorOptions
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
-// Stores the best candidate frame captured during an attendance challenge
+// Candidate Frame
 data class BestFrameCandidate(
     val bitmap: Bitmap,
     val sharpnessScore: Double,
@@ -24,8 +24,7 @@ data class BestFrameCandidate(
     val normalizedFaceRect: NormalizedRect? = null
 )
 
-// Samples incoming camera frames, detects frontal faces on-device via bundled ML Kit,
-// scores interior face sharpness/brightness, and retains the highest-scoring candidate.
+// Frame Analyzer
 class BestFrameAnalyzer(
     private val sampleIntervalMillis: Long = 400L,
     private val onBestScoreUpdated: ((Double) -> Unit)? = null,
@@ -33,15 +32,14 @@ class BestFrameAnalyzer(
 ) : ImageAnalysis.Analyzer {
 
     companion object {
-        // Minimum sharpness variance to qualify as a valid face candidate
         const val MIN_ACCEPTABLE_SHARPNESS = 12.0
 
-        // Required relative improvement (10%) to justify allocating a new high-res Bitmap within same tier
         private const val SHARPNESS_IMPROVEMENT_RATIO = 1.10
         private const val MIN_MLKIT_FACE_SIZE_RATIO = 0.18f
         private const val DETECTOR_TIMEOUT_MS = 350L
         const val MIN_BACKUP_SEPARATION_MS = 2_000L
 
+        // Candidate Comparison — favors face frames and requires 10% score gain to avoid bitmap churn
         internal fun isBetterCandidate(
             candidateScore: Double,
             candidateHasFace: Boolean,
@@ -53,6 +51,7 @@ class BestFrameAnalyzer(
             return candidateScore >= current.sharpnessScore * SHARPNESS_IMPROVEMENT_RATIO
         }
 
+        // Slot Eligibility
         internal fun wantsCandidate(
             candidateScore: Double,
             candidateHasFace: Boolean,
@@ -66,16 +65,14 @@ class BestFrameAnalyzer(
                 isBetterCandidate(candidateScore, candidateHasFace, currentBackup)
         }
 
+        // Rank Check
         private fun isHigherRank(candidate: BestFrameCandidate, other: BestFrameCandidate?): Boolean {
             if (other == null) return true
             if (candidate.hasDetectedFace != other.hasDetectedFace) return candidate.hasDetectedFace
             return candidate.sharpnessScore >= other.sharpnessScore
         }
 
-        /**
-         * Updates (primary, backup) candidate pair while ensuring >= MIN_BACKUP_SEPARATION_MS
-         * temporal spacing and returning any displaced Bitmaps for safe off-lock recycling.
-         */
+        // Candidate Pair — keeps primary and >=2s-separated backup while returning displaced bitmaps to recycle
         internal fun insertCandidate(
             incoming: BestFrameCandidate,
             currentBest: BestFrameCandidate?,
@@ -135,8 +132,7 @@ class BestFrameAnalyzer(
     private var resetGeneration = 0L
     private val lock = Any()
 
-    // Bundled fast detector: initialized lazily on first frame reaching Stage 2 so
-    // early teardown never allocates a detector just to close it.
+    // Lazy Detector — defers ML Kit creation until Stage 2 so early teardown skips allocation
     @Volatile
     private var detectorInstance: FaceDetector? = null
 
@@ -152,9 +148,9 @@ class BestFrameAnalyzer(
         return FaceDetection.getClient(opts).also { detectorInstance = it }
     }
 
+    // Frame Analysis — single finally block owns imageProxy.close() across all paths
     @OptIn(ExperimentalGetImage::class)
     override fun analyze(imageProxy: ImageProxy) {
-        // NOTE: no early path closes the proxy — the single close in `finally` owns it.
         try {
             if (isPaused.get() || isReleased.get()) {
                 return
@@ -171,7 +167,7 @@ class BestFrameAnalyzer(
             val rawH = imageProxy.height
             val rotationDegrees = imageProxy.imageInfo.rotationDegrees
 
-            // Stage 1: sub-millisecond early brightness pre-gate before waking ML Kit
+            // Exposure Gate — sub-ms Y-plane check skips dark/blown frames before waking ML Kit
             if (!FrameQualityScorer.probeFastExposure(
                     buffer = yPlane.buffer,
                     width = rawW,
@@ -183,7 +179,7 @@ class BestFrameAnalyzer(
                 return
             }
 
-            // Stage 2: on-device bundled ML Kit face detection directly on YUV_420_888
+            // Face Detection
             var candidateHasFace = false
             var candidateScore = 0.0
             var candidateNormRect: NormalizedRect? = null
@@ -203,6 +199,7 @@ class BestFrameAnalyzer(
                 null
             }
 
+            // Face Scoring — always notifies AE/AF metering even if exposure still needs convergence
             if (primaryFace != null) {
                 val (uW, uH) = FaceCaptureGeometry.uprightSize(rawW, rawH, rotationDegrees)
                 val b = primaryFace.boundingBox
@@ -216,8 +213,6 @@ class BestFrameAnalyzer(
                     pixelStride = yPlane.pixelStride,
                     roi = rawRoi
                 )
-                // Always notify AE/AF metering when a face is located (even if slightly under/overexposed)
-                // so CameraX converges exposure directly onto the student's face box on subsequent frames.
                 FaceCaptureGeometry.normalizeUprightRect(uprightBounds, uW, uH)?.let { norm ->
                     onFaceObserved?.invoke(
                         (norm.left + norm.right) * 0.5f,
@@ -244,8 +239,7 @@ class BestFrameAnalyzer(
                 }
             }
 
-            // Last-resort fallback: if no verified frontal face has been retained yet, keep best
-            // general sharpness candidate at fallback tier (never overwrites a real detected face).
+            // Fallback Scoring — keeps general sharpness only when no verified face is held
             if (!candidateHasFace) {
                 val alreadyHasFace = synchronized(lock) { bestCandidate?.hasDetectedFace == true }
                 if (alreadyHasFace) return
@@ -262,6 +256,7 @@ class BestFrameAnalyzer(
                 candidateScore = FaceCaptureGeometry.fallbackTierScore(fallbackQuality.sharpnessScore)
             }
 
+            // Bitmap Retention — checks resetGeneration twice so concurrent resets drop stale frames
             var updatedScore: Double? = null
             val bitmapsToRecycle = mutableListOf<Bitmap>()
 
@@ -304,19 +299,17 @@ class BestFrameAnalyzer(
                 onBestScoreUpdated?.invoke(score)
             }
         } catch (_: Exception) {
-            // Fail gracefully without crashing camera stream
         } finally {
             imageProxy.close()
         }
     }
 
-    // Pauses or resumes frame analysis
+    // Pause Toggle
     fun setPaused(paused: Boolean) {
         isPaused.set(paused)
     }
 
-    // R11 (review §2.3): detaches up to 2 diverse winning candidates WITHOUT recycling
-    // their bitmaps — ownership transfers to the caller for off-main JPEG encode.
+    // Candidate Detach — transfers bitmap ownership to caller without recycling
     fun takeBestCandidates(): List<BestFrameCandidate> {
         synchronized(lock) {
             val taken = listOfNotNull(bestCandidate, backupCandidate)
@@ -326,18 +319,7 @@ class BestFrameAnalyzer(
         }
     }
 
-    fun takeBestCandidate(): BestFrameCandidate? {
-        synchronized(lock) {
-            val taken = bestCandidate
-            bestCandidate = null
-            backupCandidate?.bitmap?.let { if (!it.isRecycled) it.recycle() }
-            backupCandidate = null
-            return taken
-        }
-    }
-
-    // Detaches the current top candidate for early R3 upload and immediately clears
-    // R1-R3 candidates + bumps resetGeneration so R4 captures only fresh frames.
+    // Early Snapshot — detaches top candidate and bumps generation so subsequent frames start fresh
     fun snapshotAndResetBest(): BestFrameCandidate? {
         synchronized(lock) {
             resetGeneration++
@@ -350,7 +332,7 @@ class BestFrameAnalyzer(
         }
     }
 
-    // Purges stored candidate bitmaps from memory
+    // State Reset
     fun reset() {
         synchronized(lock) {
             resetGeneration++
@@ -362,7 +344,7 @@ class BestFrameAnalyzer(
         }
     }
 
-    // Releases all allocated resources (intended to run on cameraExecutor after teardown or when idle)
+    // Resource Release
     fun release() {
         isReleased.set(true)
         reset()

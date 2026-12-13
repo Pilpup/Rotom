@@ -1,3 +1,5 @@
+# Hardening Tests
+
 import asyncio
 from datetime import date, datetime, timedelta, timezone
 from unittest.mock import AsyncMock, patch
@@ -16,7 +18,9 @@ from app.services import book_lookup, email as email_service
 from tests.test_backend import _register_battery_student, _register_test_teacher
 
 
+# Client Pooling — verifies separate httpx clients per event loop
 def test_pooled_httpx_clients_handle_multiple_event_loops():
+    # Grab Clients
     async def grab_clients():
         return email_service._get_email_client(), book_lookup._get_lookup_client()
 
@@ -30,6 +34,7 @@ def test_pooled_httpx_clients_handle_multiple_event_loops():
     assert not b2.is_closed
 
 
+# Source Merging
 @pytest.mark.anyio
 async def test_book_lookup_does_not_append_non_contributing_provider():
     gb_primary = {
@@ -65,6 +70,7 @@ async def test_book_lookup_does_not_append_non_contributing_provider():
     assert res.category == "Computer Science"
 
 
+# Auth & Attendance
 @pytest.mark.anyio
 async def test_batch3_auth_leave_and_attendance_hardening(tmp_path):
     db_file = tmp_path / "batch3_hardening.db"
@@ -74,6 +80,7 @@ async def test_batch3_auth_leave_and_attendance_hardening(tmp_path):
     )
     factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
 
+    # DB Override
     async def override_get_db():
         async with factory() as session:
             yield session
@@ -88,7 +95,7 @@ async def test_batch3_auth_leave_and_attendance_hardening(tmp_path):
             tok_teacher = await _register_test_teacher(client, factory, "Prof. Batch3", "teacher.b3@univ.edu")
             await _register_battery_student(client, factory)
 
-            # Attach a UserProfilePhoto row so /auth/me exercises load_only cleanly.
+            # Fixture Seed
             async with factory() as session:
                 teacher = (
                     await session.execute(select(User).where(User.email == "teacher.b3@univ.edu"))
@@ -148,7 +155,6 @@ async def test_batch3_auth_leave_and_attendance_hardening(tmp_path):
                 session.add_all([hod, admin, inactive])
                 await session.flush()
 
-                # Pre-reviewed leave application for HOD list reviewer_name check
                 today = date.today()
                 leave_app = LeaveApplication(
                     college_id=college.id,
@@ -185,12 +191,12 @@ async def test_batch3_auth_leave_and_attendance_hardening(tmp_path):
                 )
                 await session.commit()
 
-            # 1. _to_user_response load_only via /auth/me
+            # Profile Photo
             me_resp = await client.get("/api/v1/auth/me", headers={"Authorization": f"Bearer {tok_teacher}"})
             assert me_resp.status_code == 200
             assert "etag123" in (me_resp.json().get("profile_photo_url") or "")
 
-            # 2. Deactivated user rejected on /auth/login AND /auth/login/verify-otp
+            # Inactive Rejection
             inact_login = await client.post(
                 "/api/v1/auth/login",
                 json={"email": "inactive.b3@univ.edu", "password": "Pass1234!", "college_code": college_code},
@@ -203,7 +209,7 @@ async def test_batch3_auth_leave_and_attendance_hardening(tmp_path):
             )
             assert inact_verify.status_code == 403
 
-            # 3. Atomic OTP attempts lockout: 5 wrong guesses -> 400 (4..0 remaining), 6th -> 429
+            # OTP Lockout
             for idx in range(5):
                 bad = await client.post(
                     "/api/v1/auth/login/verify-otp",
@@ -218,7 +224,7 @@ async def test_batch3_auth_leave_and_attendance_hardening(tmp_path):
             )
             assert locked.status_code == 429
 
-            # 4. Issue valid OTP and log in as HOD & ADMIN via verify-otp
+            # Staff Login
             hod_login = await client.post(
                 "/api/v1/auth/login",
                 json={"email": "hod.b3@univ.edu", "password": "Pass1234!", "college_code": college_code},
@@ -257,7 +263,7 @@ async def test_batch3_auth_leave_and_attendance_hardening(tmp_path):
                 )
             ).json()["access_token"]
 
-            # 5. HOD leave queue populates reviewer_name
+            # Leave Reviewer
             hod_leaves = await client.get(
                 "/api/v1/leave/applications",
                 headers={"Authorization": f"Bearer {tok_hod}"},
@@ -267,7 +273,7 @@ async def test_batch3_auth_leave_and_attendance_hardening(tmp_path):
             assert len(items) == 1
             assert items[0]["reviewer_name"] == "Dr. HOD Batch3"
 
-            # 6. Multi-date manual session batch-fetches students & approved leaves
+            # Manual Attendance
             d1 = date.today()
             d2 = d1 + timedelta(days=3)
             manual_resp = await client.post(
@@ -297,7 +303,7 @@ async def test_batch3_auth_leave_and_attendance_hardening(tmp_path):
                 assert statuses == {"LEAVE", "ABSENT"}
                 target_record_id = records[-1].id
 
-            # 7. ADMIN (as well as DEVELOPER) can override another teacher's attendance record
+            # Admin Override
             override_resp = await client.patch(
                 f"/api/v1/attendance/records/{target_record_id}/override",
                 headers={"Authorization": f"Bearer {tok_admin}"},

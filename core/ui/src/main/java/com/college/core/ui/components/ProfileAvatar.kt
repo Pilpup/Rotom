@@ -1,3 +1,5 @@
+// Profile Avatar
+
 package com.college.core.ui.components
 
 import android.content.Context
@@ -42,12 +44,11 @@ import coil.request.ImageRequest
 import com.college.core.network.NetworkClient
 import com.college.core.network.ServerConfigManager
 
-// One shared loader for every avatar. It reuses the authenticated OkHttp
-// client (the avatar route is owner-only), disables crossfade, and decodes to
-// RGB_565 so a 128px avatar costs ~32 KB instead of ~64 KB on older devices.
+// Shared Loader — reuses auth OkHttp client and RGB_565 to halve memory on older phones
 private var sharedAvatarLoader: ImageLoader? = null
 private val avatarLoaderLock = Any()
 
+// Loader Accessor
 private fun avatarLoader(context: Context): ImageLoader {
     sharedAvatarLoader?.let { return it }
     return synchronized(avatarLoaderLock) {
@@ -60,18 +61,16 @@ private fun avatarLoader(context: Context): ImageLoader {
     }
 }
 
-/**
- * Pre-initializes the shared Coil [ImageLoader] off the main thread during Application startup
- * so Frame 1 never stalls constructing OkHttp/disk-cache/fetcher pipelines.
- */
+// Startup Prewarm — avoids Frame 1 stalls from constructing Coil and OkHttp pipelines
 fun warmAvatarLoader(context: Context) {
     avatarLoader(context)
 }
 
+// URL Resolver
 private fun resolveAvatarUrl(relative: String): String =
     ServerConfigManager.DEFAULT_HTTP_URL.resolve(relative)?.toString() ?: relative
 
-// Tap-to-preview: full-screen, fit-to-screen view of the same square avatar.
+// Photo Preview — pauses background shader while dialog is open
 @Composable
 fun ProfilePhotoPreviewDialog(
     url: String?,
@@ -125,13 +124,14 @@ fun ProfilePhotoPreviewDialog(
     }
 }
 
-// Called on sign-out so a private avatar never lingers in memory/disk cache.
+// Cache Clear — purges private avatar from memory and disk on sign-out
 @OptIn(coil.annotation.ExperimentalCoilApi::class)
 fun clearAvatarCache() {
     sharedAvatarLoader?.memoryCache?.clear()
     sharedAvatarLoader?.diskCache?.clear()
 }
 
+// Initials Helper
 private fun initials(name: String?): String {
     val parts = name?.trim().orEmpty().split(Regex("\\s+")).filter { it.isNotBlank() }
     return when {
@@ -141,8 +141,7 @@ private fun initials(name: String?): String {
     }
 }
 
-// Fixed 1:1 avatar: the server already center-crops uploads to a square, so
-// this is a single ContentScale.Crop decode with no client-side cropping work.
+// Profile Avatar — server pre-crops uploads to square so single-pass crop suffices
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun ProfileAvatar(

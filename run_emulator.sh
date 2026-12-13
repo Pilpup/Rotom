@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -e
 
+# Emulator Launcher
 PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 export ANDROID_HOME="${ANDROID_HOME:-$HOME/.android/sdk}"
 export ANDROID_AVD_HOME="${ANDROID_AVD_HOME:-$HOME/.config/.android/avd}"
@@ -8,7 +9,6 @@ export PATH="$ANDROID_HOME/emulator:$ANDROID_HOME/cmdline-tools/latest/bin:$ANDR
 
 APK_PATH="$PROJECT_DIR/app/build/outputs/apk/debug/app-debug.apk"
 
-# Check if emulator is already running
 if adb devices | grep -q "emulator"; then
     echo "==> Emulator is already running!"
 else
@@ -22,6 +22,7 @@ while [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" != "1
     sleep 1
 done
 
+# Runtime Permissions — pre-granted so debug runs skip interactive BLE prompts
 echo "==> Granting permissions..."
 adb shell pm grant com.attendance.ble android.permission.BLUETOOTH_SCAN 2>/dev/null || true
 adb shell pm grant com.attendance.ble android.permission.BLUETOOTH_ADVERTISE 2>/dev/null || true

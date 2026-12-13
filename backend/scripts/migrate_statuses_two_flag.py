@@ -1,38 +1,12 @@
 #!/usr/bin/env python3
-"""One-time migration: collapse legacy attendance statuses to the two-flag
-taxonomy introduced by graph engine v3.1.
-
-Target mapping (attendance_records.status):
-    VERIFIED_PRESENT                          -> VERIFIED
-    NEEDS_REVIEW / ISOLATED_FLAGGED /
-    FLAGGED_WITNESSED / SPOOFER_REJECTED      -> UNVERIFIED
-Everything else (ABSENT, LEAVE, DUPLICATE_FACE_PROXY, NO_FACE_DETECTED,
-COGNITIVE_CHALLENGE_FAILED, CO_LOCATED_SAME_DESK_PROXY, DIVIDED_ATTENTION_PROXY,
-COMPLETED / ACTIVE / CANCELLED on sessions) is left untouched: they are
-either attendance states or frozen defense-layer verdicts.
-
-Idempotent: rows already VERIFIED/UNVERIFIED are not touched; rerunning is a
-no-op. Recomputes total_verified / total_unverified for every affected
-session afterwards so dashboards stay correct.
-
-Usage (against prod Neon):
-    DATABASE_URL="postgresql+psycopg://user:pass@host/db" \
-        python3 scripts/migrate_statuses_two_flag.py
-    # add --dry-run to print counts without writing
-
-The equivalent raw SQL, if you prefer running it in the Neon console:
-    UPDATE attendance_records SET status = 'VERIFIED'
-        WHERE status = 'VERIFIED_PRESENT';
-    UPDATE attendance_records SET status = 'UNVERIFIED'
-        WHERE status IN ('NEEDS_REVIEW', 'ISOLATED_FLAGGED',
-                         'FLAGGED_WITNESSED', 'SPOOFER_REJECTED');
-"""
+# Status Migration — collapses legacy attendance statuses into VERIFIED and UNVERIFIED
 
 import argparse
 import os
 import sys
 from collections import Counter
 
+# Status Mapping
 LEGACY_TO_VERIFIED = ("VERIFIED_PRESENT",)
 LEGACY_TO_UNVERIFIED = (
     "NEEDS_REVIEW",
@@ -42,8 +16,9 @@ LEGACY_TO_UNVERIFIED = (
 )
 
 
+# Migration Runner
 def main() -> int:
-    ap = argparse.ArgumentParser(description=__doc__)
+    ap = argparse.ArgumentParser(description="Migrate legacy attendance statuses to two-flag taxonomy")
     ap.add_argument("--dry-run", action="store_true",
                     help="count affected rows without writing")
     args = ap.parse_args()
@@ -64,6 +39,7 @@ def main() -> int:
     counts: Counter = Counter()
     affected_sessions: set[str] = set()
 
+    # Status Backfill — single transaction keeps records and session counters consistent
     with engine.begin() as conn:
         for legacy in LEGACY_TO_VERIFIED:
             n = conn.execute(
@@ -106,8 +82,7 @@ def main() -> int:
             ).scalars().all()
             affected_sessions.update(str(s) for s in sess)
 
-        # Recompute session counters for every touched session so the
-        # dashboards reflect the new vocabulary immediately.
+        # Counter Recomputation
         for sid in sorted(affected_sessions):
             conn.execute(
                 text(

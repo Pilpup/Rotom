@@ -5,17 +5,14 @@ import android.graphics.Matrix
 import java.io.ByteArrayOutputStream
 import kotlin.math.min
 
-// Normalizes and encodes raw candidate camera frames for server-side biometric verification
+// Image Processor — crops, rotates, and encodes 240px JPEG to keep burst uploads small while preserving YuNet landmarks
 object FaceImageProcessor {
 
-    private const val TAG = "FaceImageProcessor"
-    // 240px square crop keeps desk-distance face framing cleanly detectable by YuNet
-    // while cutting JPEG encode size and network payload vs 320px during burst upload.
     private const val TARGET_DIMENSION = 240
     private const val JPEG_COMPRESSION_QUALITY = 80
     private const val INITIAL_JPEG_STREAM_CAPACITY = 16 * 1024
 
-    // Transforms candidate frame into compressed JPEG byte array
+    // Frame Encoding — single composite Matrix avoids intermediate bitmap allocations
     fun processCandidateToBytes(candidate: BestFrameCandidate): ByteArray? {
         val originalBitmap = candidate.bitmap
         if (originalBitmap.isRecycled || originalBitmap.width <= 0 || originalBitmap.height <= 0) {
@@ -41,7 +38,6 @@ object FaceImageProcessor {
                 intArrayOf((width - squareDimension) / 2, (height - squareDimension) / 2, squareDimension, squareDimension)
             }
 
-            // Single composite matrix: crops, rotates, and downscales in one operation
             val matrix = Matrix().apply {
                 if (candidate.rotationDegrees != 0) {
                     postRotate(candidate.rotationDegrees.toFloat())
@@ -50,7 +46,6 @@ object FaceImageProcessor {
                 postScale(scale, scale)
             }
 
-            // Directly produces the 320x320 target bitmap, eliminating intermediate allocations
             processedBitmap = Bitmap.createBitmap(
                 originalBitmap,
                 cropX,
@@ -64,8 +59,7 @@ object FaceImageProcessor {
             val outputStream = ByteArrayOutputStream(INITIAL_JPEG_STREAM_CAPACITY)
             processedBitmap.compress(Bitmap.CompressFormat.JPEG, JPEG_COMPRESSION_QUALITY, outputStream)
             outputStream.toByteArray()
-        } catch (e: Exception) {
-//             Log.e(TAG, "Error processing face frame: ${e.message}", e)
+        } catch (_: Exception) {
             null
         } finally {
             if (processedBitmap != null && processedBitmap !== originalBitmap) {

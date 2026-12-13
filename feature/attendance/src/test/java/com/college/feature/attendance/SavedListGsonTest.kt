@@ -1,3 +1,5 @@
+// Saved List
+
 package com.college.feature.attendance
 
 import com.college.feature.attendance.network.ChecklistMarkState
@@ -7,8 +9,10 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
+// Gson Suite
 class SavedListGsonTest {
 
+    // Transient Caches
     @Test
     fun gsonDeserializedSavedStudentList_initializesTransientSetCachesSafely() {
         val json = """

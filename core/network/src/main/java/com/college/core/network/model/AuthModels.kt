@@ -1,14 +1,17 @@
+// Auth DTOs
 package com.college.core.network.model
 
 import com.college.core.model.ProfilePalette
 import com.google.gson.annotations.SerializedName
 
+// Login Request
 data class LoginRequest(
     val email: String,
     val password: String,
     @SerializedName("college_code") val collegeCode: String? = null
 )
 
+// Login Response
 data class LoginResponse(
     @SerializedName("requires_otp") val requiresOtp: Boolean = true,
     val email: String,
@@ -16,24 +19,28 @@ data class LoginResponse(
     val user: UserResponse? = null
 )
 
+// OTP Verification
 data class VerifyOtpRequest(
     val email: String,
     @SerializedName("otp_code") val otpCode: String,
     @SerializedName("college_code") val collegeCode: String? = null
 )
 
+// OTP Resend
 data class ResendOtpRequest(
     val email: String,
     val purpose: String = "LOGIN",
     @SerializedName("college_code") val collegeCode: String? = null
 )
 
+// OTP Response
 data class OtpSentResponse(
     val message: String,
     val email: String,
     @SerializedName("requires_otp") val requiresOtp: Boolean = true
 )
 
+// Registration Request
 data class RegisterRequest(
     val name: String,
     val email: String,
@@ -48,6 +55,7 @@ data class RegisterRequest(
     @SerializedName("faculty_code") val facultyCode: String? = null
 )
 
+// Profile Completion
 data class RegisterCompleteRequest(
     @SerializedName("registration_token") val registrationToken: String,
     @SerializedName("college_code") val collegeCode: String? = null,
@@ -60,6 +68,7 @@ data class RegisterCompleteRequest(
     @SerializedName("faculty_code") val facultyCode: String? = null
 )
 
+// Registration OTP
 data class RegisterVerifyOtpResponse(
     @SerializedName("access_token") val accessToken: String? = null,
     val user: UserResponse? = null,
@@ -68,6 +77,7 @@ data class RegisterVerifyOtpResponse(
     val email: String? = null
 )
 
+// User Profile
 data class UserResponse(
     val id: String,
     val name: String,
@@ -89,10 +99,12 @@ data class UserResponse(
     @SerializedName("profile_palette") val profilePalette: ProfilePalette? = null
 )
 
+// Photo Upload
 data class ProfilePhotoUploadRequest(
     @SerializedName("image_base64") val imageBase64: String
 )
 
+// Token Response
 data class TokenResponse(
     @SerializedName("access_token") val accessToken: String,
     val user: UserResponse

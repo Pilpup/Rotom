@@ -1,3 +1,5 @@
+# Demo Seeding
+
 import asyncio
 import logging
 import uuid
@@ -13,7 +15,7 @@ from app.models.library import Book
 
 logger = logging.getLogger("uvicorn.error")
 
-# Standard textbook catalog seed data mirroring the mobile offline store
+# Sample Books
 SAMPLE_LIBRARY_BOOKS = [
     {
         "title": "Computer Networking: A Top-Down Approach",
@@ -90,7 +92,7 @@ SAMPLE_LIBRARY_BOOKS = [
 ]
 
 
-# Seeds sample library catalogue once if empty
+# Library Seed — runs only when the books table is empty
 async def seed_library_demo_books(db: AsyncSession) -> int:
     existing = (await db.execute(select(func.count()).select_from(Book))).scalar_one()
     if existing > 0:
@@ -102,12 +104,8 @@ async def seed_library_demo_books(db: AsyncSession) -> int:
     return len(SAMPLE_LIBRARY_BOOKS)
 
 
-# Seeds initial faculty and student attendance accounts and demo course
+# Attendance Seed — restricted to development because demo credentials are committed in code
 async def seed_attendance_demo_data(db: AsyncSession) -> None:
-    # M8 (audit): demo accounts carry committed weak passwords — never seed
-    # them outside an explicitly development environment. A production- or
-    # staging-postured DB (APP_ENV != "development", incl. this repo's .env
-    # today) skips them; local dev wanting demo data sets APP_ENV=development.
     if settings.APP_ENV != "development":
         logging.getLogger(__name__).warning(
             "Attendance demo seeding skipped: APP_ENV=%s (demo creds are committed "
@@ -115,6 +113,8 @@ async def seed_attendance_demo_data(db: AsyncSession) -> None:
             settings.APP_ENV,
         )
         return
+
+    # Demo Teacher
     t_check = await db.execute(select(User).where(User.email == "teacher@university.edu"))
     teacher = t_check.scalars().first()
     if not teacher:
@@ -130,6 +130,7 @@ async def seed_attendance_demo_data(db: AsyncSession) -> None:
         await db.commit()
         await db.refresh(teacher)
 
+    # Demo Course
     c_check = await db.execute(select(Course).where(Course.course_code == "CS401"))
     course = c_check.scalars().first()
     if not course:
@@ -142,6 +143,7 @@ async def seed_attendance_demo_data(db: AsyncSession) -> None:
         db.add(course)
         await db.commit()
 
+    # Demo Students
     demo_students = [
         ("alice@university.edu", "student123", "Alice Chen", "22BCSE0101"),
         ("bob@university.edu", "student123", "Bob Smith", "22BCSE0102"),
@@ -166,7 +168,7 @@ async def seed_attendance_demo_data(db: AsyncSession) -> None:
     await db.commit()
 
 
-# Runs unified database table initialization and demo seeding
+# Seed Runner
 async def seed() -> None:
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
@@ -176,5 +178,6 @@ async def seed() -> None:
         await seed_library_demo_books(db)
 
 
+# CLI Entrypoint
 if __name__ == "__main__":
     asyncio.run(seed())

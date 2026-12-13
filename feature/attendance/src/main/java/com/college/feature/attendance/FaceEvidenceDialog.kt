@@ -1,3 +1,5 @@
+// Face Evidence
+
 package com.college.feature.attendance
 
 import android.graphics.BitmapFactory
@@ -23,7 +25,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
@@ -47,6 +48,7 @@ import com.college.feature.attendance.network.FlaggedMismatchItem
 import com.college.feature.attendance.network.FlaggedPairItem
 import kotlin.math.roundToInt
 
+// Evidence Model
 internal sealed interface FaceEvidence {
     val record: AttendanceRecordItem
 
@@ -61,18 +63,15 @@ internal sealed interface FaceEvidence {
     ) : FaceEvidence
 }
 
+// Mismatch Check
 internal fun isFaceMismatchRecord(rec: AttendanceRecordItem): Boolean =
     rec.status == "IDENTITY_MISMATCH_REVIEW" || rec.verificationMethod == "FACE_1TO1_MISMATCH"
 
+// Duplicate Check
 internal fun isFaceDuplicateRecord(rec: AttendanceRecordItem): Boolean =
     rec.status == "DUPLICATE_FACE_PROXY" || rec.verificationMethod == "FACE_BIOMETRIC_MATCH"
 
-internal fun isFaceFlaggedRecord(
-    rec: AttendanceRecordItem,
-    pairs: List<FlaggedPairItem> = emptyList(),
-    mismatches: List<FlaggedMismatchItem> = emptyList()
-): Boolean = resolveRecordFaceEvidence(rec, pairs, mismatches) != null
-
+// Evidence Resolver — prioritizes 1:1 mismatch over duplicate pair when keys match
 internal fun resolveRecordFaceEvidence(
     rec: AttendanceRecordItem,
     pairs: List<FlaggedPairItem>,
@@ -104,6 +103,7 @@ internal fun resolveRecordFaceEvidence(
     return null
 }
 
+// Bitmap Decoder — strips optional data-URI prefix before Base64 decoding
 private fun decodeFaceBitmap(rawB64: String?): ImageBitmap? {
     if (rawB64.isNullOrBlank()) return null
     return try {
@@ -115,6 +115,7 @@ private fun decodeFaceBitmap(rawB64: String?): ImageBitmap? {
     }
 }
 
+// Person Label
 private fun resolvePersonLabel(
     key: String?,
     roll: String?,
@@ -135,6 +136,7 @@ private fun resolvePersonLabel(
     return roll?.takeIf { it.isNotBlank() } ?: key ?: "Student"
 }
 
+// Flag Chip
 @Composable
 internal fun MinimalFaceFlagChip(isDuplicate: Boolean) {
     val tint = if (isDuplicate) AppTheme.colors.dangerRed else AppTheme.colors.warningAmber
@@ -155,6 +157,7 @@ internal fun MinimalFaceFlagChip(isDuplicate: Boolean) {
     }
 }
 
+// Face Thumbnail
 @Composable
 private fun FaceThumbnailBox(
     imageB64: String?,
@@ -208,6 +211,7 @@ private fun FaceThumbnailBox(
     }
 }
 
+// Evidence Dialog
 @Composable
 internal fun FaceEvidenceDialog(
     evidence: FaceEvidence,
@@ -238,6 +242,7 @@ internal fun FaceEvidenceDialog(
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 when (evidence) {
+                    // Mismatch View
                     is FaceEvidence.Mismatch -> {
                         val name = getDisplayStudentName(rec)
                         val roll = getDisplayRollNo(rec)
@@ -279,6 +284,7 @@ internal fun FaceEvidenceDialog(
                         )
                     }
 
+                    // Duplicate View
                     is FaceEvidence.DuplicatePair -> {
                         val pair = evidence.pair
                         val simText = pair?.similarityScore?.let { " • ${(it * 100).roundToInt()}% match" } ?: ""
@@ -324,6 +330,7 @@ internal fun FaceEvidenceDialog(
                 AppDivider(glass = true)
                 Spacer(modifier = Modifier.height(10.dp))
 
+                // Action Bar
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),

@@ -1,8 +1,10 @@
+// Leave DTOs
 package com.college.feature.leave.network
 
 import androidx.compose.runtime.Immutable
 import com.google.gson.annotations.SerializedName
 
+// Attachment Draft
 @Immutable
 data class LeaveAttachmentDraft(
     val fileName: String,
@@ -11,20 +13,20 @@ data class LeaveAttachmentDraft(
     val base64Data: String
 )
 
-// Leave application (student -> HOD). Supports non-contiguous selected dates
-// while preserving from_date / to_date bounds for backend compatibility.
+// Create Request — sends both date bounds and discrete dates for backend compatibility
 data class LeaveCreateRequest(
     @SerializedName("from_date") val fromDate: String,
     @SerializedName("to_date") val toDate: String,
     @SerializedName("selected_dates") val selectedDates: List<String>? = null,
     @SerializedName("reason") val reason: String,
-    // v2 contract name for `reason`; server accepts either
+    // Reason Alias — server accepts either v1 or v2 field
     @SerializedName("applicant_reason") val applicantReason: String? = null,
     @SerializedName("attachment_name") val attachmentName: String? = null,
     @SerializedName("attachment_mime") val attachmentMime: String? = null,
     @SerializedName("attachment_base64") val attachmentBase64: String? = null
 )
 
+// Application DTO
 @Immutable
 data class LeaveApplicationResponse(
     @SerializedName("id") val id: String = "",
@@ -50,6 +52,7 @@ data class LeaveApplicationResponse(
     @SerializedName("can_review") val canReview: Boolean = false
 )
 
+// Review Request
 data class LeaveReviewRequest(
     @SerializedName("decision") val decision: String,
     @SerializedName("comment") val comment: String? = null

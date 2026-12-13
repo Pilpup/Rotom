@@ -1,40 +1,34 @@
-"""Reproducible 70-student post-game burst benchmark.
-
-Measures:
-  1. Concurrent FaceMatchingEngine.extract_capture throughput (pool + lock-free ORT)
-     versus strict serialized locking, plus SessionFaceRegistry buffer append speed.
-  2. End-to-end 70-client concurrent asyncio.gather burst against /submit-neighbors,
-     capturing wall time, p50/p95 latency, and max concurrent DB transactions.
-
-Run from backend/:
-  PYTHONPATH=. ./.venv/bin/python tests/benchmark_burst.py
-"""
+# Burst Benchmark
 
 from __future__ import annotations
 
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
 import io
 import os
 import statistics
 import time
 import uuid
-from concurrent.futures import ThreadPoolExecutor
 
 import cv2
-import numpy as np
 from httpx import ASGITransport, AsyncClient
+import numpy as np
 from PIL import Image
 from sqlalchemy import event
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
+from app.core.college import ensure_default_college_and_backfill
 from app.core.security import create_access_token
 from app.database import get_db
 from app.main import app
 from app.models.attendance import AttendanceSession, Base, Course, FaceEnrollment, User
+from app.routers.attendance import valid_wire_salts
 from app.services.face_engine import SessionFaceRegistry, face_registry
 from app.services.rate_limiter import submit_rate_limiter
 
 
+# Synthetic Image
 def _build_synthetic_face_like_jpeg() -> bytes:
     rng = np.random.default_rng(123)
     img = rng.integers(60, 200, size=(480, 640, 3), dtype=np.uint8)
@@ -43,25 +37,28 @@ def _build_synthetic_face_like_jpeg() -> bytes:
     return buf.tobytes()
 
 
+# Face Benchmark
 def bench_face_stage(n: int = 70) -> None:
     eng = face_registry.engine
     raw = _build_synthetic_face_like_jpeg()
-    # Warm-up
+
+    # Warmup — excludes first-call model initialization from timed runs
     eng.extract_capture(raw)
 
+    # Pooled Extraction
     t0 = time.perf_counter()
     with ThreadPoolExecutor(max_workers=min(8, max(2, os.cpu_count() or 2))) as ex:
         list(ex.map(eng.extract_capture, [raw] * n))
     t_par = (time.perf_counter() - t0) * 1000.0
 
-    # Serial baseline for comparison
+    # Serialized Extraction — measures contention under eng._lock
     t0 = time.perf_counter()
     for _ in range(n):
         with eng._lock:
             eng.extract_capture(raw)
     t_ser = (time.perf_counter() - t0) * 1000.0
 
-    # Time real YuNet detect + ArcFace ORT inference concurrency (70x)
+    # ArcFace Inference
     crop = np.zeros((112, 112, 3), dtype=np.uint8)
     t0 = time.perf_counter()
     with ThreadPoolExecutor(max_workers=min(8, max(2, os.cpu_count() or 2))) as ex:
@@ -73,7 +70,7 @@ def bench_face_stage(n: int = 70) -> None:
         eng._arcface_feature(crop)
     t_arc_ser = (time.perf_counter() - t0) * 1000.0
 
-    # Compare preallocated buffer vs legacy vstack over 70 students
+    # Registry Buffer — compares preallocated buffer writes vs repeated np.vstack
     rng = np.random.default_rng(7)
     dim = eng.embed_dim
     vecs = [rng.standard_normal(dim).astype(np.float32) for _ in range(n)]
@@ -101,10 +98,12 @@ def bench_face_stage(n: int = 70) -> None:
     )
 
 
+# HTTP Benchmark
 async def bench_http_70_burst(tmp_db_path: str = "/tmp/rotom_burst_bench.sqlite3") -> None:
     if os.path.exists(tmp_db_path):
         os.remove(tmp_db_path)
 
+    # Test DB — clears shared registries and rate limiters so runs stay isolated
     face_registry.clear_all()
     submit_rate_limiter._events.clear()
     engine = create_async_engine(
@@ -119,6 +118,7 @@ async def bench_http_70_burst(tmp_db_path: str = "/tmp/rotom_burst_bench.sqlite3
     active_txns = 0
     max_active_txns = 0
 
+    # Transaction Counter — tracks peak concurrent DB transactions under burst load
     @event.listens_for(engine.sync_engine, "begin")
     def _on_begin(conn):
         nonlocal active_txns, max_active_txns
@@ -136,21 +136,22 @@ async def bench_http_70_burst(tmp_db_path: str = "/tmp/rotom_burst_bench.sqlite3
         nonlocal active_txns
         active_txns = max(0, active_txns - 1)
 
+    # DB Override
     async def override_get_db():
         async with factory() as s:
             yield s
 
     app.dependency_overrides[get_db] = override_get_db
 
-    # Create 1x1x... synthetic JPEG matching test env synthetic fallback or real JPEG
+    # Request Payload
     img = Image.new("RGB", (96, 96), color=(160, 140, 120))
     buf = io.BytesIO()
     img.save(buf, format="JPEG")
     raw_jpeg = buf.getvalue()
 
     try:
+        # Seed Data — sets PYTEST_CURRENT_TEST so face engine accepts solid synthetic JPEGs
         async with factory() as s:
-            from app.core.college import ensure_default_college_and_backfill
             college = await ensure_default_college_and_backfill(s)
             teacher = User(
                 id=uuid.uuid4(), college_id=college.id, full_name="Prof Burst", email="burst.t@univ.edu",
@@ -160,7 +161,6 @@ async def bench_http_70_burst(tmp_db_path: str = "/tmp/rotom_burst_bench.sqlite3
                 id=uuid.uuid4(), college_id=college.id, course_code="BRST70", course_name="Burst Load",
                 teacher_id=teacher.id, program="B.Tech", semester=3,
             )
-            from datetime import datetime, timedelta, timezone
             now = datetime.now(timezone.utc)
             sess = AttendanceSession(
                 id=uuid.uuid4(), college_id=college.id, course_id=course.id, teacher_id=teacher.id,
@@ -181,8 +181,6 @@ async def bench_http_70_burst(tmp_db_path: str = "/tmp/rotom_burst_bench.sqlite3
                 students.append(u)
             s.add_all(students)
 
-            # Pre-seed flipped 1:1 enrollments so all 70 concurrent requests execute
-            # full DB read + release + face capture + 1:1 check + AttendanceRecord write.
             os.environ["PYTEST_CURRENT_TEST"] = "benchmark_burst"
             vec = face_registry.engine.extract_capture(raw_jpeg).embedding.flatten().tolist()
             refs = [
@@ -198,11 +196,11 @@ async def bench_http_70_burst(tmp_db_path: str = "/tmp/rotom_burst_bench.sqlite3
                     ref_count=5, ref_days=2, distinct_days=["2026-01-01", "2026-01-02"],
                 ))
             await s.commit()
-            from app.routers.attendance import valid_wire_salts
             wire_salt = valid_wire_salts(sess)[0]
             sid = str(sess.id)
             tokens = [create_access_token({"sub": str(u.id)}) for u in students]
 
+        # Burst Execution
         prev_pytest_env = os.environ.get("PYTEST_CURRENT_TEST")
         os.environ["PYTEST_CURRENT_TEST"] = "benchmark_burst"
         latencies_ms: list[float] = []
@@ -228,6 +226,7 @@ async def bench_http_70_burst(tmp_db_path: str = "/tmp/rotom_burst_bench.sqlite3
             codes = await asyncio.gather(*(one_student(i) for i in range(70)))
             wall_ms = (time.perf_counter() - t_all) * 1000.0
 
+        # Latency Metrics
         ok_count = sum(1 for c in codes if c == 200)
         lat_sorted = sorted(latencies_ms)
         p50 = statistics.median(lat_sorted)
@@ -237,6 +236,7 @@ async def bench_http_70_burst(tmp_db_path: str = "/tmp/rotom_burst_bench.sqlite3
             f"p50={p50:.1f}ms | p95={p95:.1f}ms | max_concurrent_db_txns={max_active_txns}"
         )
     finally:
+        # Cleanup — restores env and overrides so repeated runs stay clean
         if "prev_pytest_env" in locals():
             if prev_pytest_env is None:
                 os.environ.pop("PYTEST_CURRENT_TEST", None)
@@ -248,6 +248,7 @@ async def bench_http_70_burst(tmp_db_path: str = "/tmp/rotom_burst_bench.sqlite3
             os.remove(tmp_db_path)
 
 
+# CLI Entrypoint
 if __name__ == "__main__":
     bench_face_stage(70)
     asyncio.run(bench_http_70_burst())

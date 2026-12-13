@@ -40,9 +40,7 @@ import com.college.core.model.SessionState
 import com.college.core.network.SessionManager
 import com.college.core.ui.components.AnimatedProfileBackground
 import com.college.core.ui.components.BackgroundEngine
-import com.college.core.ui.components.FrostedBackdropController
 import com.college.core.ui.components.LocalBackgroundEngine
-import com.college.core.ui.components.LocalFrostedBackdropController
 import com.college.core.ui.components.LocalProfilePalette
 import com.college.core.ui.theme.AppTheme
 import com.college.core.ui.theme.CollegeAppTheme
@@ -52,12 +50,13 @@ import com.college.feature.attendance.ble.BleConstants
 import com.college.feature.attendance.ble.BleScanner
 import com.college.feature.attendance.viewmodel.AttendanceViewModel
 
-// Host activity managing window configuration, BLE radio bridging, and runtime permissions
+// Host Activity
 class MainActivity : ComponentActivity() {
 
     private val attendanceViewModelDelegate = viewModels<AttendanceViewModel>()
     private var attendanceCallbacksBound = false
 
+    // ViewModel Binding
     private fun getOrBindAttendanceViewModel(): AttendanceViewModel {
         val vm = attendanceViewModelDelegate.value
         if (!attendanceCallbacksBound) {
@@ -72,9 +71,7 @@ class MainActivity : ComponentActivity() {
             vm.onStopBroadcasting = {
                 bleAdvertiser.stopBroadcasting()
             }
-            // Countdown updates swap the beacon payload WITHOUT a stop/start cycle
-            // (AdvertisingSet on API 26+) — the legacy restart path silently killed
-            // beacons in the field during the 12 s re-emit storm.
+            // Payload Update — swaps beacon payload in place because stop/start cycles drop active AdvertisingSets
             vm.onUpdateBroadcasting = { token ->
                 bleAdvertiser.updatePayload(token)
             }
@@ -84,8 +81,7 @@ class MainActivity : ComponentActivity() {
             vm.onStopScanning = {
                 bleScanner.stopScanning()
             }
-            // R11-C (review §2.1): scan density so the idle listening phases run
-            // BALANCED and only the peer discovery window demands LOW_LATENCY.
+            // Scan Latency — keeps idle listening balanced and uses low-latency only for peer discovery
             vm.onSwitchScanLatency = { lowLatency ->
                 bleScanner.setScanLatency(lowLatency)
             }
@@ -93,17 +89,17 @@ class MainActivity : ComponentActivity() {
         return vm
     }
 
+    // BLE Advertiser
     private val bleAdvertiser by lazy {
         BleAdvertiser(this) { _ -> }
     }
 
+    // BLE Scanner
     private val bleScanner by lazy {
         BleScanner(
             context = this,
             onScanningChanged = { active ->
-                // Scan-liveness feedback: onScanFailed (e.g. Android's
-                // 5-scans/30s throttle) must be visible to the ViewModel — the
-                // listening watchdog times its restarts against real state.
+                // Scan Liveness — surfaces OS scan-throttle failures so the watchdog restarts against real radio state
                 if (attendanceViewModelDelegate.isInitialized()) {
                     attendanceViewModelDelegate.value.onBleScanStateChanged(active)
                 }
@@ -116,29 +112,23 @@ class MainActivity : ComponentActivity() {
         )
     }
 
+    // Activity Setup
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         WindowCompat.setDecorFitsSystemWindows(window, false)
 
-        // RotomApplication warms ServerConfigManager, DeviceCacheStore, NetworkClient, and
-        // SessionManager on Dispatchers.IO; keep idempotent async trigger for direct Activity launches.
-        com.college.core.network.SessionManager.default.initAsync(applicationContext)
+        // Session Init — idempotent trigger for direct Activity launches that bypass Application warmup
+        SessionManager.default.initAsync(applicationContext)
 
         setContent {
             val context = androidx.compose.ui.platform.LocalContext.current
 
             val bluetoothManager = remember(context) {
-                // Null on Bluetooth-less devices — never hard-cast, or
-                // getSystemService returns null and composition crashes.
+                // Bluetooth Manager — safe cast because Bluetooth-less devices return null
                 context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
             }
 
-            // R8 (review §1.7.5): the launcher callbacks used to be literal
-            // `{}` — granted/denied permission results and Bluetooth-enable
-            // results were discarded, so denied BLE/camera/mic access failed
-            // with zero feedback. The pending action is retained and replayed
-            // on success; a denial shows an explicit rationale instead of
-            // silently doing nothing.
+            // Permission Gate — retains pending action for replay after grant or adapter enable, and toasts on denial
             val permissionRationale =
                 "Bluetooth, location and camera permissions are required for attendance. Enable them in Settings."
             val pendingAction = remember { mutableStateOf<(() -> Unit)?>(null) }
@@ -148,8 +138,6 @@ class MainActivity : ComponentActivity() {
             ) { result ->
                 val action = pendingAction.value
                 pendingAction.value = null
-                // Permissions were granted before this launch, so replaying the
-                // action after a successful enable is safe
                 if (result.resultCode == android.app.Activity.RESULT_OK) {
                     action?.invoke()
                 }
@@ -161,11 +149,7 @@ class MainActivity : ComponentActivity() {
                 val action = pendingAction.value
                 pendingAction.value = null
                 if (grants.values.all { it }) {
-                    // Replay through the SAME adapter gate as the normal path —
-                    // invoking directly would let an adapter-off device attempt
-                    // a scan/broadcast that can never succeed. A SecurityException
-                    // cannot legitimately occur right after a fresh grant; we
-                    // toast instead of re-launching the same request (loop guard).
+                    // Adapter Gate — checks Bluetooth state before replay, and toasts on SecurityException to guard against request loops
                     try {
                         if (bluetoothManager?.adapter?.isEnabled == false) {
                             pendingAction.value = action
@@ -182,7 +166,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            // Checks runtime permissions and bluetooth state before executing action
+            // Action Gate
             val checkAndExecute: (Array<String>, () -> Unit) -> Unit = remember(context, bluetoothManager, permissionLauncher, enableBluetoothLauncher) {
                 { requiredPermissions, action ->
                     val hasPermissions = requiredPermissions.all { perm ->
@@ -208,7 +192,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            // Attendance feature callbacks for BLE radio, session lifecycle, and CSV export
+            // Attendance Callbacks
             val shellCallbacks = remember(checkAndExecute) {
                 AttendanceScreenCallbacks(
                     onStartTeacherSession = {
@@ -266,18 +250,15 @@ class MainActivity : ComponentActivity() {
             }
 
             CollegeAppTheme {
-                // One background instance for the whole app: animation state
-                // and tilt smoothing live here, so navigating never resets it.
+                // Persistent Background — shared engine preserves animation and tilt state across navigation
                 val sessionState by SessionManager.default.state.collectAsState()
                 ReportDrawnWhen { sessionState !is SessionState.Loading }
                 val palette = (sessionState as? SessionState.Authenticated)?.user?.profilePalette
                     ?: DefaultProfilePalette
                 val backgroundEngine = remember { BackgroundEngine() }
-                val frostedBackdropController = remember { FrostedBackdropController() }
                 CompositionLocalProvider(
                     LocalProfilePalette provides palette,
-                    LocalBackgroundEngine provides backgroundEngine,
-                    LocalFrostedBackdropController provides frostedBackdropController
+                    LocalBackgroundEngine provides backgroundEngine
                 ) {
                     Box(modifier = Modifier.fillMaxSize()) {
                         AnimatedProfileBackground(
@@ -298,8 +279,7 @@ class MainActivity : ComponentActivity() {
                             )
                         }
 
-                        // Soft ambient-occlusion edge fades behind system status & navigation bars
-                        // sized during draw/layout without composition inset reads.
+                        // Edge Fades — reads system bar insets in drawWithCache to avoid recomposition on inset changes
                         val themeColors = AppTheme.colors
                         val statusInsets = WindowInsets.statusBars
                         val navInsets = WindowInsets.navigationBars
@@ -345,7 +325,7 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    // Exports generated CSV or JSON archive reports via FileProvider
+    // File Export
     private fun shareFile(
         content: String,
         fileName: String,
@@ -374,7 +354,7 @@ class MainActivity : ComponentActivity() {
             val shareIntent = Intent.createChooser(sendIntent, chooserTitle)
             startActivity(shareIntent)
         } catch (_: Exception) {
-            // Fallback: share content directly when file/URI export is unavailable.
+            // Text Fallback — shares raw content when FileProvider export fails
             val fallbackIntent = Intent().apply {
                 action = Intent.ACTION_SEND
                 putExtra(Intent.EXTRA_TEXT, content)
@@ -385,6 +365,7 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    // Radio Cleanup
     override fun onDestroy() {
         super.onDestroy()
         bleAdvertiser.stopBroadcasting()

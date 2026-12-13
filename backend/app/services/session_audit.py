@@ -1,3 +1,5 @@
+# Session Audit
+
 from __future__ import annotations
 
 import asyncio
@@ -18,30 +20,27 @@ from app.models.attendance import AttendanceRecord, AttendanceSession, Course, L
 from app.services.face_engine import face_registry
 from app.services.graph_engine import audit_classroom_mesh, get_graph_engine_version
 
+# Audit Constants — bounds keep adaptive RSSI calibration within -88 to -84 dBm
 logger = logging.getLogger(__name__)
 
-# Bounded dynamic RSSI calibration corridor [-88, -84] dBm around -86 dBm default.
 RSSI_CUTOFF_DEFAULT = -86
 RSSI_CUTOFF_MIN = -88
 RSSI_CUTOFF_MAX = -84
 _GRAPH_ONLY_METHODS = {"NONE", "BELOW_THRESHOLD", "MESH_UNANCHORED", "AMBIGUOUS_ANCHOR"}
 
 
+# Cutoff Clamp
 def clamp_rssi_cutoff(value: Optional[int]) -> int:
     if value is None:
         return RSSI_CUTOFF_DEFAULT
     return max(RSSI_CUTOFF_MIN, min(RSSI_CUTOFF_MAX, int(value)))
 
 
+# Cutoff Calibration — steps threshold by at most 1 dBm from teacher override signals
 def compute_next_rssi_cutoff(
     current_cutoff: Optional[int],
     session_summaries: list[tuple[int, int, int]],
 ) -> int:
-    """Adjust course RSSI threshold by at most +-1 dBm within [-88, -84].
-
-    session_summaries is ordered newest-first as:
-      (submitted_count, graph_false_negative_overrides, false_positive_overrides)
-    """
     cur = clamp_rssi_cutoff(current_cutoff)
     if not session_summaries:
         return cur
@@ -53,7 +52,7 @@ def compute_next_rssi_cutoff(
     fn_trigger = max(1, (submitted * 5 + 99) // 100)
     if graph_fn >= fn_trigger:
         return clamp_rssi_cutoff(cur - 1)
-    # Self-heal back toward RSSI_CUTOFF_DEFAULT after 3 clean zero-override classes.
+    # Mean Reversion
     if (
         cur < RSSI_CUTOFF_DEFAULT
         and len(session_summaries) >= 3
@@ -63,7 +62,9 @@ def compute_next_rssi_cutoff(
     return cur
 
 
+# Course Calibration — persists adaptive RSSI adjustment once per eligible session
 async def calibrate_course_rssi_cutoff(course_obj: Course, db: AsyncSession) -> int:
+    # Recent Sessions
     cur = clamp_rssi_cutoff(getattr(course_obj, "rssi_cutoff", None))
     sess_res = await db.execute(
         select(AttendanceSession.id)
@@ -78,7 +79,7 @@ async def calibrate_course_rssi_cutoff(course_obj: Course, db: AsyncSession) -> 
     if not session_ids:
         return cur
 
-    # Batched column-only lookup across recent audited sessions (1 query instead of N).
+    # Override Query
     rec_res = await db.execute(
         select(
             AttendanceRecord.session_id,
@@ -92,6 +93,7 @@ async def calibrate_course_rssi_cutoff(course_obj: Course, db: AsyncSession) -> 
     for row in rec_res.all():
         rows_by_sid[row[0]].append(row)
 
+    # Override Summary
     summaries: list[tuple[int, int, int]] = []
     newest_eligible_id: Optional[uuid.UUID] = None
     for sid in session_ids:
@@ -128,17 +130,15 @@ async def calibrate_course_rssi_cutoff(course_obj: Course, db: AsyncSession) -> 
     course_obj.rssi_calibrated_session_id = newest_eligible_id
     return updated
 
-# In-memory scheduler registry: session_id -> (audit_due_at, lock_due_at)
-# Event-driven only; no periodic DB polling. Rebuilt once at startup.
+
+# Scheduler State — single-worker in-memory deadlines and per-session audit locks
 _schedule: dict[str, tuple[Optional[datetime], datetime]] = {}
 _schedule_lock = asyncio.Lock()
 _schedule_event = asyncio.Event()
 
-# Per-session audit/lock serialization in-process.
 _audit_locks: dict[str, asyncio.Lock] = {}
 _audit_locks_guard = asyncio.Lock()
 
-# Frozen security verdicts written out-of-band; audit and check-in writers must not overwrite them.
 FROZEN_SECURITY_STATUSES = frozenset({
     "DUPLICATE_FACE_PROXY",
     "CO_LOCATED_SAME_DESK_PROXY",
@@ -147,23 +147,23 @@ FROZEN_SECURITY_STATUSES = frozenset({
     "NO_FACE_DETECTED",
     "SPOOFER_REJECTED",
     "ELIGIBILITY_REJECTED",
-    # F1 1:1 face mismatch is remark-grade: held for the teacher's finalize
-    # review, never auto-cleared or auto-rejected by the audit engine.
     "IDENTITY_MISMATCH_REVIEW",
 })
-_FROZEN_STATUSES = FROZEN_SECURITY_STATUSES
 
 
+# UTC Clock
 def _utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
 
+# Timezone Guard
 def _aware(dt: Optional[datetime]) -> Optional[datetime]:
     if dt is None:
         return None
     return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
 
 
+# Session Lock — serializes audit and finalize writes per session in RAM
 async def _get_audit_lock(session_id: str) -> asyncio.Lock:
     async with _audit_locks_guard:
         lock = _audit_locks.get(session_id)
@@ -173,12 +173,14 @@ async def _get_audit_lock(session_id: str) -> asyncio.Lock:
         return lock
 
 
+# Lock Cleanup
 async def _cleanup_audit_lock_if_idle(session_id: str, lock: asyncio.Lock) -> None:
     async with _audit_locks_guard:
         if _audit_locks.get(session_id) is lock and not lock.locked():
             _audit_locks.pop(session_id, None)
 
 
+# Schedule Registration — sets audit at game end plus 5.5s grace and lock at 40s
 async def register_session_schedule(session_id: str, started_at: datetime, game_ends_at: Optional[datetime]) -> None:
     started = _aware(started_at) or _utcnow()
     lock_due = started + timedelta(seconds=40)
@@ -188,12 +190,14 @@ async def register_session_schedule(session_id: str, started_at: datetime, game_
         _schedule_event.set()
 
 
+# Schedule Removal
 async def unregister_session_schedule(session_id: str) -> None:
     async with _schedule_lock:
         _schedule.pop(session_id, None)
         _schedule_event.set()
 
 
+# Schedule Rebuild — restores active session deadlines after worker restarts
 async def rebuild_schedule_from_db(db: AsyncSession) -> None:
     rows = await db.execute(
         select(
@@ -220,6 +224,7 @@ async def rebuild_schedule_from_db(db: AsyncSession) -> None:
         _schedule_event.set()
 
 
+# Next Wakeup
 def _next_wake(now: datetime) -> Optional[datetime]:
     if not _schedule:
         return None
@@ -230,6 +235,7 @@ def _next_wake(now: datetime) -> Optional[datetime]:
     return soonest
 
 
+# Counter Sync
 async def _recompute_session_counters(session_obj: AttendanceSession, db: AsyncSession) -> None:
     await db.flush()
     counts_res = await db.execute(
@@ -259,12 +265,14 @@ async def _recompute_session_counters(session_obj: AttendanceSession, db: AsyncS
     session_obj.total_unverified = int(unverified_count or 0)
 
 
+# Roster Entry
 @dataclass(frozen=True)
 class _EligibleStudent:
     id: uuid.UUID
     roll_number: str
 
 
+# Roster Loader — filters by canonical program key because stored program names vary
 async def _load_eligible_roster(session_obj: AttendanceSession, db: AsyncSession) -> list[_EligibleStudent]:
     semester = session_obj.eligibility_semester
     program = (session_obj.eligibility_program or "").strip()
@@ -286,12 +294,14 @@ async def _load_eligible_roster(session_obj: AttendanceSession, db: AsyncSession
     ]
 
 
+# Leave Overlay — matches UTC or IST dates because leaves store calendar dates
 async def _apply_leave_overlay(
     session_obj: AttendanceSession,
     db: AsyncSession,
     roster: Optional[list] = None,
     existing_records: Optional[list[AttendanceRecord]] = None,
 ) -> int:
+    # Leave Query
     started = _aware(session_obj.started_at)
     if started is None:
         return 0
@@ -327,6 +337,7 @@ async def _apply_leave_overlay(
     if not leave_by_student:
         return 0
 
+    # Leave Application
     if existing_records is None:
         rec_res = await db.execute(select(AttendanceRecord).where(AttendanceRecord.session_id == session_obj.id))
         recs = list(rec_res.scalars().all())
@@ -372,6 +383,7 @@ async def _apply_leave_overlay(
     return created
 
 
+# Absent Backfill
 async def _absent_backfill(
     session_obj: AttendanceSession,
     db: AsyncSession,
@@ -409,6 +421,7 @@ async def _absent_backfill(
     return created
 
 
+# Record Binding
 async def _bind_unbound_records(
     session_obj: AttendanceSession,
     db: AsyncSession,
@@ -440,12 +453,13 @@ async def _bind_unbound_records(
     return bound
 
 
+# Engine Audit — runs mesh verification once under session and row locks
 async def run_engine_audit(session_id: uuid.UUID | str, db: AsyncSession) -> bool:
-    """Run mesh audit once on committed records. Returns True if audit committed this call."""
     sid = str(session_id)
     sid_uuid = session_id if isinstance(session_id, uuid.UUID) else uuid.UUID(sid)
     lock = await _get_audit_lock(sid)
     async with lock:
+        # Row Lock
         sess_res = await db.execute(
             select(AttendanceSession)
             .where(AttendanceSession.id == sid_uuid)
@@ -459,6 +473,7 @@ async def run_engine_audit(session_id: uuid.UUID | str, db: AsyncSession) -> boo
         if session_obj.status in ("CANCELLED", "EXPIRED"):
             return False
 
+        # Record Partitioning — excludes frozen security statuses, non-students, and failed cognitive checks
         rec_res = await db.execute(select(AttendanceRecord).where(AttendanceRecord.session_id == session_obj.id))
         records = list(rec_res.scalars().all())
         by_device = {r.ble_device_id.upper(): r for r in records}
@@ -469,15 +484,12 @@ async def run_engine_audit(session_id: uuid.UUID | str, db: AsyncSession) -> boo
             role_res = await db.execute(select(User.id, User.role).where(User.id.in_(student_ids)))
             role_by_id = {uid: (role or "").upper() for uid, role in role_res.all()}
 
-        # Build reports only from eligible student rows that passed the cognitive challenge.
-        # Excluding non-student callers (TEACHER/DEVELOPER/STAFF) and score < 15 / missing
-        # scores pre-graph prevents diagnostic/unplayed phones from corroborating peers or
-        # inflating submission counts toward oversubscription.
+        # Report Collection
         combined_reports: dict[str, list[str]] = {}
         pre_failed_challenge: list[AttendanceRecord] = []
         non_student_records: list[AttendanceRecord] = []
         for r in records:
-            if r.status in _FROZEN_STATUSES:
+            if r.status in FROZEN_SECURITY_STATUSES:
                 continue
             if r.student_id and role_by_id.get(r.student_id, "STUDENT") != "STUDENT":
                 non_student_records.append(r)
@@ -488,6 +500,7 @@ async def run_engine_audit(session_id: uuid.UUID | str, db: AsyncSession) -> boo
                     continue
                 combined_reports[r.ble_device_id.upper()] = [str(n).strip().upper() for n in r.reported_neighbors]
 
+        # Graph Execution
         engine_ver = get_graph_engine_version()
         audit_results = audit_classroom_mesh(
             combined_reports,
@@ -495,15 +508,10 @@ async def run_engine_audit(session_id: uuid.UUID | str, db: AsyncSession) -> boo
             engine_version=engine_ver,
         ) if combined_reports else []
 
-        # Flag faces that registry marked as duplicate pairs (post-mesh so innocent
-        # classmates who sat near a compromised/first-submitter key stay VERIFIED).
         try:
             flagged_pairs = face_registry.get_flagged_pairs(sid)
             flagged_keys = set()
             for p in flagged_pairs:
-                # face_engine writes student_a_key/student_b_key; accept legacy
-                # student_key/matched_with shapes for in-memory pairs created
-                # by older builds.
                 a = p.get("student_a_key") or p.get("student_key")
                 b = p.get("student_b_key") or p.get("matched_with")
                 if a:
@@ -513,6 +521,7 @@ async def run_engine_audit(session_id: uuid.UUID | str, db: AsyncSession) -> boo
         except Exception:
             flagged_keys = set()
 
+        # Pre-Audit Verdicts
         result_by_device = {item["ble_device_id"].upper(): item for item in audit_results}
         non_student_devs: set[str] = set()
         for rec in non_student_records:
@@ -534,6 +543,7 @@ async def run_engine_audit(session_id: uuid.UUID | str, db: AsyncSession) -> boo
                 item["verification_method"] = "FACE_BIOMETRIC_MATCH"
                 item["remarks"] = "Duplicate face biometric flagged - Teacher check"
 
+        # Verdict Persistence — only creates offline peer-witness rows for enrolled roster students
         roster = await _load_eligible_roster(session_obj, db)
         roster_by_key = {
             derive_short_device_key_local(u.roll_number): u
@@ -546,8 +556,6 @@ async def run_engine_audit(session_id: uuid.UUID | str, db: AsyncSession) -> boo
                 continue
             rec = by_device.get(dev)
             if rec is None:
-                # Persist offline PEER_WITNESS only for enrolled roster members so
-                # dropped uploads still surface for teacher review without ghost rows.
                 roster_user = (
                     roster_by_key.get(dev)
                     if item.get("verification_method") == "PEER_WITNESS"
@@ -574,7 +582,7 @@ async def run_engine_audit(session_id: uuid.UUID | str, db: AsyncSession) -> boo
                 by_device[dev] = rec
                 witness_created = True
                 continue
-            if rec.status in _FROZEN_STATUSES:
+            if rec.status in FROZEN_SECURITY_STATUSES:
                 continue
             rec.status = item["status"]
             rec.verification_method = item.get("verification_method", "NONE")
@@ -585,6 +593,7 @@ async def run_engine_audit(session_id: uuid.UUID | str, db: AsyncSession) -> boo
             if bridge:
                 rec.bridge_device_id = str(bridge).upper()
 
+        # Roster Finalization
         if witness_created:
             await db.flush()
         await _absent_backfill(session_obj, db, roster=roster, existing_records=records)
@@ -592,7 +601,7 @@ async def run_engine_audit(session_id: uuid.UUID | str, db: AsyncSession) -> boo
         await _apply_leave_overlay(session_obj, db, roster=roster, existing_records=records)
         await _recompute_session_counters(session_obj, db)
 
-        # Stamp audit_run_at in the SAME transaction as verdicts.
+        # Audit Commit
         session_obj.audit_run_at = _utcnow()
         await db.commit()
         async with _schedule_lock:
@@ -603,23 +612,22 @@ async def run_engine_audit(session_id: uuid.UUID | str, db: AsyncSession) -> boo
         return True
 
 
+# Session Lockout — ensures audit runs before finalizing session as COMPLETED
 async def lock_session(session_id: uuid.UUID | str, db: AsyncSession) -> bool:
     sid = str(session_id)
     sid_uuid = session_id if isinstance(session_id, uuid.UUID) else uuid.UUID(sid)
-    # Ensure audit exists before locking.
     sess_res = await db.execute(
         select(AttendanceSession).where(AttendanceSession.id == sid_uuid)
     )
     session_obj = sess_res.scalars().first()
     if not session_obj:
         return False
-    if session_obj.status == "COMPLETED":
-        return False
-    if session_obj.status in ("CANCELLED", "EXPIRED"):
+    if session_obj.status in ("COMPLETED", "CANCELLED", "EXPIRED"):
         return False
     if session_obj.audit_run_at is None:
         await run_engine_audit(session_id, db)
 
+    # Finalize Write
     lock = await _get_audit_lock(sid)
     locked_completed = False
     async with lock:
@@ -629,8 +637,6 @@ async def lock_session(session_id: uuid.UUID | str, db: AsyncSession) -> bool:
             .with_for_update()
         )
         session_obj = sess_res.scalars().first()
-        # Re-check under the row lock: CANCELLED/EXPIRED may have landed
-        # between the unlocked read above and this re-select.
         if not session_obj or session_obj.status in ("COMPLETED", "CANCELLED", "EXPIRED"):
             locked_completed = True
         else:
@@ -650,20 +656,21 @@ async def lock_session(session_id: uuid.UUID | str, db: AsyncSession) -> bool:
     return locked_completed and bool(session_obj and session_obj.status == "COMPLETED")
 
 
+# Due Audit
 async def maybe_run_due_audit(session_obj: AttendanceSession, db: AsyncSession) -> bool:
-    if session_obj.status not in ("ACTIVE",):
+    if session_obj.status != "ACTIVE":
         return False
     if session_obj.audit_run_at is not None:
         return False
     ge = _aware(session_obj.game_ends_at)
     if ge is None:
-        # Legacy session: no schedule
         return False
     if _utcnow() >= ge + timedelta(seconds=5, microseconds=500000):
         return await run_engine_audit(session_obj.id, db)
     return False
 
 
+# Due Lock
 async def maybe_run_due_lock(session_obj: AttendanceSession, db: AsyncSession) -> bool:
     if session_obj.status != "ACTIVE":
         return False
@@ -675,6 +682,7 @@ async def maybe_run_due_lock(session_obj: AttendanceSession, db: AsyncSession) -
     return False
 
 
+# Scheduler Worker — sleeps until next deadline or 300s fallback cap
 async def audit_scheduler_worker(session_factory) -> None:
     try:
         while True:

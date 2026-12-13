@@ -1,3 +1,5 @@
+# Database Engine
+
 from typing import AsyncGenerator
 from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
@@ -6,7 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 from app.config import settings
 
 
-# Sanitizes database URL for asyncpg by stripping unsupported libpq query parameters
+# Asyncpg URL — strips libpq-only query flags and enables SSL for Neon
 def clean_asyncpg_url(raw_url: str) -> str:
     if raw_url.startswith("postgres://"):
         raw_url = raw_url.replace("postgres://", "postgresql+asyncpg://", 1)
@@ -17,7 +19,6 @@ def clean_asyncpg_url(raw_url: str) -> str:
     if not parsed.scheme.startswith("postgresql"):
         return raw_url
 
-    # Strips libpq parameters incompatible with asyncpg
     unsupported_params = {"channel_binding", "sslmode", "target_session_attrs", "gssencmode"}
     query_pairs = parse_qsl(parsed.query)
     clean_pairs = []
@@ -40,7 +41,7 @@ def clean_asyncpg_url(raw_url: str) -> str:
     return urlunparse(parsed._replace(query=new_query))
 
 
-# Configures database connection engine and pool parameters
+# Engine Setup — disables asyncpg statement caches and enables pool pre-ping
 db_url = clean_asyncpg_url(settings.DATABASE_URL)
 is_postgres = db_url.startswith("postgresql")
 connect_args = {
@@ -48,7 +49,6 @@ connect_args = {
     "prepared_statement_cache_size": 0,
 } if is_postgres else ({"check_same_thread": False} if db_url.startswith("sqlite") else {})
 
-# Creates asynchronous SQLAlchemy database engine with pool tuning for burst loads
 engine_kwargs = {
     "echo": (settings.APP_ENV == "development"),
     "connect_args": connect_args,
@@ -64,7 +64,7 @@ if is_postgres:
 
 engine = create_async_engine(db_url, **engine_kwargs)
 
-# Configures session factory for async database transactions
+# Session Factory — keeps ORM attributes readable after commit
 AsyncSessionLocal = async_sessionmaker(
     bind=engine,
     class_=AsyncSession,
@@ -73,7 +73,7 @@ AsyncSessionLocal = async_sessionmaker(
 )
 
 
-# Yields an asynchronous database session dependency for FastAPI routes
+# DB Dependency
 async def get_db() -> AsyncGenerator[AsyncSession, None]:
     async with AsyncSessionLocal() as session:
         yield session

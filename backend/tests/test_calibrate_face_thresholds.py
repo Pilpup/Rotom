@@ -1,15 +1,20 @@
+# Calibration Tests
+
 import importlib.util
+import json
+import tempfile
 from pathlib import Path
 
 import numpy as np
 
-
+# Script Loader
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "calibrate_face_thresholds.py"
 spec = importlib.util.spec_from_file_location("calibrate_face_thresholds", SCRIPT)
 cal = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(cal)
 
 
+# Synthetic Corpus
 def _synthetic_corpus(n_identities: int = 8):
     rng = np.random.default_rng(42)
     dim = 64
@@ -35,6 +40,7 @@ def _synthetic_corpus(n_identities: int = 8):
     return records
 
 
+# Threshold Analysis
 def test_analyze_produces_measured_constants_with_holdout():
     report = cal.analyze(_synthetic_corpus(), target_far=0.05)
     assert report["corpus"]["identities"] == 8
@@ -58,10 +64,8 @@ def test_analyze_produces_measured_constants_with_holdout():
     assert set(validation["per_condition_frr"]) == {"front", "yaw_left", "glasses"}
 
 
+# Manifest Validation
 def test_manifest_validation_rejects_bad_condition():
-    import json
-    import tempfile
-
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / "manifest.json"
         path.write_text(json.dumps({"images": [{"path": "x.jpg", "identity": "p", "day": "d", "condition": "bad"}]}))

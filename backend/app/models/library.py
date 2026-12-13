@@ -1,6 +1,8 @@
-import uuid
+# Library Models
+
 from datetime import datetime, timezone
 from typing import Optional
+import uuid
 
 from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint
 from sqlalchemy.dialects.postgresql import UUID
@@ -9,7 +11,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 from app.models.attendance import Base
 
 
-# Library catalogue entry storing book metadata and physical inventory counts
+# Book Model
 class Book(Base):
     __tablename__ = "books"
 
@@ -40,7 +42,7 @@ class Book(Base):
     )
 
 
-# Active or fulfilled library book reservation held by a user
+# Book Reservation
 class BookReservation(Base):
     __tablename__ = "book_reservations"
 

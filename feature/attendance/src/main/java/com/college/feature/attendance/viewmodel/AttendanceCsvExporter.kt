@@ -13,6 +13,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+// Export Dates — ThreadLocal SimpleDateFormat keeps formatting thread-safe without allocations
 internal object AttendanceExportDateFormats {
     private val exportLocalFormat = object : ThreadLocal<SimpleDateFormat>() {
         override fun initialValue(): SimpleDateFormat =
@@ -28,7 +29,9 @@ internal object AttendanceExportDateFormats {
     fun formatHistoryTimestampNow(): String = historyIsoLocalFormat.get()?.format(Date()).orEmpty()
 }
 
+// CSV Exporter
 internal object AttendanceCsvExporter {
+    // Session CSV — sorts numerically by roll digits and escapes RFC-4180 cells
     fun buildCsvReport(
         activeSession: AttendanceSessionResponse?,
         selectedCourse: CourseResponse?,
@@ -123,6 +126,7 @@ internal object AttendanceCsvExporter {
         return sb.toString()
     }
 
+    // Cell Escaping
     private fun escapeCsvCell(raw: String): String {
         val escaped = raw.replace("\"", "\"\"")
         return if (escaped.any { it == ',' || it == '"' || it == '\n' || it == '\r' }) {
@@ -132,12 +136,14 @@ internal object AttendanceCsvExporter {
         }
     }
 
+    // Mark Label
     private fun ChecklistMarkState.toCsvLabel(): String = when (this) {
         ChecklistMarkState.TICKED -> "Ticked"
         ChecklistMarkState.MARKED -> "Marked"
         ChecklistMarkState.UNMARKED -> "Unmarked"
     }
 
+    // Saved-List CSV
     fun buildSavedListCsvReport(
         savedList: SavedStudentList,
         students: List<TeacherStudentSummaryItem>,

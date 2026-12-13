@@ -1,3 +1,4 @@
+// App Module
 plugins { id("com.android.application"); id("org.jetbrains.kotlin.android") }
 android {
     namespace = "com.attendance.ble"
@@ -17,7 +18,7 @@ android {
             "plugin:androidx.compose.compiler.plugins.kotlin:stabilityConfigurationPath=${rootProject.file("compose-stability.conf").absolutePath}"
         )
     }
-    // Keystore signing configuration for debug and release builds
+    // Signing Configs
     signingConfigs {
         getByName("debug") {
             enableV1Signing = true
@@ -26,9 +27,7 @@ android {
         create("release") {
             val keystorePath = System.getenv("KEYSTORE_PATH")
             if (keystorePath != null && file(keystorePath).exists()) {
-                // Fail fast on a half-configured signing environment: a missing
-                // password variable used to surface as an obscure signing
-                // failure late in the build instead of at configuration time.
+                // Signing Validation — fail fast at config time instead of late build failure
                 val storePass = System.getenv("KEYSTORE_PASSWORD")
                 val alias = System.getenv("KEY_ALIAS")
                 val keyPass = System.getenv("KEY_PASSWORD")
@@ -42,14 +41,7 @@ android {
                 enableV1Signing = true
                 enableV2Signing = true
             } else {
-                // R6 (review P0): release artifacts built on CI must use the
-                // real signing identity — silently falling back to the debug
-                // keystore would publish a debug-signed artifact whose key is
-                // also shared with every developer install. On CI, missing
-                // keystore variables are a configuration error, not a fallback
-                // condition. Local developers keep the debug fallback so an
-                // unattended assembleRelease still builds without shipping
-                // secrets through the repository.
+                // CI Signing — CI builds must fail without release keys; local builds keep debug fallback so secrets stay out of git
                 val ciValue = System.getenv("CI")
                 val isCi = !ciValue.isNullOrBlank() && ciValue != "false"
                 if (isCi) {
@@ -62,12 +54,7 @@ android {
         }
     }
     splits {
-        // K1+#5: per-ABI APKs so v7a-only devices avoid shipping arm64 native
-        // libs (~280KB saving on this app's native footprint). Universal
-        // excluded (signing/signature policy blocked splitting the APK
-        // downstream); versionCode unchanged — APKs differ only by native ABI.
-        // NOTE for future distribution: Play/upgrades require unique
-        // versionCodes per ABI variant; bumping here is a product decision.
+        // ABI Splits — per-ABI APKs drop unused native libs (~280KB saved); universal excluded by signing policy, and Play upgrades will need unique versionCodes
         abi {
             isEnable = true
             reset()
@@ -89,7 +76,7 @@ android {
     }
 }
 dependencies {
-    // Multi-module graph: :app assembles everyone, features stay isolated from each other
+    // App Dependencies — :app wires modules while features stay isolated from each other
     implementation(project(":core:model"))
     implementation(project(":core:network"))
     implementation(project(":core:ui"))

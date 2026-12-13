@@ -1,3 +1,4 @@
+// Date Tests
 package com.college.feature.leave
 
 import com.college.core.model.UtcIsoDateFormat
@@ -9,8 +10,10 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.TimeZone
 
+// Date Math
 class LeaveDateMathTest {
 
+    // Timezone Roundtrip
     @Test
     fun utcIsoDateFormat_roundTripsConsistentlyAcrossTimezones() {
         val originalTz = TimeZone.getDefault()
@@ -27,6 +30,7 @@ class LeaveDateMathTest {
         }
     }
 
+    // Invalid Dates
     @Test
     fun utcIsoDateFormat_rejectsInvalidDatesAndMalformedStrings() {
         assertNull(parseLeaveDate(null))
@@ -37,6 +41,7 @@ class LeaveDateMathTest {
         assertEquals("", formatLeaveDate(null))
     }
 
+    // Range Overlap
     @Test
     fun leaveRangesOverlap_detectsIntersectionAndDisjointRanges() {
         val d10 = parseLeaveDate("2026-11-10")!!
@@ -49,6 +54,7 @@ class LeaveDateMathTest {
         assertFalse(leaveRangesOverlap(d10, d12, d13, d15))
     }
 
+    // Display Formatting
     @Test
     fun prettyLeaveFormatting_rendersExpectedDisplayOrFallback() {
         val originalTz = TimeZone.getDefault()
@@ -65,9 +71,10 @@ class LeaveDateMathTest {
         }
     }
 
+    // Calendar Grid
     @Test
     fun buildCalendarWeeksForMonth_hidesDatesBeforeMinDateAndTrimsPastWeeks() {
-        // Dec 3, 2026 is Thursday: Sun-Wed in row 1 must be blank and first shown date must be Dec 3
+        // Mid-Month Min — Dec 3 is Thursday so Sun-Wed stay blank
         val dec3 = parseLeaveDate("2026-12-03")!!
         val weeksFromDec3 = buildCalendarWeeksForMonth(2026, 11, dec3)
         val firstRow = weeksFromDec3.first()
@@ -76,13 +83,14 @@ class LeaveDateMathTest {
         assertEquals(dec3, visibleDates.first())
         assertEquals(parseLeaveDate("2026-12-31"), visibleDates.last())
 
-        // Late-month minDate (Dec 24, 2026) trims completely empty earlier weeks
+        // Late-Month Min — trims empty leading weeks
         val dec24 = parseLeaveDate("2026-12-24")!!
         val weeksFromDec24 = buildCalendarWeeksForMonth(2026, 11, dec24)
         assertEquals(2, weeksFromDec24.size)
         assertEquals(dec24, weeksFromDec24.flatten().filterNotNull().first())
     }
 
+    // Letter Formatting
     @Test
     fun smartLeaveLetterFormatting_compressesRangesAndDerivesYear() {
         val originalTz = TimeZone.getDefault()
@@ -103,7 +111,7 @@ class LeaveDateMathTest {
             assertEquals("3rd Year", formatStudentYearLabel(5))
             assertEquals("4th Year", formatStudentYearLabel(8))
 
-            // Unified date trigger label & discrete non-contiguous date span formatting
+            // Discrete Dates
             assertEquals("Select Date", formatSelectedLeaveDatesLabel(emptyList()))
             val dec10 = parseLeaveDate("2026-12-10")!!
             val dec11 = parseLeaveDate("2026-12-11")!!

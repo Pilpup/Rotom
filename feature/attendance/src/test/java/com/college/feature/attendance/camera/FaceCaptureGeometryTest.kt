@@ -1,3 +1,5 @@
+// Capture Geometry
+
 package com.college.feature.attendance.camera
 
 import android.graphics.Bitmap
@@ -8,8 +10,10 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.nio.ByteBuffer
 
+// Geometry Suite
 class FaceCaptureGeometryTest {
 
+    // Rotation Mapping
     @Test
     fun uprightRectToRaw_mapsAllFourRotationsAccurately() {
         val rawW = 640
@@ -36,6 +40,7 @@ class FaceCaptureGeometryTest {
         )
     }
 
+    // Bounds Clamping
     @Test
     fun uprightRectToRaw_clampsOutOfBoundsDetectorBox() {
         val raw = FaceCaptureGeometry.uprightRectToRaw(
@@ -47,6 +52,7 @@ class FaceCaptureGeometryTest {
         assertEquals(PixelRect(0, 0, 640, 480), raw)
     }
 
+    // Square Crop
     @Test
     fun computeFaceCenteredUprightCrop_keepsOffCenterFaceWithinBounds() {
         val norm = NormalizedRect(0.60f, 0.70f, 0.90f, 0.92f)
@@ -58,12 +64,12 @@ class FaceCaptureGeometryTest {
         assertTrue(crop.top <= 448 && crop.bottom >= 589)
     }
 
+    // ROI Scoring — smooth interior with checkerboard exterior isolates face-box metrics
     @Test
     fun scoreFaceRoi_measuresFaceBoxOnlyAndIgnoresSharpBackground() {
         val w = 120
         val h = 120
         val buf = ByteBuffer.allocate(w * h)
-        // Smooth uniform interior face region (brightness 110), harsh checkerboard outside
         for (y in 0 until h) {
             for (x in 0 until w) {
                 val valByte = if (x in 25..95 && y in 25..95) {
@@ -93,6 +99,7 @@ class FaceCaptureGeometryTest {
         assertFalse(FrameQualityScorer.probeFastExposure(black, w, h, w, 1))
     }
 
+    // Tiered Selection — verified faces always outrank unverified fallback frames
     @Test
     fun poseBoundsAndTieredSelection_strictlyPreferVerifiedFrontalFace() {
         assertTrue(FaceCaptureGeometry.isAcceptablePose(yawDeg = 12f, pitchDeg = -10f))
@@ -134,25 +141,21 @@ class FaceCaptureGeometryTest {
         assertTrue(BestFrameAnalyzer.isBetterCandidate(modestFaceScore * 1.12, candidateHasFace = true, current = primary))
     }
 
+    // Focus Lock — enforces 800ms initial settle and 3s cooldown unless shift >= 14% or low light
     @Test
     fun shouldRefocusOnFace_switchesQuicklyFromCenterThenHonorsCooldown() {
         val centerInit = MeteringTarget(0.5f, 0.5f, timestampMs = 1_000L, fromFace = false)
-        // Too soon (< 800ms) -> wait for initial settle
         assertFalse(FaceCaptureGeometry.shouldRefocusOnFace(0.5f, 0.7f, 110.0, nowMs = 1_400L, lastTarget = centerInit))
-        // After 800ms with shifted face -> refocus immediately
         assertTrue(FaceCaptureGeometry.shouldRefocusOnFace(0.5f, 0.7f, 110.0, nowMs = 1_900L, lastTarget = centerInit))
 
         val lockedOnFace = MeteringTarget(0.5f, 0.7f, timestampMs = 2_000L, fromFace = true)
-        // Within 3s cooldown -> do not hunt even if slightly moved
         assertFalse(FaceCaptureGeometry.shouldRefocusOnFace(0.75f, 0.7f, 110.0, nowMs = 4_000L, lastTarget = lockedOnFace))
-        // After 3s cooldown with small 5% jitter and normal lighting -> keep stable lock
         assertFalse(FaceCaptureGeometry.shouldRefocusOnFace(0.52f, 0.72f, 110.0, nowMs = 5_500L, lastTarget = lockedOnFace))
-        // After 3s cooldown with large >= 14% shift -> refocus
         assertTrue(FaceCaptureGeometry.shouldRefocusOnFace(0.68f, 0.7f, 110.0, nowMs = 5_500L, lastTarget = lockedOnFace))
-        // After 3s cooldown in dark/backlit spot -> refocus to fix exposure
         assertTrue(FaceCaptureGeometry.shouldRefocusOnFace(0.51f, 0.7f, 40.0, nowMs = 5_500L, lastTarget = lockedOnFace))
     }
 
+    // Backup Diversity — requires >= 2000ms separation and disposes evicted bitmaps
     @Test
     fun insertCandidate_keepsDiverseBackupSeparatedByTwoSeconds() {
         val b1 = mockk<Bitmap>(relaxed = true)
@@ -167,7 +170,6 @@ class FaceCaptureGeometryTest {
         assertEquals(null, bk1)
         assertTrue(d1.isEmpty())
 
-        // Too close (< 2000ms) -> rejected as backup and disposed
         val c2 = BestFrameCandidate(b2, s1 * 0.9, 270, timestamp = 2_000L, hasDetectedFace = true)
         assertFalse(BestFrameAnalyzer.wantsCandidate(c2.sharpnessScore, true, c2.timestamp, p1, bk1))
         val (p2, bk2, d2) = BestFrameAnalyzer.insertCandidate(c2, p1, bk1)
@@ -175,7 +177,6 @@ class FaceCaptureGeometryTest {
         assertEquals(null, bk2)
         assertEquals(listOf(b2), d2)
 
-        // Separated (>= 2000ms) -> fills backup cleanly
         val c3 = BestFrameCandidate(b3, s1 * 0.95, 270, timestamp = 3_500L, hasDetectedFace = true)
         assertTrue(BestFrameAnalyzer.wantsCandidate(c3.sharpnessScore, true, c3.timestamp, p2, bk2))
         val (p3, bk3, d3) = BestFrameAnalyzer.insertCandidate(c3, p2, bk2)
@@ -183,7 +184,6 @@ class FaceCaptureGeometryTest {
         assertEquals(c3, bk3)
         assertTrue(d3.isEmpty())
 
-        // Much stronger candidate arriving >= 2000ms after both promotes c4 -> primary and keeps c1 -> backup
         val c4 = BestFrameCandidate(b4, s1 * 1.30, 270, timestamp = 6_000L, hasDetectedFace = true)
         val (p4, bk4, d4) = BestFrameAnalyzer.insertCandidate(c4, p3, bk3)
         assertEquals(c4, p4)

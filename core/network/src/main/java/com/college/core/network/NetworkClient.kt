@@ -1,3 +1,5 @@
+// Network Client
+
 package com.college.core.network
 
 import android.content.Context
@@ -16,14 +18,11 @@ import java.io.File
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 
-/**
- * Rewrites requests aimed at [ServerConfigManager.DEFAULT_HTTP_URL] to the active
- * override URL when set, automatically falling back to the default Render server
- * if the manual endpoint is unreachable or returns tunnel-unavailable errors.
- */
+// Base URL Interceptor — routes override requests and falls back to Render on tunnel failures
 internal class DynamicBaseUrlInterceptor(
     private val configManager: ServerConfigManager
 ) : Interceptor {
+    // Request Routing — caps override connect timeout before falling back on 502/503/504/530
     override fun intercept(chain: Interceptor.Chain): Response {
         val request = chain.request()
         val defaultUrl = ServerConfigManager.DEFAULT_HTTP_URL
@@ -66,13 +65,14 @@ internal class DynamicBaseUrlInterceptor(
         return chain.proceed(request.newBuilder().url(fallbackUrl).build())
     }
 
+    // Fallback Constants
     companion object {
         private const val OVERRIDE_CONNECT_TIMEOUT_MS = 6_000
         private val UNAVAILABLE_STATUS_CODES = setOf(502, 503, 504, 530)
     }
 }
 
-// Central HTTP client provider delivering a unified OkHttpClient and Retrofit engine.
+// Client Provider
 object NetworkClient {
 
     private const val HTTP_CACHE_MAX_BYTES = 16L * 1024L * 1024L
@@ -81,6 +81,7 @@ object NetworkClient {
     private var httpCache: Cache? = null
     private val cacheScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
+    // Cache Init
     fun init(context: Context) {
         if (httpCache != null) return
         synchronized(this) {
@@ -91,6 +92,7 @@ object NetworkClient {
         }
     }
 
+    // Cache Eviction
     fun evictCacheAsync() {
         val cache = httpCache ?: return
         cacheScope.launch {
@@ -98,6 +100,7 @@ object NetworkClient {
         }
     }
 
+    // OkHttp Client
     val okHttpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
             .apply { httpCache?.let { cache(it) } }
@@ -105,11 +108,7 @@ object NetworkClient {
             .addInterceptor(AuthInterceptor(SessionManager.default))
             .addInterceptor(
                 HttpLoggingInterceptor().apply {
-                    // R6 (review P0): unconditional HEADERS logging printed the
-                    // Authorization bearer token (and every request header) into
-                    // logcat on release builds. Debug builds keep full header
-                    // inspection; release builds log nothing, and R8 strips
-                    // remaining Log.* calls as a second guard.
+                    // Header Logging — disabled in release so bearer tokens never reach logcat
                     level = if (BuildConfig.DEBUG) {
                         HttpLoggingInterceptor.Level.HEADERS
                     } else {
@@ -123,6 +122,7 @@ object NetworkClient {
             .build()
     }
 
+    // Retrofit Client
     val retrofit: Retrofit by lazy {
         Retrofit.Builder()
             .baseUrl(ServerConfigManager.DEFAULT_BASE_URL)
@@ -133,6 +133,7 @@ object NetworkClient {
 
     private val serviceCache = java.util.concurrent.ConcurrentHashMap<Class<*>, Any>()
 
+    // Service Registry
     @Suppress("UNCHECKED_CAST")
     fun <T : Any> getService(serviceClass: Class<T>): T {
         return serviceCache.computeIfAbsent(serviceClass) {
@@ -140,5 +141,6 @@ object NetworkClient {
         } as T
     }
 
+    // Service Factory
     inline fun <reified T : Any> createService(): T = getService(T::class.java)
 }

@@ -1,3 +1,5 @@
+// Server Config — manages default Render URL with optional runtime HTTPS override
+
 package com.college.core.network
 
 import android.content.Context
@@ -9,9 +11,6 @@ import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
-/**
- * Default backend endpoint with a runtime HTTPS override for temporary test servers.
- */
 class ServerConfigManager {
     private var prefs: SharedPreferences? = null
 
@@ -30,6 +29,7 @@ class ServerConfigManager {
     @Volatile
     private var initialized = false
 
+    // Config Init
     fun init(context: Context) {
         if (initialized) return
         synchronized(this) {
@@ -44,6 +44,7 @@ class ServerConfigManager {
         }
     }
 
+    // Override Set — evicts HTTP cache to prevent cross-server response leaks
     fun setOverrideUrl(raw: String): Result<String> {
         val parsed = normalizeAndValidateHttpsUrl(raw)
             ?: return Result.failure(IllegalArgumentException("Enter a valid https:// URL"))
@@ -55,6 +56,7 @@ class ServerConfigManager {
         return Result.success(canonical)
     }
 
+    // Override Clear — evicts HTTP cache to prevent cross-server response leaks
     fun clearOverrideUrl() {
         overrideHttpUrl = null
         prefs?.edit()?.remove(KEY_OVERRIDE_URL)?.apply()
@@ -62,6 +64,7 @@ class ServerConfigManager {
         NetworkClient.evictCacheAsync()
     }
 
+    // Config Defaults
     companion object {
         const val DEFAULT_BASE_URL = "https://ble-attendance-api-dbf1.onrender.com/"
         val DEFAULT_HTTP_URL: HttpUrl = DEFAULT_BASE_URL.toHttpUrl()
@@ -71,10 +74,7 @@ class ServerConfigManager {
 
         val default by lazy { ServerConfigManager() }
 
-        /**
-         * Normalizes user input to a root HTTPS origin (`https://host/` or `https://host:port/`).
-         * Rejects non-HTTPS schemes so auth tokens never travel over cleartext HTTP.
-         */
+        // URL Normalization — enforces HTTPS origin so auth tokens never travel in cleartext
         fun normalizeAndValidateHttpsUrl(raw: String): HttpUrl? {
             val trimmed = raw.trim()
             if (trimmed.isEmpty()) return null

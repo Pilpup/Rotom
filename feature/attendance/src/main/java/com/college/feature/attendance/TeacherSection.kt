@@ -1,3 +1,5 @@
+// Teacher Dashboard
+
 package com.college.feature.attendance
 
 import com.college.core.ui.components.AppDivider
@@ -30,7 +32,6 @@ import kotlin.math.pow
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -74,16 +75,15 @@ import com.college.feature.attendance.network.TeacherStudentSummaryItem
 import com.college.feature.attendance.viewmodel.TeacherStudentSortOption
 import com.college.feature.attendance.viewmodel.TeacherViewMode
 
-// Determines if a student record is marked Present (via BLE consensus or manual teacher verification)
+// Record Status — treats legacy VERIFIED_PRESENT and manual overrides as present
 internal fun isRecordPresent(rec: AttendanceRecordItem): Boolean {
-    // Two-flag era (graph engine v3.1): VERIFIED (new) / VERIFIED_PRESENT (legacy).
     if (rec.status == "VERIFIED" || rec.status == "VERIFIED_PRESENT" || rec.status.equals("PRESENT", ignoreCase = true)) return true
     if (rec.status == "ABSENT" || rec.status == "LEAVE") return false
     if (rec.verificationMethod == "MANUAL_OVERRIDE" || rec.verificationMethod == "TEACHER_MANUAL") return true
     return false
 }
 
-// Present = verified; Leave = approved leave; Absent-status = no check-in/ABSENT; Unverified = checked in but not verified.
+// Audit Label
 internal fun getRecordAuditStatus(rec: AttendanceRecordItem): String {
     return when {
         isRecordPresent(rec) -> "Present"
@@ -95,7 +95,7 @@ internal fun getRecordAuditStatus(rec: AttendanceRecordItem): String {
     }
 }
 
-// Extracts the last two digits of the student's roll number for avatar badge icon
+// Roll Badge
 internal fun getRollNumberTwoDigits(roll: String): String {
     val digits = roll.filter { it.isDigit() }
     return when {
@@ -107,6 +107,7 @@ internal fun getRollNumberTwoDigits(roll: String): String {
     }
 }
 
+// Roll Display
 internal fun getDisplayRollNo(rec: AttendanceRecordItem): String {
     if (!rec.rollNumber.isNullOrBlank()) {
         return rec.rollNumber.trim()
@@ -114,6 +115,7 @@ internal fun getDisplayRollNo(rec: AttendanceRecordItem): String {
     return rec.bleDeviceId.trim().uppercase()
 }
 
+// Roll Comparator — compares numeric sequences before lexicographic order so roll numbers sort naturally
 internal fun compareRollNumbers(a: String, b: String): Int {
     var aNum = 0L
     var hasADigit = false
@@ -140,6 +142,7 @@ internal fun compareRollNumbers(a: String, b: String): Int {
     }
 }
 
+// Student Name — falls back to demo roll mappings when server omits student names
 internal fun getDisplayStudentName(rec: AttendanceRecordItem): String {
     if (!rec.studentName.isNullOrBlank()) return rec.studentName
     val roll = getDisplayRollNo(rec)
@@ -156,8 +159,8 @@ internal fun getDisplayStudentName(rec: AttendanceRecordItem): String {
     }
 }
 
-// Teacher dashboard management view supporting session launch and history
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
+// Teacher View — switches between live audit, active broadcast, manual checklist, history, and roster
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun TeacherSection(
     isSessionActive: Boolean,
@@ -196,7 +199,6 @@ internal fun TeacherSection(
     availableCourses: List<CourseResponse> = emptyList(),
     onRefreshCourses: () -> Unit = {},
     onSnapHeaderUp: () -> Boolean = { false },
-    // Teacher "Students" browser + scoped student heatmap
     teacherStudentsProgram: String = "",
     teacherStudentsDepartment: String = "",
     teacherStudentsSemester: String = "",
@@ -256,7 +258,7 @@ internal fun TeacherSection(
             Pair(v, u)
         }
 
-        // Non-present students pinned at top (Unverified), Present in middle, Leave and Absent below
+        // Audit Roster — pins Unverified first so flagged students get reviewed before Present, Leave, and Absent
         val sortedDisplayList = remember(finalizedRecords) {
             val unverified = finalizedRecords
                 .filter { getRecordAuditStatus(it) == "Unverified" }
@@ -279,7 +281,7 @@ internal fun TeacherSection(
                 .verticalScroll(scrollState),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            // Metric statistics: Present and Absent
+            // Audit Summary
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -339,7 +341,6 @@ internal fun TeacherSection(
                 }
             }
 
-            // Unified attendee roster as connected One UI horizontal-shrinking glass slices
             val totalSlices = 1 + sortedDisplayList.size
             val auditListState = rememberLazyListState()
             LazyColumn(
@@ -482,9 +483,9 @@ internal fun TeacherSection(
                     }
                 }
             }
-    }
-} else if (isSessionActive) {
-        // Active session broadcasting view and progress countdown
+        }
+    } else if (isSessionActive) {
+        // Broadcast Dial — charges 0 to 100% over the 10s warmup, then unwinds over the 30s attendance window
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -493,7 +494,6 @@ internal fun TeacherSection(
         ) {
             Spacer(modifier = Modifier.weight(0.4f))
 
-            // Pulsing Beacon Aura & Circular Progress Countdown
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -541,8 +541,6 @@ internal fun TeacherSection(
                 val colors = AppTheme.colors
                 val crystalAccent = profileAccentColor()
                 val viewForHaptic = LocalView.current
-                // Fast-charge clockwise 0 -> 100% during 10s warm-up (~80% in first ~3.5s),
-                // then smoothly unwinds 100% -> 0% over the 30s attendance countdown.
                 val dialProgress = remember { Animatable(0f) }
                 LaunchedEffect(isSessionActive) {
                     if (isSessionActive) {
@@ -644,7 +642,7 @@ internal fun TeacherSection(
                         }
                 )
 
-                // Clear Dew Liquid Glass center dial preserving original timer geometry
+                // Center Readout
                 GlassSurface(
                     shape = CircleShape,
                     modifier = Modifier.size(184.dp)
@@ -665,39 +663,41 @@ internal fun TeacherSection(
                         contentAlignment = Alignment.Center
                     ) {
                         val isWarmup = teacherPreRollSeconds > 0
-                        val displaySeconds = if (isWarmup) teacherPreRollSeconds else remainingSeconds
-                        val statusCue = when {
-                            isWarmup -> "STARTING IN"
-                            remainingSeconds >= 17 -> "SCANNING PEERS"
-                            remainingSeconds >= 9 -> "VERIFYING FACES"
-                            remainingSeconds >= 3 -> "SYNCING CLASS"
-                            else -> "FINALIZING"
-                        }
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.Center
-                        ) {
-                            Text(
-                                text = "$displaySeconds",
-                                fontSize = 58.sp,
-                                fontWeight = FontWeight.Black,
-                                fontFamily = FontFamily.Monospace,
-                                color = colors.textPrimary
-                            )
-                            AnimatedContent(
-                                targetState = statusCue,
-                                transitionSpec = {
-                                    fadeIn(tween(180)) togetherWith fadeOut(tween(180))
-                                },
-                                label = "teacher_phase_cue"
-                            ) { cue ->
+                        AnimatedContent(
+                            targetState = isWarmup,
+                            transitionSpec = {
+                                fadeIn(tween(220)) togetherWith fadeOut(tween(220))
+                            },
+                            label = "teacher_dial_mode"
+                        ) { warmingUp ->
+                            if (warmingUp) {
                                 Text(
-                                    text = cue,
-                                    fontSize = 10.sp,
+                                    text = "STARTING CLASS",
+                                    fontSize = 15.sp,
                                     fontWeight = FontWeight.Bold,
-                                    letterSpacing = 1.sp,
-                                    color = colors.textSecondary
+                                    letterSpacing = 1.2.sp,
+                                    color = colors.textPrimary
                                 )
+                            } else {
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.Center
+                                ) {
+                                    Text(
+                                        text = "$remainingSeconds",
+                                        fontSize = 58.sp,
+                                        fontWeight = FontWeight.Black,
+                                        fontFamily = FontFamily.Monospace,
+                                        color = colors.textPrimary
+                                    )
+                                    Text(
+                                        text = "SECONDS",
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        letterSpacing = 1.sp,
+                                        color = colors.textSecondary
+                                    )
+                                }
                             }
                         }
                     }
@@ -706,7 +706,7 @@ internal fun TeacherSection(
 
             Spacer(modifier = Modifier.weight(1f))
 
-            // Cancel session button with dynamic profile accent inner glow
+            // Cancel Action
             GlassGlowButton(
                 onClick = {
                     view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
@@ -756,7 +756,7 @@ internal fun TeacherSection(
             onExportAttendance = onExportAttendance
         )
     } else {
-        // Refresh course list whenever teacher dashboard or take attendance view opens
+        // Mode Router — refreshes course list on menu or setup entry to stay synced
         LaunchedEffect(teacherViewMode) {
             if (teacherViewMode == TeacherViewMode.MENU || teacherViewMode == TeacherViewMode.TAKE_ATTENDANCE) {
                 onRefreshCourses()
@@ -778,7 +778,6 @@ internal fun TeacherSection(
         when (teacherViewMode) {
             TeacherViewMode.MENU,
             TeacherViewMode.TAKE_ATTENDANCE -> {
-                // Course selection and session configuration view
                 TakeAttendanceSelectionView(
                     onStartSession = onStartSession,
                     onOpenManualAttendance = onOpenManualAttendance,
@@ -792,7 +791,6 @@ internal fun TeacherSection(
             }
 
             TeacherViewMode.OLDER_SESSIONS -> {
-                // Past attendance session history list view
                 OlderSessionsView(
                     pastSessions = pastSessions,
                     isLoading = isLoadingHistory,
@@ -844,7 +842,7 @@ internal fun TeacherSection(
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
+// Manual Checklist
 @Composable
 private fun ManualAttendanceChecklistView(
     selectedDatesIso: List<String>,
@@ -887,6 +885,7 @@ private fun ManualAttendanceChecklistView(
         modifier = Modifier.fillMaxSize(),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
+        // Count Cards
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -989,6 +988,7 @@ private fun ManualAttendanceChecklistView(
                 CircularProgressIndicator(color = profileAccentColor())
             }
         } else {
+            // Roster List
             val totalSlices = 1 + roster.size
             val manualListState = rememberLazyListState()
             LazyColumn(
@@ -1158,6 +1158,7 @@ private fun ManualAttendanceChecklistView(
                 }
             }
 
+            // Save Action
             GlassGlowButton(
                 onClick = {
                     view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)

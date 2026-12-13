@@ -2,10 +2,7 @@ package com.college.feature.library.model
 
 import androidx.compose.runtime.Immutable
 
-/**
- * A catalogue entry. Kept module-local (the shared :core:model contract stays
- * attendance/library-agnostic); the wire format lives in network/LibraryApiService.kt.
- */
+// Book Model — kept module-local so :core:model stays feature-agnostic
 @Immutable
 data class Book(
     val id: String,

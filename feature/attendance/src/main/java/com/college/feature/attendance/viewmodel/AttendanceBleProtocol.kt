@@ -7,9 +7,7 @@ import java.util.Arrays
 import java.util.Locale
 import java.util.TimeZone
 
-// Fixed-size RSSI sample ring — no per-sample List allocation/growth.
-// Kept immutable-at-API (copy-on-write of the small ring array) so existing
-// call sites and the @Immutable contract stay valid; bounded to maxSamples.
+// Peer Ring — copy-on-write bounded RSSI array preserves @Immutable without per-sample list growth
 @Immutable
 data class PeerData(
     val peerId: String,
@@ -30,7 +28,6 @@ data class PeerData(
             if (sampleCount > 0) rssiSamples.copyInto(buf, 0, 0, sampleCount)
             buf[sampleCount] = rssi
         } else {
-            // drop oldest (index 0), shift left, append newest
             rssiSamples.copyInto(buf, 0, 1, sampleCount)
             buf[newCount - 1] = rssi
         }
@@ -66,18 +63,16 @@ data class PeerData(
     }
 }
 
+// Teacher Beacon
 data class TeacherBeacon(
     val token: String,
     val salt: String,
     val semester: Int?
 )
 
-/**
- * Pure Kotlin BLE packet parsing, identity key derivation, and ISO-8601 epoch parsing.
- * Isolated from AndroidViewModel so wire contracts can be exhaustively unit tested on JVM.
- */
+// BLE Protocol — pure Kotlin wire codec isolated from AndroidViewModel for JVM tests
 object AttendanceBleProtocol {
-    // Valid neighbor short id: 6 chars of A–Z / 0–9 / '-' (hex device keys).
+    // Peer Pattern — 6 hex-like uppercase chars
     val PEER_ID_PATTERN = Regex("[0-9A-Z-]{6}")
 
     private val ISO_MILLI_TRIM = Regex("\\.(\\d{3})\\d*")
@@ -97,7 +92,7 @@ object AttendanceBleProtocol {
         }
     }
 
-    // Deterministic 6-hex short key matching backend identity derivation (16.7M space).
+    // Short Identity — deterministic 6-hex SHA-256 prefix matching backend
     fun deriveShortDeviceId(canonical: String, fallback: String = "000000"): String {
         val src = canonical.trim().uppercase().ifEmpty { fallback }
         val digest = MessageDigest.getInstance("SHA-256")
@@ -105,11 +100,11 @@ object AttendanceBleProtocol {
         return digest.take(3).joinToString("") { "%02X".format(it) }
     }
 
-    // H5 beacon: "/"+token(4)+wireSalt(4)+[semester(1)]
+    // Teacher Beacon — wire format "/<token:4><salt:4>[semester:1]"
     fun buildTeacherBeacon(sessionId: String, sessionSalt: String, semester: Int?): String =
         if (semester != null) "/$sessionId$sessionSalt$semester" else "/$sessionId$sessionSalt"
 
-    // Parses H5 ("/"+token(4)+salt(4)+[semester]) or legacy ("S:..." / "SESSION:...") beacons.
+    // Beacon Parser — supports compact slash beacons and legacy colon frames
     fun parseTeacherBeacon(rawMsg: String): TeacherBeacon? {
         val cleanMsg = rawMsg.trim()
         if (cleanMsg.startsWith("/")) {
@@ -134,7 +129,7 @@ object AttendanceBleProtocol {
         return null
     }
 
-    // Extracts target identifier from compact ("\<id>") or legacy ("V:<id>:OK") verdict frames.
+    // Verdict Parser
     fun parseVerdictTarget(rawMsg: String): String? {
         val cleanMsg = rawMsg.trim()
         if (cleanMsg.startsWith("\\")) {
@@ -149,6 +144,7 @@ object AttendanceBleProtocol {
         return null
     }
 
+    // Verdict Match
     fun matchesVerdictTarget(
         targetId: String,
         studentShortId: String,
@@ -160,7 +156,7 @@ object AttendanceBleProtocol {
             (currentRollNumber.isNotBlank() && currentRollNumber.endsWith(targetId, ignoreCase = true))
     }
 
-    // Exact peer discovery wire contract: "<latched session token (4 chars)><peer short id (6 chars)>".
+    // Peer Probe — accepts "<token:4><peer:6>" and rejects own ID or control prefixes
     fun parsePeerProbe(rawMsg: String, detectedSessionId: String, ownShortId: String): String? {
         if (detectedSessionId == "----" || detectedSessionId.isEmpty()) return null
         val cleanMsg = rawMsg.trim()
@@ -175,9 +171,7 @@ object AttendanceBleProtocol {
         return peerId
     }
 
-    // Filters discovered peers by RSSI floor and scan persistence (>= 2 packets once >2 peers
-    // are visible, preventing single-packet hallway reflections from polluting neighbor ranks)
-    // and ranks strongest/most-persistent peers first.
+    // Peer Ranking — requires 2+ packets when >2 peers exist to reject hallway reflections
     fun filterAndRankPeers(
         peers: Collection<PeerData>,
         rssiCutoff: Int,
@@ -197,7 +191,7 @@ object AttendanceBleProtocol {
             .toList()
     }
 
-    // Parses ISO-8601 server timestamps safely on minSdk 24+ and JVM without requiring java.time desugaring.
+    // ISO Parser — ThreadLocal SimpleDateFormat avoids java.time desugaring on minSdk 24+
     fun parseIsoToEpochMs(iso: String?): Long? {
         if (iso.isNullOrBlank()) return null
         val normalized = iso.trim()
@@ -209,7 +203,6 @@ object AttendanceBleProtocol {
                 val parsed = parser.parse(normalized)
                 if (parsed != null) return parsed.time
             } catch (_: Exception) {
-                // try next ISO pattern
             }
         }
         return null

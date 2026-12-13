@@ -1,23 +1,5 @@
 #!/usr/bin/env python3
-"""Calibrate F1 face thresholds from a consented, labeled photo corpus.
-
-The corpus is NEVER committed and NEVER persisted by the application. This
-script runs offline: it embeds images through the real ArcFace engine, compares
-same-person cross-day captures (genuine) against other people's captures
-(impostor), and prints recommended constants plus held-out validation metrics.
-
-Corpus layout (outside git, see README section "Face threshold calibration"):
-
-    backend/calibration_corpus/manifest.json
-    backend/calibration_corpus/p01/d1_front.jpg
-    ...
-
-Run from anywhere:
-
-    python3 backend/scripts/calibrate_face_thresholds.py
-
-Optional: --report backend/calibration_report.json writes numbers only.
-"""
+# Threshold Calibration — sweeps consented corpus while bounding lookalike FAR
 
 from __future__ import annotations
 
@@ -28,6 +10,7 @@ import math
 import sys
 from pathlib import Path
 
+# Corpus Config — prepends backend root so app imports resolve when run directly
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
@@ -36,6 +19,7 @@ MANIFEST = CORPUS_DIR / "manifest.json"
 KNOWN_CONDITIONS = {"front", "yaw_left", "yaw_right", "glasses", "dim", "bright", "other"}
 
 
+# Cosine Similarity
 def _cos(a: list[float], b: list[float]) -> float:
     dot = na = nb = 0.0
     for x, y in zip(a, b):
@@ -47,6 +31,7 @@ def _cos(a: list[float], b: list[float]) -> float:
     return max(-1.0, min(1.0, dot / math.sqrt(na * nb)))
 
 
+# Manifest Loader
 def load_manifest(path: Path) -> list[dict]:
     data = json.loads(path.read_text(encoding="utf-8"))
     images = data.get("images")
@@ -61,8 +46,8 @@ def load_manifest(path: Path) -> list[dict]:
     return images
 
 
+# Embedding Extraction — enforces corpus-root containment before reading
 def embed_images(images: list[dict], corpus_dir: Path) -> tuple[list[dict], list[str]]:
-    """Run every image through the real engine. Images stay in RAM only."""
     from app.services.face_engine import FaceMatchingEngine
 
     engine = FaceMatchingEngine()
@@ -86,24 +71,22 @@ def embed_images(images: list[dict], corpus_dir: Path) -> tuple[list[dict], list
     return records, warnings
 
 
+# Identity Split — deterministic SHA-1 keeps splits stable as corpus grows
 def _split_identities(identities: list[str]) -> tuple[list[str], list[str]]:
-    """Deterministic 70/30 identity split. Never tune and validate on the same face."""
     ordered = sorted(identities)
     train = [i for i in ordered if int(hashlib.sha1(i.encode()).hexdigest(), 16) % 100 < 70]
     test = [i for i in ordered if i not in train]
     if ordered and not train:
         train, test = ordered[:1], ordered[1:]
-    if ordered and not test:
-        # Too small a corpus for a real holdout; caller warns.
-        test = []
     return train, test
 
 
+# ROC Curve
 def _roc(genuine: list[float], impostor: list[float]) -> list[dict]:
     if not genuine or not impostor:
         raise ValueError("ROC needs both genuine and impostor scores")
     rows = []
-    for step in range(0, 1001):
+    for step in range(1001):
         t = step / 1000.0
         rows.append({
             "t": t,
@@ -113,6 +96,7 @@ def _roc(genuine: list[float], impostor: list[float]) -> list[dict]:
     return rows
 
 
+# Base Threshold
 def _pick_base_threshold(rows: list[dict], target_far: float) -> tuple[float, dict]:
     feasible = [r for r in rows if r["far"] <= target_far]
     if not feasible:
@@ -121,7 +105,6 @@ def _pick_base_threshold(rows: list[dict], target_far: float) -> tuple[float, di
     best_frr = min(r["frr"] for r in feasible)
     best_far = min(r["far"] for r in feasible if r["frr"] == best_frr)
     band = [r for r in feasible if r["frr"] == best_frr and r["far"] == best_far]
-    # Center inside the optimal plateau rather than hugging the impostor edge.
     mid_idx = len(band) // 2
     chosen = band[mid_idx]
     return chosen["t"], {
@@ -132,6 +115,7 @@ def _pick_base_threshold(rows: list[dict], target_far: float) -> tuple[float, di
     }
 
 
+# Quantile Helper
 def _percentile(values: list[float], p: float) -> float:
     if not values:
         return 0.0
@@ -140,14 +124,16 @@ def _percentile(values: list[float], p: float) -> float:
     return ordered[idx]
 
 
+# Threshold Analysis
 def analyze(records: list[dict], target_far: float = 0.001) -> dict:
-    """Pure scoring logic — testable without real face images."""
+    # Identity Grouping
     by_identity: dict[str, list[dict]] = {}
     for r in records:
         by_identity.setdefault(r["identity"], []).append(r)
     if len(by_identity) < 2:
         raise ValueError("need at least 2 identities for impostor scores")
 
+    # Score Pairs
     train_ids, test_ids = _split_identities(list(by_identity))
     genuine: list[float] = []
     impostor: list[float] = []
@@ -181,7 +167,7 @@ def analyze(records: list[dict], target_far: float = 0.001) -> dict:
     rows = _roc(train_g, calibration_impostor)
     base, base_info = _pick_base_threshold(rows, target_far)
 
-    # Adaptive gate sweep: k and uplift on top of the calibrated floor.
+    # Parameter Sweep
     best = None
     for k in (0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0):
         for uplift in (0.0, 0.02, 0.05, 0.10, 0.15, 0.25):
@@ -237,7 +223,7 @@ def analyze(records: list[dict], target_far: float = 0.001) -> dict:
         "T_MAX": 1.0,
     }
 
-    # Held-out validation with the recommended parameters.
+    # Holdout Validation
     val_frr = val_far = 0
     per_condition: dict[str, dict[str, float]] = {}
     for identity, recs in by_identity.items():
@@ -291,24 +277,23 @@ def analyze(records: list[dict], target_far: float = 0.001) -> dict:
     }
 
 
+# Genuine Labels — mirrors analyze() iteration order to align scores with identities
 def _identity_of_genuine(records: list[dict]) -> list[str]:
-    """Return one identity label per genuine score, in analyze()'s order."""
     by_identity: dict[str, list[dict]] = {}
     for r in records:
         by_identity.setdefault(r["identity"], []).append(r)
     labels = []
     for identity, recs in by_identity.items():
         first_day = min(x["day"] for x in recs)
-        first = [r for r in recs if r["day"] == first_day]
         for g in recs:
             if g["day"] != first_day:
                 labels.append(identity)
-        del first
     return labels
 
 
+# CLI Runner
 def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description="Calibrate face verification thresholds from a labeled photo corpus")
     parser.add_argument("--manifest", type=Path, default=MANIFEST)
     parser.add_argument("--corpus-dir", type=Path, default=CORPUS_DIR)
     parser.add_argument("--target-far", type=float, default=0.001)

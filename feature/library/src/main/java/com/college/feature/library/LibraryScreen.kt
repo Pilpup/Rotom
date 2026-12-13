@@ -1,3 +1,4 @@
+// Library Screen
 package com.college.feature.library
 
 import android.content.res.Configuration
@@ -33,7 +34,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -49,7 +49,6 @@ import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.QrCodeScanner
-import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -66,8 +65,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalConfiguration
@@ -116,7 +113,7 @@ import com.college.feature.library.scanner.BarcodeScannerModal
 import com.college.feature.library.viewmodel.LibraryCatalogStore
 import com.college.feature.library.viewmodel.LibraryViewModel
 
-// Library explorer supporting catalogue browsing, staff inventory, and developer maintenance
+// Main Screen
 @Composable
 fun LibraryScreen(
     onBack: () -> Unit
@@ -126,7 +123,7 @@ fun LibraryScreen(
         viewModel.refreshFromCloud()
     }
 
-    // Role-dependent tab set (catalogue is for everyone, extra tiers are gated)
+    // Role Tabs — catalogue is open to all roles; extra tabs require staff or dev permissions
     val tabsEnabled = buildList {
         add(LibraryTab.CATALOGUE)
         if (viewModel.canUseStaffTools) add(LibraryTab.STAFF_INVENTORY)
@@ -135,6 +132,7 @@ fun LibraryScreen(
     var currentTab by remember { mutableStateOf(LibraryTab.CATALOGUE) }
     val activeTab = tabsEnabled.firstOrNull { it == currentTab } ?: LibraryTab.CATALOGUE
 
+    // Book Dialogs
     var showAddBookDialog by remember { mutableStateOf(false) }
     var editingBook by remember { mutableStateOf<Book?>(null) }
     var toolsMenuExpanded by remember { mutableStateOf(false) }
@@ -196,6 +194,7 @@ fun LibraryScreen(
     ) {
         val viewingAreaHeight = if (isLandscape) 0.dp else (maxHeight * 0.28f).coerceIn(180.dp, 250.dp)
 
+        // Developer Actions
         @Composable
         fun LibraryDeveloperActions() {
             if (!viewModel.isDeveloper) return
@@ -299,6 +298,7 @@ fun LibraryScreen(
             }
         }
 
+        // Body Layout
         @Composable
         fun LibraryBodyColumn(topSpacerHeight: Dp) {
             Column(
@@ -307,6 +307,7 @@ fun LibraryScreen(
                     .padding(horizontal = 16.dp)
                     .imePadding()
             ) {
+                // Landscape Header
                 if (isLandscape) {
                     Row(
                         modifier = Modifier
@@ -345,7 +346,7 @@ fun LibraryScreen(
                     Spacer(modifier = Modifier.height(topSpacerHeight))
                 }
 
-                // Cloud status notice banner
+                // Status Banner
                 viewModel.cloudStatusMessage?.let { notice ->
                     val isWarning = notice.contains("taken") || notice.contains("refused") || notice.contains("rejected")
                     Surface(
@@ -369,7 +370,7 @@ fun LibraryScreen(
                     }
                 }
 
-                // Segmented pill tab switcher
+                // Tab Switcher
                 if (tabsEnabled.size > 1) {
                     GlassSurface(
                         shape = RoundedCornerShape(28.dp),
@@ -437,7 +438,7 @@ fun LibraryScreen(
                     }
                 }
 
-                // Content Area (top & bottom alpha fade occlusion so scrolled cards dissolve cleanly)
+                // Tab Content — edge fade dissolves scrolled cards under header and bottom bar
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -456,6 +457,7 @@ fun LibraryScreen(
             }
         }
 
+        // Header Scaffold
         if (isLandscape) {
             LibraryBodyColumn(topSpacerHeight = 0.dp)
         } else {
@@ -476,7 +478,7 @@ fun LibraryScreen(
             }
         }
 
-        // Floating search bar pinned at bottom center in Catalogue (types directly, aligns with keyboard)
+        // Floating Actions
         if (activeTab == LibraryTab.CATALOGUE) {
             AppSearchPill(
                 value = viewModel.searchQuery,
@@ -487,7 +489,6 @@ fun LibraryScreen(
             )
         }
 
-        // Floating "Add Book" Pill pinned at bottom center in Staff Inventory
         if (viewModel.canUseStaffTools && activeTab == LibraryTab.STAFF_INVENTORY) {
             GlassGlowButton(
                 onClick = { showAddBookDialog = true },
@@ -523,7 +524,7 @@ fun LibraryScreen(
     }
 }
 
-// Catalogue tab content displaying available books in a lazy connected glass card island
+// Catalogue Tab
 @Composable
 private fun CatalogueTabContent(
     viewModel: LibraryViewModel
@@ -597,7 +598,7 @@ private fun CatalogueTabContent(
     }
 }
 
-// Staff inventory tab content with holding stats and lazy book management
+// Inventory Tab
 @Composable
 private fun StaffInventoryTabContent(
     viewModel: LibraryViewModel,
@@ -675,6 +676,7 @@ private fun StaffInventoryTabContent(
     }
 }
 
+// Stat Metric
 @Composable
 private fun InventoryStatItem(label: String, value: String) {
     Column {
@@ -693,7 +695,7 @@ private fun InventoryStatItem(label: String, value: String) {
     }
 }
 
-// Developer maintenance tab content for seeding sample data and diagnostics
+// Maintenance Tab
 @Composable
 private fun DevMaintenanceTabContent(viewModel: LibraryViewModel) {
     val scrollState = rememberScrollState()
@@ -705,7 +707,7 @@ private fun DevMaintenanceTabContent(viewModel: LibraryViewModel) {
             .padding(top = 18.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // Actions Card
+        // Maintenance Actions
         AppCardGroup(glass = true) {
             Column(
                 modifier = Modifier
@@ -770,7 +772,7 @@ private fun DevMaintenanceTabContent(viewModel: LibraryViewModel) {
             }
         }
 
-        // Diagnostics Card
+        // Diagnostics
         AppCardGroup(glass = true) {
             Column(
                 modifier = Modifier
@@ -816,6 +818,7 @@ private fun DevMaintenanceTabContent(viewModel: LibraryViewModel) {
     }
 }
 
+// Diagnostic Row
 @Composable
 private fun DiagnosticItem(
     label: String,
@@ -847,7 +850,7 @@ private fun DiagnosticItem(
     }
 }
 
-// Connected glass slice wrapper for library books matching HomeScreen & Older Sessions press shrink
+// Book Card
 @Composable
 private fun BookSliceItem(
     book: Book,
@@ -898,7 +901,7 @@ private fun BookSliceItem(
     }
 }
 
-// Single book row displaying availability badge, details, and action controls
+// Book Row
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun BookRow(
@@ -920,7 +923,7 @@ private fun BookRow(
             .fillMaxWidth()
             .padding(16.dp)
     ) {
-        // Top Row: Translucent glass copies circle aligned with title start, green/orange count text inside.
+        // Header Row
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.Top,
@@ -947,7 +950,6 @@ private fun BookRow(
                 )
             }
 
-            // Title & Author (dynamic height fitting full name and author cleanly)
             Column(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(2.dp)
@@ -965,7 +967,6 @@ private fun BookRow(
                 )
             }
 
-            // Expand/collapse chevron indicator
             Icon(
                 imageVector = if (expanded) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown,
                 contentDescription = if (expanded) "Collapse details" else "Expand details",
@@ -976,8 +977,7 @@ private fun BookRow(
             )
         }
 
-        // Expanded Details Section ("collapse box"): AnimatedVisibility avoids LazyColumn
-        // Modifier.animateContentSize() node-reuse stale-height bugs when scrolling off-screen.
+        // Expanded Details — uses AnimatedVisibility because animateContentSize causes stale heights on LazyColumn node reuse
         AnimatedVisibility(
             visible = expanded,
             enter = expandVertically(animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing)) +
@@ -993,7 +993,7 @@ private fun BookRow(
             ) {
             GlassDivider()
 
-            // Metadata Section: Category, Shelf, ISBN, Edition (responsive FlowRow)
+            // Metadata
             Column(
                 modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -1002,7 +1002,6 @@ private fun BookRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    // Category Pill (nested glass island)
                     GlassSurface(
                         shape = RoundedCornerShape(8.dp),
                         nested = true
@@ -1016,7 +1015,6 @@ private fun BookRow(
                         )
                     }
 
-                    // Shelf Location Pill
                     GlassSurface(
                         shape = RoundedCornerShape(8.dp),
                         nested = true
@@ -1030,7 +1028,6 @@ private fun BookRow(
                         )
                     }
 
-                    // ISBN Pill
                     GlassSurface(
                         shape = RoundedCornerShape(8.dp),
                         nested = true
@@ -1045,7 +1042,6 @@ private fun BookRow(
                         )
                     }
 
-                    // Edition Pill (if present)
                     book.edition?.let { ed ->
                         GlassSurface(
                             shape = RoundedCornerShape(8.dp),
@@ -1063,7 +1059,6 @@ private fun BookRow(
                 }
             }
 
-            // Overview section
             if (!book.overview.isNullOrBlank()) {
                 Column(
                     modifier = Modifier.fillMaxWidth(),
@@ -1084,7 +1079,6 @@ private fun BookRow(
                 }
             }
 
-            // Table of Contents section
             val tocLines = remember(book.id, book.tableOfContents) {
                 book.tableOfContents
                     ?.lines()
@@ -1136,7 +1130,7 @@ private fun BookRow(
                 }
             }
 
-            // Actions Footer
+            // Action Buttons
             if (staffControls || book.isAvailable) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -1254,7 +1248,7 @@ private fun BookRow(
     }
 }
 
-// Dialog for adding or editing library book details and scanning barcodes
+// Book Dialog
 @Composable
 private fun AddEditBookDialog(
     viewModel: LibraryViewModel,
@@ -1294,6 +1288,7 @@ private fun AddEditBookDialog(
         category.isNotBlank() && total != null &&
         ((isEdit && available != null) || !isEdit)
 
+    // Metadata Lookup
     fun applyLookupMetadata(result: com.college.feature.library.network.BookLookupResponse): String {
         title = result.title
         author = result.author
@@ -1311,6 +1306,7 @@ private fun AddEditBookDialog(
         return "Populated via ${result.source ?: "API"}$tocInfo"
     }
 
+    // Barcode Scanner
     if (showBarcodeScanner) {
         BarcodeScannerModal(
             onDismiss = { showBarcodeScanner = false },
@@ -1376,6 +1372,7 @@ private fun AddEditBookDialog(
                         color = AppTheme.colors.textPrimary
                     )
 
+                    // Form Fields
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1383,7 +1380,7 @@ private fun AddEditBookDialog(
                             .verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        // Barcode scanner trigger at top of intake dialog
+                        // Scanner Trigger
                         if (!isEdit) {
                             GlassSurface(
                                 shape = RoundedCornerShape(28.dp),
@@ -1437,7 +1434,6 @@ private fun AddEditBookDialog(
                             }
                         }
 
-                        // ISBN with Auto-Fill button (placed above title for fast intake)
                         AppTextField(
                             value = isbn,
                             onValueChange = { isbn = it },
@@ -1478,7 +1474,6 @@ private fun AddEditBookDialog(
                             modifier = Modifier.fillMaxWidth()
                         )
 
-                        // Book Title
                         AppTextField(
                             value = title,
                             onValueChange = { title = it },
@@ -1490,7 +1485,6 @@ private fun AddEditBookDialog(
                             modifier = Modifier.fillMaxWidth()
                         )
 
-                        // Author
                         AppTextField(
                             value = author,
                             onValueChange = { author = it },
@@ -1502,7 +1496,6 @@ private fun AddEditBookDialog(
                             modifier = Modifier.fillMaxWidth()
                         )
 
-                        // Category
                         AppTextField(
                             value = category,
                             onValueChange = { category = it },
@@ -1514,7 +1507,6 @@ private fun AddEditBookDialog(
                             modifier = Modifier.fillMaxWidth()
                         )
 
-                        // Copies (placed above edition)
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             AppTextField(
                                 value = copiesText,
@@ -1540,7 +1532,6 @@ private fun AddEditBookDialog(
                             }
                         }
 
-                        // Edition
                         AppTextField(
                             value = edition,
                             onValueChange = { edition = it },
@@ -1552,7 +1543,6 @@ private fun AddEditBookDialog(
                             modifier = Modifier.fillMaxWidth()
                         )
 
-                        // Index / Shelf Location
                         AppTextField(
                             value = shelfText,
                             onValueChange = { shelfText = it },
@@ -1564,7 +1554,6 @@ private fun AddEditBookDialog(
                             modifier = Modifier.fillMaxWidth()
                         )
 
-                        // Overview
                         AppTextField(
                             value = overview,
                             onValueChange = { overview = it },
@@ -1576,7 +1565,6 @@ private fun AddEditBookDialog(
                             modifier = Modifier.fillMaxWidth()
                         )
 
-                        // Table of Contents
                         AppTextField(
                             value = tableOfContents,
                             onValueChange = { tableOfContents = it },
@@ -1589,6 +1577,7 @@ private fun AddEditBookDialog(
                         )
                     }
 
+                    // Dialog Actions
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End),

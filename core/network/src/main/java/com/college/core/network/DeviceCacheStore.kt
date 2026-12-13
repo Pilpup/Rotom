@@ -1,7 +1,8 @@
+// Device Cache — user- and server-scoped JSON cache for instant hydration; never stores session state
+
 package com.college.core.network
 
 import android.content.Context
-import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -11,13 +12,6 @@ import java.io.File
 import java.lang.reflect.Type
 import java.security.MessageDigest
 
-/**
- * Lightweight, user- & server-scoped JSON cache on app-private internal storage.
- *
- * Hydrates ViewModel Compose state instantaneously on cold open or screen entry
- * (zero skeleton flash) while HTTP ETag / If-None-Match (304) silently syncs updates
- * in the background. Active session state is never cached here.
- */
 class DeviceCacheStore {
 
     @PublishedApi
@@ -29,12 +23,14 @@ class DeviceCacheStore {
     private val ioLock = Any()
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
+    // Cache Init
     fun init(context: Context) {
         if (cacheDir != null) return
         val dir = File(context.applicationContext.filesDir, CACHE_DIR_NAME)
         initDirectory(dir)
     }
 
+    // Directory Init
     internal fun initDirectory(dir: File) {
         synchronized(ioLock) {
             if (!dir.exists()) {
@@ -44,6 +40,7 @@ class DeviceCacheStore {
         }
     }
 
+    // Key Hashing — isolates cache files per server URL and user ID
     private fun resolveTargetFile(
         logicalKey: String,
         userId: String?,
@@ -57,6 +54,7 @@ class DeviceCacheStore {
         return File(dir, "$digest.json")
     }
 
+    // Cache Read — deletes corrupt entries on parse failure
     fun <T> read(
         logicalKey: String,
         type: Type,
@@ -77,6 +75,7 @@ class DeviceCacheStore {
         }
     }
 
+    // List Read
     inline fun <reified T> readList(
         logicalKey: String,
         userId: String? = SessionManager.default.currentUser?.id,
@@ -86,6 +85,7 @@ class DeviceCacheStore {
         return read(logicalKey, listType, userId, baseUrl)
     }
 
+    // Object Read
     inline fun <reified T> readObject(
         logicalKey: String,
         userId: String? = SessionManager.default.currentUser?.id,
@@ -94,6 +94,7 @@ class DeviceCacheStore {
         return read(logicalKey, T::class.java, userId, baseUrl)
     }
 
+    // Cache Write — writes via temp file rename; ignores failures so cache never blocks UI or API calls
     fun write(
         logicalKey: String,
         value: Any?,
@@ -122,11 +123,11 @@ class DeviceCacheStore {
                     tmp.delete()
                 }
             } catch (_: Exception) {
-                // Best-effort cache: failures never block UI or server calls.
             }
         }
     }
 
+    // Async Write
     fun writeAsync(
         logicalKey: String,
         value: Any?,
@@ -139,6 +140,7 @@ class DeviceCacheStore {
         }
     }
 
+    // Cache Clear
     fun clearAll() {
         val dir = cacheDir ?: return
         synchronized(ioLock) {
@@ -148,6 +150,7 @@ class DeviceCacheStore {
         }
     }
 
+    // Async Clear
     fun clearAllAsync() {
         if (cacheDir == null) return
         ioScope.launch {
@@ -155,6 +158,7 @@ class DeviceCacheStore {
         }
     }
 
+    // Cache Helpers
     companion object {
         fun termScopedKey(
             baseKey: String,

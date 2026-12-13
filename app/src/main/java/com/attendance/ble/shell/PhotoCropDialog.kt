@@ -29,7 +29,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
@@ -55,8 +54,7 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
-// Decodes at most 1600px so a large camera photo never blows up memory on an
-// old device. ImageDecoder (API 28+) also handles HEIC/HEIF natively.
+// Source Decode — caps dimensions at 1600px to avoid OOM on old devices and uses ImageDecoder on API 28+ for HEIC
 private fun decodeCropSource(bytes: ByteArray): Bitmap? = try {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
         val source = ImageDecoder.createSource(ByteBuffer.wrap(bytes))
@@ -86,12 +84,10 @@ private fun decodeCropSource(bytes: ByteArray): Bitmap? = try {
     null
 }
 
-// Generous ceiling for precise face placement; still bounded so a bad pinch
-// cannot inflate the draw size without limit.
+// Zoom Cap — bounds maximum draw size against erratic pinch gestures
 private const val MAX_CROP_ZOOM = 12f
 
-// Square, drag-and-pinch crop. The server still center-crops and scales to
-// 256x256; this only decides WHICH square gets sent, so no precision loss.
+// Photo Cropper — sends a 512px JPEG square for server-side 256px resize
 @Composable
 fun PhotoCropDialog(
     sourceBytes: ByteArray,
@@ -136,9 +132,7 @@ fun PhotoCropDialog(
 
                 if (image != null && imageBitmap != null) {
                     val baseScale = max(boxPx / image.width, boxPx / image.height)
-                    // Updated-state reads keep the gesture detector alive across
-                    // zoom changes. Keying pointerInput on `scale` restarted it
-                    // mid-pinch, which made zoom feel stuck after a few pixels.
+                    // Gesture State — rememberUpdatedState keeps pointerInput from restarting mid-pinch on zoom changes
                     val liveScale by rememberUpdatedState(scale)
                     val livePan by rememberUpdatedState(pan)
                     val totalScale = baseScale * scale

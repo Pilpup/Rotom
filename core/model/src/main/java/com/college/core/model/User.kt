@@ -1,20 +1,22 @@
+// User Model
+
 package com.college.core.model
 
-// Three colors derived from the owner's profile photo on the server. The
-// client never decodes an image to compute these.
+// Profile Palette — server-derived colors so client never decodes photos
 data class ProfilePalette(
     val primary: String,
     val secondary: String,
     val tertiary: String
 )
 
-// Default Tartarus Deep (Persona 3 Reload) palette applied when logged out or when no profile photo is set.
+// Default Palette — fallback applied when logged out or photo unset
 val DefaultProfilePalette = ProfilePalette(
     primary = "#40C9FF",
     secondary = "#0055FF",
     tertiary = "#061540"
 )
 
+// User Entity
 data class User(
     val id: String,
     val name: String,
@@ -31,15 +33,19 @@ data class User(
     val activeTermId: String? = null,
     val activeTermName: String? = null,
     val collegeConfig: CollegeAcademicConfig? = null,
-    // Owner-only, content-versioned avatar path and its precomputed palette.
+    // Avatar Fields — owner-only content-versioned path and server palette
     val profilePhotoUrl: String? = null,
     val profilePalette: ProfilePalette? = null
 ) {
+    // Primary Role
     val primaryRole: Role? get() = roles.maxByOrNull { it.priority }
 
+    // Role Checks
     fun hasRole(role: Role): Boolean = role in roles
     fun isDeveloper(): Boolean = roles.any { it.isDeveloper() }
     fun canAccessStaffTools(): Boolean = roles.any { it.canAccessStaffTools() }
     fun canTakeAttendance(): Boolean = roles.any { it.canTakeAttendance() }
+
+    // Semester Status
     fun isSemesterPaused(): Boolean = semesterStatus?.equals("PAUSED", ignoreCase = true) == true
 }

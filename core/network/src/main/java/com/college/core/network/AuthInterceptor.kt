@@ -1,3 +1,5 @@
+// Auth Interceptor
+
 package com.college.core.network
 
 import okhttp3.Interceptor
@@ -7,13 +9,13 @@ class AuthInterceptor(
     private val sessionManager: SessionManager
 ) : Interceptor {
 
+    // Request Intercept
     override fun intercept(chain: Interceptor.Chain): Response {
         val request = chain.request()
         val token = sessionManager.activeToken
         val path = request.url.encodedPath.trimEnd('/')
         val isExplicitNoAuth = request.header(NO_AUTH_HEADER)?.equals("true", ignoreCase = true) == true
-        // Login/register/OTP endpoints are public. Everything under /auth/me
-        // (including /auth/me/profile-photo) is authenticated, as is logout.
+        // Auth Routing — /auth/me and /logout require bearer tokens unlike public /auth/ routes
         val isMePath = path.contains("/auth/me")
         val isAuthEndpoint = isExplicitNoAuth ||
             (path.contains("/auth/") && !isMePath && !path.endsWith("/logout"))
@@ -29,16 +31,15 @@ class AuthInterceptor(
 
         val response = chain.proceed(authorized)
 
+        // Session Expiry — clears local session on 401 without replaying request
         if (response.code == 401 && !isAuthEndpoint) {
-            // 401 means the token is no longer accepted (expired/revoked/invalid)
-            // — for JWTs AND opaque tokens alike. Clear local session
-            // immediately; do not replay the request.
             sessionManager.endSession()
         }
 
         return response
     }
 
+    // Header Constants
     companion object {
         const val NO_AUTH_HEADER = "No-Auth"
         private const val AUTHORIZATION_HEADER = "Authorization"

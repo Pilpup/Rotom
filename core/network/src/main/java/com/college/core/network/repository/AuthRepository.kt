@@ -1,3 +1,4 @@
+// Auth Repository
 package com.college.core.network.repository
 
 import com.college.core.model.Role
@@ -19,10 +20,12 @@ import com.college.core.network.model.VerifyOtpRequest
 import com.college.core.network.safeApiCall
 import com.college.core.network.service.AuthApiService
 
+// Auth Repository
 class AuthRepository(
     private val authService: AuthApiService = NetworkClient.createService<AuthApiService>(),
     private val sessionManager: SessionManager = SessionManager.default
 ) {
+    // Password Login — starts session directly only when OTP is bypassed
     suspend fun login(
         email: String,
         pass: String,
@@ -40,6 +43,7 @@ class AuthRepository(
         return result
     }
 
+    // Login OTP — allows deferring session commit until caller finishes post-auth steps
     suspend fun verifyLoginOtp(
         email: String,
         otpCode: String,
@@ -57,10 +61,12 @@ class AuthRepository(
         return result
     }
 
+    // Account Registration
     suspend fun register(request: RegisterRequest): NetworkResult<OtpSentResponse> {
         return safeApiCall { authService.register(request) }
     }
 
+    // Registration OTP — skips session start until profile completion finishes
     suspend fun verifyRegisterOtp(
         email: String,
         otpCode: String,
@@ -82,6 +88,7 @@ class AuthRepository(
         return result
     }
 
+    // Registration Completion
     suspend fun completeRegistration(
         request: RegisterCompleteRequest,
         applySession: Boolean = true
@@ -93,10 +100,12 @@ class AuthRepository(
         return result
     }
 
+    // Session Commit
     fun commitAuthenticatedSession(tokenResponse: TokenResponse) {
         applyAuthenticatedSession(tokenResponse.accessToken, tokenResponse.user)
     }
 
+    // OTP Resend
     suspend fun resendOtp(
         email: String,
         purpose: String = "LOGIN",
@@ -107,12 +116,7 @@ class AuthRepository(
         }
     }
 
-    suspend fun refreshProfile(): NetworkResult<UserResponse> {
-        val result = safeApiCall { authService.getMyProfile() }
-        if (result is NetworkResult.Success<UserResponse>) applyUserUpdate(result.data)
-        return result
-    }
-
+    // Photo Upload
     suspend fun uploadProfilePhoto(base64: String): NetworkResult<UserResponse> {
         val result = safeApiCall {
             authService.uploadProfilePhoto(ProfilePhotoUploadRequest(base64))
@@ -121,21 +125,25 @@ class AuthRepository(
         return result
     }
 
+    // Photo Removal
     suspend fun deleteProfilePhoto(): NetworkResult<UserResponse> {
         val result = safeApiCall { authService.deleteProfilePhoto() }
         if (result is NetworkResult.Success<UserResponse>) applyUserUpdate(result.data)
         return result
     }
 
+    // Session Activation
     private fun applyAuthenticatedSession(token: String, userDto: UserResponse) {
         val domainUser = toDomainUser(userDto)
         sessionManager.startSession(user = domainUser, token = token)
     }
 
+    // User Sync
     private fun applyUserUpdate(userDto: UserResponse) {
         sessionManager.updateUser(toDomainUser(userDto))
     }
 
+    // Domain Mapping — defaults unrecognized backend role strings to student
     private fun toDomainUser(userDto: UserResponse): User {
         val role = Role.fromBackendName(userDto.role) ?: Role.STUDENT
         return User(
@@ -159,6 +167,7 @@ class AuthRepository(
         )
     }
 
+    // Singleton Default
     companion object {
         val default by lazy { AuthRepository() }
     }

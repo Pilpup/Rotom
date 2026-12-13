@@ -1,10 +1,12 @@
+# College Helpers
+
 from __future__ import annotations
 
 import copy
-import re
-import uuid
 from datetime import datetime, timezone
+import re
 from typing import Optional
+import uuid
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import HTTPException, status
@@ -15,6 +17,7 @@ from app.models.attendance import AttendanceRecord, AttendanceSession, Course, E
 from app.models.college import AcademicTerm, College
 from app.models.library import Book, BookReservation
 
+# Default Tenant
 DEFAULT_COLLEGE_CODE = "ITG"
 DEFAULT_COLLEGE_NAME = "Institute of Technology Gopeshwar"
 DEFAULT_COLLEGE_SHORT_NAME = "ITG"
@@ -51,6 +54,7 @@ DEFAULT_ACADEMIC_CONFIG: dict = {
 }
 
 
+# Code Normalization
 def normalize_college_code(raw: Optional[str]) -> Optional[str]:
     if not raw:
         return None
@@ -58,10 +62,12 @@ def normalize_college_code(raw: Optional[str]) -> Optional[str]:
     return cleaned or None
 
 
+# Config Copy — deep-copies defaults so college edits never mutate module constants
 def default_academic_config_copy() -> dict:
     return copy.deepcopy(DEFAULT_ACADEMIC_CONFIG)
 
 
+# College Timezone — falls back to default timezone when stored IANA name is invalid
 def college_timezone(college: Optional[College]) -> ZoneInfo:
     tz_name = (college.timezone if college and college.timezone else DEFAULT_COLLEGE_TIMEZONE).strip()
     try:
@@ -70,8 +76,8 @@ def college_timezone(college: Optional[College]) -> ZoneInfo:
         return ZoneInfo(DEFAULT_COLLEGE_TIMEZONE)
 
 
+# Semester Guard — blocks writes with 409 when semester is paused or has no active term
 def require_open_semester(college: College) -> None:
-    """Reject attendance/leave writes while the college's semester is paused."""
     if college.semester_status != "ACTIVE" or college.active_term_id is None:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -82,12 +88,12 @@ def require_open_semester(college: College) -> None:
         )
 
 
+# Term Resolution — validates requested term ownership before falling back to active or latest term
 async def resolve_college_display_term_id(
     db: AsyncSession,
     college: College,
     requested_term_id: Optional[uuid.UUID] = None,
 ) -> Optional[uuid.UUID]:
-    """Resolve the term ID shown in main views: explicit term, active term, or latest ended term."""
     if requested_term_id is not None:
         term_ok = (
             await db.execute(
@@ -115,8 +121,9 @@ async def resolve_college_display_term_id(
     ).scalars().first()
 
 
+# Tenant Backfill — initializes default college and term and backfills NULL tenant columns
 async def ensure_default_college_and_backfill(db: AsyncSession) -> College:
-    """Idempotently create the default ITG college and backfill legacy NULL tenant/term columns."""
+    # Default College
     existing_college = (
         await db.execute(select(College).where(College.code == DEFAULT_COLLEGE_CODE))
     ).scalars().first()
@@ -138,6 +145,7 @@ async def ensure_default_college_and_backfill(db: AsyncSession) -> College:
         else:
             existing_college = any_college
 
+    # Active Term
     term_id: Optional[uuid.UUID] = existing_college.active_term_id
     if existing_college.semester_status == "ACTIVE":
         active_term = None
@@ -177,12 +185,13 @@ async def ensure_default_college_and_backfill(db: AsyncSession) -> College:
         existing_college.active_term_id = active_term.id
         term_id = active_term.id
 
-    # Backfill NULL college_id rows safely (migration path for pre-tenant DBs).
+    # Non-Term Backfill
     for model in (User, Book, BookReservation, EmailOTP):
         await db.execute(
             update(model).where(model.college_id.is_(None)).values(college_id=existing_college.id)
         )
 
+    # Term Backfill
     fallback_term_id = term_id
     if fallback_term_id is None:
         latest_term = (
@@ -216,6 +225,7 @@ async def ensure_default_college_and_backfill(db: AsyncSession) -> College:
     return existing_college
 
 
+# College Lookup — falls back to default, earliest active, or newly created college when code is omitted
 async def get_college_by_code_or_default(
     db: AsyncSession, college_code: Optional[str] = None
 ) -> College:
@@ -250,6 +260,7 @@ async def get_college_by_code_or_default(
     return await ensure_default_college_and_backfill(db)
 
 
+# User College
 async def get_college_for_user(db: AsyncSession, user: User) -> College:
     if user.college_id is not None:
         college = (
@@ -260,9 +271,11 @@ async def get_college_for_user(db: AsyncSession, user: User) -> College:
     return await get_college_by_code_or_default(db, None)
 
 
+# Archive Summary
 async def compute_term_archive_summary(
     db: AsyncSession, college_id: uuid.UUID, term_id: uuid.UUID
 ) -> dict:
+    # Course Count
     total_courses = int(
         (
             await db.execute(
@@ -273,6 +286,8 @@ async def compute_term_archive_summary(
         ).scalar_one()
         or 0
     )
+
+    # Session Metrics
     sessions = (
         await db.execute(
             select(AttendanceSession).where(
@@ -298,6 +313,7 @@ async def compute_term_archive_summary(
 
     avg_pct = round((verified_records / total_records) * 100.0, 2) if total_records else 0.0
 
+    # Leave Metrics
     leaves = (
         await db.execute(
             select(LeaveApplication.status).where(

@@ -13,63 +13,47 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 
+// BLE Advertiser — swaps AdvertisingSet bytes in-place on API 26+ because rapid stop/start cycles drop beacons
 class BleAdvertiser(
     private val context: Context,
     private val onBroadcastingChanged: (Boolean) -> Unit
 ) {
-    companion object {
-        private const val TAG = "BleAdvertiser"
-    }
-
-    // Bluetooth system service and advertiser handles
     private val bluetoothManager get() = context.getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager
     private val bleAdvertiser get() = bluetoothManager.adapter?.bluetoothLeAdvertiser
 
-    // Active AdvertisingSet (API 26+): payload updates swap the advertised bytes
-    // WITHOUT a stop/start cycle — the legacy API can only change data by
-    // restarting, and rapid restart cycles silently killed beacons in the field.
     private val mainHandler = Handler(Looper.getMainLooper())
     private var activeSet: AdvertisingSet? = null
     private var activeSetCallback: AdvertisingSetCallback? = null
     private var pendingPayload: String? = null
 
-    // Legacy-API fallback remembers the last settings so a payload update can
-    // be expressed as one stop/start with identical parameters.
     private var lastAdvMode: Int = AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY
     private var lastTxPower: Int = AdvertiseSettings.ADVERTISE_TX_POWER_HIGH
 
-    // State listener for active BLE advertising (legacy path)
+    // Legacy Callback
     private val advertiseCallback = object : AdvertiseCallback() {
         override fun onStartSuccess(settingsInEffect: AdvertiseSettings?) {
-            // Log.i(TAG, "Radio broadcasting started successfully")
             mainHandler.post { onBroadcastingChanged(true) }
         }
         override fun onStartFailure(errorCode: Int) {
-            // Log.e(TAG, "Broadcasting failed with error code: $errorCode")
             mainHandler.post { onBroadcastingChanged(false) }
         }
     }
 
-    // Broadcasts token using legacy BLE advertising packet (31 bytes max)
+    // Broadcast Start
     fun startBroadcasting(selectedAdvMode: Int, selectedTxPower: Int, broadcastToken: String) {
         val advertiser = bleAdvertiser
         if (advertiser == null) {
-            // Log.w(TAG, "BluetoothLeAdvertiser not available or permissions missing")
             onBroadcastingChanged(false)
             return
         }
 
-        // Convert token string once to avoid duplicate allocations
         val tokenBytes = broadcastToken.toByteArray(Charsets.UTF_8)
-        if (tokenBytes.size > BleConstants.MAX_LEGACY_PAYLOAD_BYTES) {
-//             Log.w(TAG, "broadcastToken size (${tokenBytes.size}B) exceeds legacy limit (${BleConstants.MAX_LEGACY_PAYLOAD_BYTES}B)")
-        }
-
         val data = AdvertiseData.Builder()
             .setIncludeDeviceName(false)
             .addServiceData(BleConstants.PARCEL_UUID, tokenBytes)
             .build()
 
+        // API 26+ AdvertisingSet — non-connectable legacy 1M PHY packet
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             stopAnyActiveSet(advertiser)
             val params = AdvertisingSetParameters.Builder()
@@ -97,23 +81,17 @@ class BleAdvertiser(
                             } catch (_: Exception) {
                             }
                         }
-//                         Log.i(TAG, "Radio broadcasting started successfully (AdvertisingSet)")
                         onBroadcastingChanged(true)
                     } else {
                         activeSet = null
                         pendingPayload = null
-//                         Log.e(TAG, "AdvertisingSet enable failed: status=$status")
                         onBroadcastingChanged(false)
                     }
                 }
 
+                // Payload Update Callback — ignores failures since consumers tolerate stale countdown values until next tick
                 override fun onAdvertisingDataSet(set: AdvertisingSet?, status: Int) {
                     if (activeSetCallback !== this) return
-                    if (status != AdvertisingSetCallback.ADVERTISE_SUCCESS) {
-                        // The previous payload stays on the air — consumers
-                        // (countdown) tolerate a stale value; the next update retries.
-//                         Log.e(TAG, "Advertising data update failed: status=$status")
-                    }
                 }
             }
             activeSetCallback = callback
@@ -122,13 +100,13 @@ class BleAdvertiser(
             lastTxPower = selectedTxPower
             try {
                 advertiser.startAdvertisingSet(params, data, null, null, null, callback, mainHandler)
-            } catch (e: Exception) {
-//                 Log.e(TAG, "Error starting AdvertisingSet: ${e.message}", e)
+            } catch (_: Exception) {
                 activeSetCallback = null
                 activeSet = null
                 onBroadcastingChanged(false)
             }
         } else {
+            // Legacy Fallback
             lastAdvMode = selectedAdvMode
             lastTxPower = selectedTxPower
             val settings = AdvertiseSettings.Builder()
@@ -141,22 +119,15 @@ class BleAdvertiser(
             } catch (_: Exception) {}
             try {
                 advertiser.startAdvertising(settings, data, advertiseCallback)
-            } catch (e: Exception) {
-//                 Log.e(TAG, "Error starting advertising: ${e.message}", e)
+            } catch (_: Exception) {
                 onBroadcastingChanged(false)
             }
         }
     }
 
-    // Swaps the advertised payload WITHOUT stopping the transmission (API 26+).
-    // Used for the synchronized game-start countdown: each second the beacon
-    // gains a new G<k> value while the advertisement keeps running. On the
-    // legacy API this degenerates to one stop/start with identical settings.
+    // Payload Update — updates bytes without restart on API 26+ so countdown ticks stay live
     fun updatePayload(broadcastToken: String) {
         val tokenBytes = broadcastToken.toByteArray(Charsets.UTF_8)
-        if (tokenBytes.size > BleConstants.MAX_LEGACY_PAYLOAD_BYTES) {
-//             Log.w(TAG, "broadcastToken size (${tokenBytes.size}B) exceeds legacy limit (${BleConstants.MAX_LEGACY_PAYLOAD_BYTES}B)")
-        }
         val data = AdvertiseData.Builder()
             .setIncludeDeviceName(false)
             .addServiceData(BleConstants.PARCEL_UUID, tokenBytes)
@@ -174,28 +145,27 @@ class BleAdvertiser(
             pendingPayload = null
             try {
                 set.setAdvertisingData(data)
-            } catch (e: Exception) {
-//                 Log.e(TAG, "Error updating advertising payload: ${e.message}", e)
+            } catch (_: Exception) {
             }
         } else {
             startBroadcasting(lastAdvMode, lastTxPower, broadcastToken)
         }
     }
 
-    // Stops active BLE advertisement
+    // Broadcast Stop
     fun stopBroadcasting() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             bleAdvertiser?.let { stopAnyActiveSet(it) }
         } else {
             try {
                 bleAdvertiser?.stopAdvertising(advertiseCallback)
-            } catch (e: Exception) {
-//                 Log.e(TAG, "Error stopping BLE advertisement: ${e.message}")
+            } catch (_: Exception) {
             }
         }
         onBroadcastingChanged(false)
     }
 
+    // Set Teardown
     private fun stopAnyActiveSet(advertiser: android.bluetooth.le.BluetoothLeAdvertiser) {
         val callback = activeSetCallback
         activeSet = null
@@ -208,12 +178,14 @@ class BleAdvertiser(
         }
     }
 
+    // Interval Mapping
     private fun advModeToInterval(advMode: Int): Int = when (advMode) {
         AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY -> AdvertisingSetParameters.INTERVAL_MIN
         AdvertiseSettings.ADVERTISE_MODE_BALANCED -> AdvertisingSetParameters.INTERVAL_LOW
         else -> AdvertisingSetParameters.INTERVAL_HIGH
     }
 
+    // Power Mapping
     private fun txPowerToLevel(txPower: Int): Int = when (txPower) {
         AdvertiseSettings.ADVERTISE_TX_POWER_ULTRA_LOW -> AdvertisingSetParameters.TX_POWER_ULTRA_LOW
         AdvertiseSettings.ADVERTISE_TX_POWER_LOW -> AdvertisingSetParameters.TX_POWER_LOW

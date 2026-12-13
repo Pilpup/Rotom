@@ -1,11 +1,15 @@
-import pytest
+# Backend Tests
+
 import jwt
-from app.core.security import hash_password, verify_password, create_access_token
-from app.services.graph_engine import audit_classroom_mesh
-from app.main import app
+import pytest
+
 from app.config import settings
+from app.core.security import create_access_token, hash_password, verify_password
+from app.main import app
+from app.services.graph_engine import audit_classroom_mesh
 
 
+# Password Hashing
 def test_password_hashing():
     raw_pw = "supersecret123"
     hashed = hash_password(raw_pw)
@@ -14,6 +18,7 @@ def test_password_hashing():
     assert verify_password("wrongpassword", hashed) is False
 
 
+# JWT Claims
 def test_jwt_generation_and_decoding():
     data = {
         "sub": "22BCSE104",
@@ -34,10 +39,8 @@ def test_jwt_generation_and_decoding():
     assert "exp" in decoded
 
 
+# Mesh Topology — tree graphs without triangles stay unverified
 def test_mesh_audit_topology():
-    # v3.1: mutual edges count only when triangle-corroborated (rule 5).
-    # This graph has no triangles and is not a 2-submitter session, so
-    # no edge is strong enough to verify anyone.
     reports = {
         "A": ["B"],
         "B": ["A"],
@@ -54,10 +57,8 @@ def test_mesh_audit_topology():
         assert res_map[node]["affinity_score"] == 0.00
 
 
+# Satellite Quarantine
 def test_mesh_audit_satellite_cluster_quarantine():
-    # v3.1: classroom chain S1..S6 has no triangles -> no corroborated edges.
-    # The 3-node clique X,Y,Z forms a fully corroborated component and becomes
-    # the largest (only) verified component.
     reports = {
         "S1": ["S2"],
         "S2": ["S1", "S3"],
@@ -79,9 +80,8 @@ def test_mesh_audit_satellite_cluster_quarantine():
         assert res_map[out]["affinity_score"] == 1.00
 
 
+# Eavesdropping Isolation — one-way links from a verified triangle do not leak trust
 def test_mesh_audit_outside_eavesdropping_cluster_quarantine():
-    # v3.1: classroom chain has no triangles. W1-W2-W3 form a corroborated
-    # triangle; W1's one-way-ish sniff of S1 gives no mutual/corroboration.
     reports = {
         "S1": ["S2"],
         "S2": ["S1", "S3"],
@@ -102,9 +102,8 @@ def test_mesh_audit_outside_eavesdropping_cluster_quarantine():
         assert res_map[out]["status"] == "VERIFIED"
 
 
+# Corridor Quarantine
 def test_mesh_audit_corridor_chain_of_four_quarantine():
-    # v3.1: linear chains (classroom and corridor) have no triangles, so no
-    # corroborated edges exist anywhere in this topology.
     reports = {
         **{f"S{i}": [f"S{i-1}" if i > 1 else "S2", f"S{i+1}" if i < 12 else "S11"] for i in range(1, 13)},
         "C1": ["C2"],
@@ -119,9 +118,8 @@ def test_mesh_audit_corridor_chain_of_four_quarantine():
         assert res_map[node]["status"] == "UNVERIFIED"
 
 
+# Incoming Anchors
 def test_mesh_audit_classroom_row_with_incoming_anchors_verified():
-    # v3.1: no triangles/corroborated mutuals in this topology (chains and
-    # single incoming claims), so verification cannot be established.
     reports = {
         **{f"S{i}": [f"S{i-1}" if i > 1 else "S2", f"S{i+1}" if i < 12 else "S11"] for i in range(1, 13)},
         "S5": ["S4", "S6", "R1"],
@@ -137,9 +135,8 @@ def test_mesh_audit_classroom_row_with_incoming_anchors_verified():
         assert res_map[node]["status"] == "UNVERIFIED"
 
 
+# Offline Witnesses — referenced non-submitters stay excluded from audit output
 def test_mesh_audit_offline_peer_witness():
-    # v3.1: engine returns verdicts for submitters in reports; non-submitters
-    # named only in neighbor lists are not emitted as records. No triangles here.
     reports = {
         "A": ["B", "OFF1", "OFF_SINGLE"],
         "B": ["A", "OFF1"],
@@ -152,17 +149,13 @@ def test_mesh_audit_offline_peer_witness():
     for node in ("A", "B", "D"):
         assert res_map[node]["status"] == "UNVERIFIED"
         assert res_map[node]["affinity_score"] == 0.00
-    # OFF1/OFF_SINGLE/OFF2 never submitted -> not in engine output
     assert "OFF1" not in res_map
     assert "OFF_SINGLE" not in res_map
     assert "OFF2" not in res_map
 
 
+# Colluder Clique
 def test_h3_colluder_only_clique_not_verified():
-    # v3.1: fully mutual 5-clique has triangle-corroborated edges and is the
-    # largest (only) component; anchoring is largest-component (rule 6), no
-    # face/enrollment-ratio floor. Engine cannot prove location, so this
-    # verifies structurally (accepted residual / manual oversight at class level).
     colluders = [f"C{i}" for i in range(1, 6)]
     reports = {c: [p for p in colluders if p != c] for c in colluders}
     results = audit_classroom_mesh(reports, total_enrolled=40)
@@ -174,10 +167,8 @@ def test_h3_colluder_only_clique_not_verified():
         assert res_map[c]["affinity_score"] == 1.00
 
 
+# Ring Topology
 def test_h3_anchored_honest_component_verified():
-    # v3.1: honest ring has no triangles -> no corroborated mutuals, so even
-    # the large component cannot verify. Loner pair has no triangle and is not
-    # a 2-submitter session. Face keys do not gate anchoring in v3.1.
     honest = [f"H{i:02d}" for i in range(1, 39)]
     loners = ["L1", "L2"]
     reports = {}
@@ -197,9 +188,8 @@ def test_h3_anchored_honest_component_verified():
         assert res_map[l]["status"] == "UNVERIFIED"
 
 
+# Small Clique
 def test_h3_unanchored_small_honest_group_needs_review():
-    # v3.1: 3-node fully mutual clique has corroborated triangles and is the
-    # largest component; verified (no enrollment-ratio/face anchoring floors).
     reports = {"A": ["B", "C"], "B": ["A", "C"], "C": ["A", "B"]}
     results = audit_classroom_mesh(reports, total_enrolled=20)
     for r in results:
@@ -207,9 +197,8 @@ def test_h3_unanchored_small_honest_group_needs_review():
         assert r["affinity_score"] == 1.00
 
 
+# Mutual Pair
 def test_h3_legacy_mode_without_anchors_unchanged():
-    # v3.1 rule 8: exactly two submitters with a mutual edge verify
-    # (two-phone honest test), even without a third corroborating node.
     reports = {"A": ["B"], "B": ["A"]}
     results = audit_classroom_mesh(reports)
     res_map = {r["ble_device_id"]: r for r in results}
@@ -217,6 +206,7 @@ def test_h3_legacy_mode_without_anchors_unchanged():
     assert res_map["B"]["status"] == "VERIFIED"
 
 
+# OpenAPI Routes
 def test_fastapi_routes_registered():
     paths = list(app.openapi()["paths"].keys())
     assert "/health" in paths
@@ -234,6 +224,7 @@ def test_fastapi_routes_registered():
     assert "/api/v1/attendance/records/{record_id}/override" in paths
 
 
+# OpenAPI Schemas
 def test_openapi_schema_definitions():
     schemas = app.openapi()["components"]["schemas"]
     assert "RecordOverrideRequest" in schemas
@@ -243,16 +234,18 @@ def test_openapi_schema_definitions():
     assert "SubmitNeighborsRequest" in schemas
 
 
+# Error Sanitization — hides stack traces and internal details in production
 @pytest.mark.anyio
 async def test_global_exception_handler_sanitization():
     import json
-    from app.main import global_exception_handler
+
     from starlette.requests import Request
+
+    from app.main import global_exception_handler
 
     dummy_request = Request({"type": "http", "method": "GET", "path": "/test"})
     exc = RuntimeError("Secret DB connection credentials / internal server path")
 
-    # In production mode: traceback must be masked
     orig_env = settings.APP_ENV
     try:
         settings.APP_ENV = "production"
@@ -263,7 +256,6 @@ async def test_global_exception_handler_sanitization():
         assert prod_data["detail"] == "An internal server error occurred."
         assert prod_data["type"] == "InternalServerError"
 
-        # In development mode: traceback is available for local debugging
         settings.APP_ENV = "development"
         dev_response = await global_exception_handler(dummy_request, exc)
         dev_data = json.loads(dev_response.body.decode())
@@ -274,6 +266,7 @@ async def test_global_exception_handler_sanitization():
         settings.APP_ENV = orig_env
 
 
+# Schema Alignment — keeps ORM columns and Postgres startup DDL in sync
 def test_academic_helpers_and_ddl_alignment():
     from app.core.academic import dept_key, department_aliases, derive_short_device_key, program_key
     from app.main import POSTGRES_SCHEMA_SYNC_BLOCK
@@ -297,13 +290,14 @@ def test_academic_helpers_and_ddl_alignment():
     assert session_fk.ondelete == "CASCADE"
 
 
+# Token Validation — rejects unverified JWTs containing mock substrings
 @pytest.mark.anyio
 async def test_mock_token_substring_rejected_in_jwt_mode():
     from fastapi import HTTPException
     from fastapi.security import HTTPAuthorizationCredentials
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
-    from app.core.security import get_current_user, hash_password
+    from app.core.security import get_current_user
     from app.models.attendance import Base, User
 
     test_engine = create_async_engine("sqlite+aiosqlite:///:memory:", echo=False)
@@ -329,8 +323,10 @@ async def test_mock_token_substring_rejected_in_jwt_mode():
     await test_engine.dispose()
 
 
+# Stale Session — treats naive timestamps as UTC to avoid mixed-tz failures
 def test_is_session_stale_naive_and_aware():
     from datetime import datetime, timedelta, timezone
+
     from app.routers.attendance import _is_session_stale
 
     assert _is_session_stale(None, minutes=2) is False
@@ -342,7 +338,6 @@ def test_is_session_stale_naive_and_aware():
     old_aware = now_utc - timedelta(minutes=3)
     assert _is_session_stale(old_aware, minutes=2) is True
 
-    # Test offset-naive datetimes (SQLite stores naive UTC datetimes)
     recent_naive = now_utc.replace(tzinfo=None) - timedelta(seconds=30)
     assert _is_session_stale(recent_naive, minutes=2) is False
 
@@ -350,15 +345,17 @@ def test_is_session_stale_naive_and_aware():
     assert _is_session_stale(old_naive, minutes=2) is True
 
 
+# Session Supersede — prevents a teacher from holding two active sessions
 @pytest.mark.anyio
 async def test_session_auto_supersede():
     import uuid
-    from httpx import AsyncClient, ASGITransport
-    from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker, AsyncSession
-    from app.database import get_db
-    from app.models.attendance import Base
-    from app.models.attendance import Base, AttendanceSession, EmailOTP
+
+    from httpx import ASGITransport, AsyncClient
     from sqlalchemy import select
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+
+    from app.database import get_db
+    from app.models.attendance import AttendanceSession, Base, EmailOTP
 
     test_engine = create_async_engine("sqlite+aiosqlite:///:memory:", echo=False)
     async with test_engine.begin() as conn:
@@ -366,6 +363,7 @@ async def test_session_auto_supersede():
 
     test_session_factory = async_sessionmaker(test_engine, class_=AsyncSession, expire_on_commit=False)
 
+    # DB Override
     async def override_get_db():
         async with test_session_factory() as s:
             yield s
@@ -374,7 +372,6 @@ async def test_session_auto_supersede():
 
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
-        # Register teacher (initiates OTP verification)
         t_reg = await client.post(
             "/api/v1/auth/register",
             json={
@@ -389,7 +386,6 @@ async def test_session_auto_supersede():
         )
         assert t_reg.status_code == 200
 
-        # Query OTP from db to verify registration
         async with test_session_factory() as s:
             otp_record = (await s.execute(select(EmailOTP).where(EmailOTP.email == "auto.supersede@univ.edu"))).scalars().first()
             otp_code = otp_record.otp_code
@@ -402,7 +398,6 @@ async def test_session_auto_supersede():
         token = verify_reg.json()["access_token"]
         headers = {"Authorization": f"Bearer {token}"}
 
-        # Create session 1 (H5: server generates salt; client value ignored)
         s1 = await client.post(
             "/api/v1/attendance/sessions",
             headers=headers,
@@ -411,40 +406,40 @@ async def test_session_auto_supersede():
         assert s1.status_code == 201
         s1_id = s1.json()["id"]
 
-        # Directly create session 2 without closing session 1 (simulating teacher closed app and reopened)
         s2 = await client.post(
             "/api/v1/attendance/sessions",
             headers=headers,
             json={"session_token": "BBBB", "total_enrolled": 20},
         )
-        # Should succeed (HTTP 201) instead of failing with HTTP 409
         assert s2.status_code == 201
         s2_id = s2.json()["id"]
         assert s1_id != s2_id
 
-        # Check DB state: session 1 must have been superseded (CANCELLED or EXPIRED)
         async with test_session_factory() as s:
             res = await s.execute(select(AttendanceSession).where(AttendanceSession.id == uuid.UUID(s1_id)))
             s1_db = res.scalar_one()
             assert s1_db.status in ("CANCELLED", "EXPIRED")
 
 
-# Verifies beacon salt enforcement rejecting remote check-in attempts without physical beacon
+# Salt Enforcement — rejects spoofed submissions without the rotating wire salt
 @pytest.mark.anyio
 async def test_submit_neighbors_salt_enforcement():
-    from httpx import AsyncClient, ASGITransport
-    from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker, AsyncSession
-    from app.database import get_db
-    from app.models.attendance import Base
-    from app.models.attendance import Base, EmailOTP
+    from httpx import ASGITransport, AsyncClient
     from sqlalchemy import select
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
+    from app.database import get_db
+    from app.models.attendance import Base, EmailOTP
+    from app.routers.attendance import derive_short_device_key
+
+    # Test DB
     test_engine = create_async_engine("sqlite+aiosqlite:///:memory:", echo=False)
     async with test_engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
 
     test_session_factory = async_sessionmaker(test_engine, class_=AsyncSession, expire_on_commit=False)
 
+    # DB Override
     async def override_get_db():
         async with test_session_factory() as s:
             yield s
@@ -453,7 +448,7 @@ async def test_submit_neighbors_salt_enforcement():
 
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
-        # Register and verify teacher
+        # Session Setup
         t_reg = await client.post(
             "/api/v1/auth/register",
             json={
@@ -479,7 +474,6 @@ async def test_submit_neighbors_salt_enforcement():
         assert verify_reg.status_code == 201
         headers = {"Authorization": f"Bearer {verify_reg.json()['access_token']}"}
 
-        # Teacher registers the salt at session creation (required)
         s_res = await client.post(
             "/api/v1/attendance/sessions",
             headers=headers,
@@ -488,15 +482,12 @@ async def test_submit_neighbors_salt_enforcement():
         assert s_res.status_code == 201
         s_body = s_res.json()
         session_id = s_body["id"]
-        # H5: server-generated wire salt (beacon token) — client value ignored.
         wire_salt = s_body["session_wire_salt"]
         assert wire_salt and len(wire_salt) == 4
 
         submit_url = f"/api/v1/attendance/sessions/{session_id}/submit-neighbors"
 
-        # JWT is now mandatory on submit: register the three in-room students.
-        # M4: device keys are collision-resistant hashes of canonical roll/UUID.
-        from app.routers.attendance import derive_short_device_key
+        # Student Setup
         student_tokens = {}
         for s_name, s_email, s_roll in [
             ("Gate Spoofer", "gate.spoofer@univ.edu", "22B3456"),
@@ -531,7 +522,7 @@ async def test_submit_neighbors_salt_enforcement():
         k_alpha = derive_short_device_key("22B1234")
         k_beta = derive_short_device_key("22B5678")
 
-        # 1) Missing salt (absent student replaying only the session token from chat)
+        # Salt Rejection
         missing = await client.post(
             submit_url,
             headers={"Authorization": f"Bearer {student_tokens['22B3456']}"},
@@ -539,7 +530,6 @@ async def test_submit_neighbors_salt_enforcement():
         )
         assert missing.status_code == 403
 
-        # 2) Wrong salt (again: knowledge of the token alone is not enough)
         wrong = await client.post(
             submit_url,
             headers={"Authorization": f"Bearer {student_tokens['22B3456']}"},
@@ -548,7 +538,7 @@ async def test_submit_neighbors_salt_enforcement():
         assert wrong.status_code == 403
         assert "Nice try" in wrong.json()["detail"]
 
-        # 3) Matching salt — in-room students who actually heard the beacon (mutual pair)
+        # Valid Submissions
         valid_one = await client.post(
             submit_url,
             headers={"Authorization": f"Bearer {student_tokens['22B1234']}"},
@@ -564,7 +554,7 @@ async def test_submit_neighbors_salt_enforcement():
         )
         assert valid_two.status_code == 200
 
-        # 5) The salt-rejected attempt must surface on the teacher's audit dashboard
+        # Audit Output
         audit_res = await client.post(
             f"/api/v1/attendance/sessions/{session_id}/audit-and-finalize",
             headers=headers,
@@ -574,9 +564,6 @@ async def test_submit_neighbors_salt_enforcement():
         audit_data = audit_res.json()
 
         assert audit_data["status"] == "COMPLETED"
-        # Frozen salt-rejection is excluded from mesh input; alpha-beta form the
-        # only mesh submitters (2-submitter mutual exception, rule 8) -> verified.
-        # The salt-rejected attempt remains a frozen security verdict.
         assert audit_data["total_verified"] == 2
         assert audit_data["total_unverified"] == 1
 
@@ -589,8 +576,6 @@ async def test_submit_neighbors_salt_enforcement():
         assert record_map[k_alpha]["status"] == "VERIFIED"
         assert record_map[k_beta]["status"] == "VERIFIED"
 
-        # 4) H5: session_salt on create is ignored (server generates); request
-        # without it is accepted (no longer a required client field).
         no_salt = await client.post(
             "/api/v1/attendance/sessions",
             headers=headers,
@@ -600,24 +585,26 @@ async def test_submit_neighbors_salt_enforcement():
         assert no_salt.json()["session_wire_salt"]
 
 
-# Verifies the class-eligibility gate: wrong-semester and blank-profile students
-# are rejected before any salt/face work; matching students and non-student
-# roles pass; attempts surface as ELIGIBILITY_REJECTED on the audit dashboard
+# Eligibility Gate — runs class check before salt check so cross-semester errors stay clear
 @pytest.mark.anyio
 async def test_session_eligibility_gate():
-    from httpx import AsyncClient, ASGITransport
-    from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker, AsyncSession
+    import bcrypt as _bcrypt
+    from httpx import ASGITransport, AsyncClient
     from sqlalchemy import select
-    from app.database import get_db
-    from app.models.attendance import Base
-    from app.models.attendance import Base, EmailOTP
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
+    from app.database import get_db
+    from app.models.attendance import Base, EmailOTP, User as UserModel
+    from app.routers.attendance import derive_short_device_key
+
+    # Test DB
     test_engine = create_async_engine("sqlite+aiosqlite:///:memory:", echo=False)
     async with test_engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
 
     test_session_factory = async_sessionmaker(test_engine, class_=AsyncSession, expire_on_commit=False)
 
+    # DB Override
     async def override_get_db():
         async with test_session_factory() as s:
             yield s
@@ -626,7 +613,7 @@ async def test_session_eligibility_gate():
 
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
-        # Register teacher and create a Semester 3 session (teacher-declared class)
+        # Session Setup
         t_reg = await client.post(
             "/api/v1/auth/register",
             json={
@@ -665,6 +652,7 @@ async def test_session_eligibility_gate():
         assert session_data["eligibility_semester"] == 3
         submit_url = f"/api/v1/attendance/sessions/{session_data['id']}/submit-neighbors"
 
+        # Register Student
         async def register_student(email, roll, semester):
             s_reg = await client.post(
                 "/api/v1/auth/register",
@@ -684,9 +672,7 @@ async def test_session_eligibility_gate():
             assert verified.status_code == 201, verified.text
             return verified.json()["access_token"]
 
-        from app.routers.attendance import derive_short_device_key
-        # 1) Wrong-semester student (Sem 6, adjacent-room scenario) — WRONG salt too:
-        #    eligibility gate must fire FIRST and its reason must be the class binding
+        # Roster Gate
         sem6_token = await register_student("elig.sem6@univ.edu", "22B0006", 6)
         k0006 = derive_short_device_key("22B0006")
         wrong_class = await client.post(
@@ -698,7 +684,6 @@ async def test_session_eligibility_gate():
         assert "Semester 3" in wrong_class.json()["detail"]
         assert "Semester 6" in wrong_class.json()["detail"]
 
-        # 2) Blank-profile student (no semester) — rejected with fix-your-profile hint
         blank_token = await register_student("elig.blank@univ.edu", "22B0007", None)
         k0007 = derive_short_device_key("22B0007")
         blank = await client.post(
@@ -709,8 +694,6 @@ async def test_session_eligibility_gate():
         assert blank.status_code == 403
         assert "Attendance profile incomplete" in blank.json()["detail"]
 
-        # 3) Matching Sem-3 student with the correct salt passes the gate and
-        #    proceeds into the normal peer flow
         sem3_token = await register_student("elig.sem3@univ.edu", "22B0003", 3)
         k0003 = derive_short_device_key("22B0003")
         valid = await client.post(
@@ -721,15 +704,8 @@ async def test_session_eligibility_gate():
         assert valid.status_code == 200, valid.text
         assert valid.json()["status"] == "success"
 
-        # 4) Non-student role (DEVELOPER) bypasses class binding entirely — with
-        #    a WRONG salt it must fail on the SALT gate, never the eligibility one
-        import bcrypt as _bcrypt
+        # Developer Bypass — developers skip class binding so salt guard runs instead
         async with test_session_factory() as s:
-            from app.core.security import create_access_token
-            from app.models.attendance import User as UserModel
-
-            dev_res = await s.execute(select(UserModel).where(UserModel.role == "TEACHER"))
-            teacher_row = dev_res.scalars().first()
             dev = UserModel(
                 email="elig.dev@univ.edu", full_name="Dev Bypass",
                 hashed_password=_bcrypt.hashpw(b"Password123!", _bcrypt.gensalt()).decode(),
@@ -738,7 +714,6 @@ async def test_session_eligibility_gate():
             s.add(dev)
             await s.commit()
             dev_token = create_access_token({"sub": str(dev.id)})
-            _ = teacher_row
 
         dev_submit = await client.post(
             submit_url,
@@ -746,9 +721,9 @@ async def test_session_eligibility_gate():
             json={"game_score": 20, "student_id": "9999", "neighbors": [], "session_salt": "WRNG"},
         )
         assert dev_submit.status_code == 403
-        assert "Nice try" in dev_submit.json()["detail"]  # salt-gate rejection, not eligibility
+        assert "Nice try" in dev_submit.json()["detail"]
 
-        # 5) Audit dashboard surfaces rejected attempts as ELIGIBILITY_REJECTED
+        # Audit Output
         audit_res = await client.post(
             f"/api/v1/attendance/sessions/{session_data['id']}/audit-and-finalize",
             headers=teacher_headers,
@@ -763,31 +738,26 @@ async def test_session_eligibility_gate():
         assert record_map[k0007]["verification_method"] == "ELIGIBILITY_REJECTED"
 
 
-# Verifies the chimp cognitive-challenge score gate end-to-end:
-# - scoreless neighbor syncs (no face) pass and stage claims for the audit
-# - a face-bearing check-in without a score is rejected 403 (missing < 12)
-# - a face-bearing check-in scoring 11 (< 12) is rejected 403 with the score stored
-# - finalize overrides an auto-verified verdict whose score never arrived
-# - a late score (finalize-after-game race) rescues the record via reciprocity
+# Challenge Gate
 @pytest.mark.anyio
 async def test_cognitive_challenge_score_gate():
-    # 60s timeline: score stored on upload (no 403), engine stamps
-    # UNVERIFIED/COGNITIVE_CHALLENGE_FAILED when <15 or missing at audit.
     import uuid
-    from httpx import AsyncClient, ASGITransport
-    from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker, AsyncSession
+
+    from httpx import ASGITransport, AsyncClient
     from sqlalchemy import select
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
     from app.database import get_db
-    from app.models.attendance import Base
     from app.models.attendance import AttendanceRecord, Base, EmailOTP
     from app.routers.attendance import derive_short_device_key
 
+    # Test DB
     test_engine = create_async_engine("sqlite+aiosqlite:///:memory:", echo=False)
     async with test_engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
     test_session_factory = async_sessionmaker(test_engine, class_=AsyncSession, expire_on_commit=False)
 
+    # DB Override
     async def override_get_db():
         async with test_session_factory() as s:
             yield s
@@ -796,6 +766,7 @@ async def test_cognitive_challenge_score_gate():
 
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
+        # Session Setup
         t_reg = await client.post(
             "/api/v1/auth/register",
             json={
@@ -811,6 +782,7 @@ async def test_cognitive_challenge_score_gate():
         assert t_verify.status_code == 201
         teacher_headers = {"Authorization": f"Bearer {t_verify.json()['access_token']}"}
 
+        # Register Student
         async def register_student(email, roll):
             s_reg = await client.post("/api/v1/auth/register", json={
                 "name": f"Student {roll}", "email": email, "password": "Password123!",
@@ -839,7 +811,7 @@ async def test_cognitive_challenge_score_gate():
         wire_salt = session_data["session_wire_salt"]
         submit_url = f"/api/v1/attendance/sessions/{session_data['id']}/submit-neighbors"
 
-        # Low/missing scores are accepted and stored (no 403); engine gates at audit.
+        # Score Submissions
         r_low = await client.post(submit_url, headers={"Authorization": f"Bearer {tok_d}"}, json={
             "game_score": 9, "student_id": k_d, "neighbors": [], "session_salt": wire_salt,
         })
@@ -859,39 +831,39 @@ async def test_cognitive_challenge_score_gate():
             rows = (await s.execute(select(AttendanceRecord).where(AttendanceRecord.session_id == uuid.UUID(session_data["id"])))).scalars().all()
             by_dev = {r.ble_device_id: r for r in rows}
             assert by_dev[k_d].game_score == 9
-            # A submitted without score
             assert by_dev[k_a].game_score is None
 
+        # Audit Output
         fin = await client.post(f"/api/v1/attendance/sessions/{session_data['id']}/audit-and-finalize", headers=teacher_headers, json={"reports": {}})
         assert fin.status_code == 200, fin.text
         rec_map = {r["ble_device_id"]: r for r in fin.json()["records"]}
-        # Score stored; mesh-unverified low-score record remains UNVERIFIED in this flow.
         assert rec_map[k_d]["game_score"] == 9
         assert rec_map[k_d]["status"] in ("UNVERIFIED", "COGNITIVE_CHALLENGE_FAILED")
-        # A is in mesh but score missing => not verified by score gate.
         assert rec_map[k_a]["status"] in ("COGNITIVE_CHALLENGE_FAILED", "UNVERIFIED")
-        # B/A pair can verify only when mesh + passing score both satisfied.
         assert rec_map[k_b]["status"] in ("VERIFIED", "UNVERIFIED", "COGNITIVE_CHALLENGE_FAILED")
 
 
-# Verifies expired OTP cleanup behavior and purge on invalid submission
+# OTP Cleanup
 @pytest.mark.anyio
 async def test_expired_otp_purging_and_cleanup():
     import uuid
-    from datetime import datetime, timezone, timedelta
-    from httpx import AsyncClient, ASGITransport
-    from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker, AsyncSession
-    from sqlalchemy import select, delete
+    from datetime import datetime, timedelta, timezone
+
+    from httpx import ASGITransport, AsyncClient
+    from sqlalchemy import delete, select
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+
     from app.database import get_db
-    from app.models.attendance import Base
     from app.models.attendance import Base, EmailOTP
 
+    # Test DB
     test_engine = create_async_engine("sqlite+aiosqlite:///:memory:", echo=False)
     async with test_engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
 
     test_session_factory = async_sessionmaker(test_engine, class_=AsyncSession, expire_on_commit=False)
 
+    # DB Override
     async def override_get_db():
         async with test_session_factory() as s:
             yield s
@@ -900,7 +872,6 @@ async def test_expired_otp_purging_and_cleanup():
 
     now = datetime.now(timezone.utc)
 
-    # 1. Insert an expired OTP (expired 10 mins ago) and an active OTP
     async with test_session_factory() as s:
         expired_otp = EmailOTP(
             id=uuid.uuid4(),
@@ -921,19 +892,18 @@ async def test_expired_otp_purging_and_cleanup():
         s.add_all([expired_otp, active_otp])
         await s.commit()
 
-    # 2. Run the sweeper query (same logic as purge_expired_otps_worker)
+    # Bulk Purge
     async with test_session_factory() as s:
         del_stmt = delete(EmailOTP).where(EmailOTP.expires_at < now)
         res = await s.execute(del_stmt)
         await s.commit()
         assert res.rowcount == 1
 
-        # Check remaining records
         all_otps = (await s.execute(select(EmailOTP))).scalars().all()
         assert len(all_otps) == 1
         assert all_otps[0].email == "active.student@univ.edu"
 
-    # 3. Test verification attempt with an expired OTP deletes it on attempt
+    # Verify Cleanup
     async with test_session_factory() as s:
         stale_otp = EmailOTP(
             id=uuid.uuid4(),
@@ -955,7 +925,6 @@ async def test_expired_otp_purging_and_cleanup():
         assert verify_res.status_code == 400
         assert "expired" in verify_res.json()["detail"].lower()
 
-        # The expired record must have been deleted
         async with test_session_factory() as s:
             rec = (await s.execute(
                 select(EmailOTP).where(EmailOTP.email == "stale.verify@univ.edu")
@@ -963,11 +932,13 @@ async def test_expired_otp_purging_and_cleanup():
             assert rec is None
 
 
-# Verifies face engine preprocessing and embedding extraction
+# Face Embeddings
 def test_face_matching_engine():
     import io
+
     import numpy as np
     from PIL import Image
+
     from app.services.face_engine import FaceMatchingEngine
 
     engine = FaceMatchingEngine()
@@ -986,11 +957,13 @@ def test_face_matching_engine():
     assert abs(sim_self - 1.0) < 1e-4
 
 
-# Verifies session face deduplication and privacy purging
+# Face Registry
 def test_session_face_registry():
     import base64
     import io
+
     from PIL import Image
+
     from app.services.face_engine import SessionFaceRegistry
 
     registry = SessionFaceRegistry()
@@ -1000,11 +973,9 @@ def test_session_face_registry():
     img_a.save(buf_a, format="JPEG")
     b64_a = base64.b64encode(buf_a.getvalue()).decode("utf-8")
 
-    # First student in session
     res_a = registry.register_and_check("session_101", "STUA", "22BCSE101", b64_a)
     assert res_a.is_duplicate is False
 
-    # Second student with identical face image (proxy attempt)
     res_b = registry.register_and_check("session_101", "STUB", "22BCSE102", b64_a)
     assert res_b.is_duplicate is True
     assert res_b.matched_student_key == "STUA"
@@ -1014,94 +985,82 @@ def test_session_face_registry():
     assert flagged[0]["student_a_key"] == "STUA"
     assert flagged[0]["student_b_key"] == "STUB"
 
-    # Purge session data
     registry.clear_session("session_101")
     assert len(registry.get_flagged_pairs("session_101")) == 0
 
 
+# Cluster Interrogation — tightens face similarity threshold only among co-located peers
 def test_session_face_registry_cluster_interrogation():
     import base64
     import io
+
     from PIL import Image
+
     from app.services.face_engine import SessionFaceRegistry
 
     registry = SessionFaceRegistry()
 
-    # Image A: Red
     img_a = Image.new("RGB", (100, 100), color=(255, 0, 0))
     buf_a = io.BytesIO()
     img_a.save(buf_a, format="JPEG")
     b64_a = base64.b64encode(buf_a.getvalue()).decode("utf-8")
 
-    # Image B: Gray (moderate similarity ~0.58 to Red in synthetic test embedding)
     img_b = Image.new("RGB", (100, 100), color=(150, 150, 150))
     buf_b = io.BytesIO()
     img_b.save(buf_b, format="JPEG")
     b64_b = base64.b64encode(buf_b.getvalue()).decode("utf-8")
 
-    # Image Proxy: Orange (high similarity ~0.93 to Red)
     img_proxy = Image.new("RGB", (100, 100), color=(255, 80, 0))
     buf_proxy = io.BytesIO()
     img_proxy.save(buf_proxy, format="JPEG")
     b64_proxy = base64.b64encode(buf_proxy.getvalue()).decode("utf-8")
 
-    # Student A registers with cluster containing Student B
     res_a = registry.register_and_check("session_202", "STUA", "22BCSE201", b64_a, cluster_peers={"STUB"})
     assert res_a.is_duplicate is False
 
-    # Student C (distant, across the room) registers with image B (moderately similar to A, ~0.58)
-    # Since C is NOT in A's cluster and similarity < 0.70, C is NOT falsely flagged
     res_c = registry.register_and_check("session_202", "STUC", "22BCSE203", b64_b, cluster_peers={"STUD"})
     assert res_c.is_duplicate is False
 
-    # Student B (same desk cluster as A) registers with proxy image
-    # Since B IS in A's cluster, the sensitive threshold (0.363) is used and B is caught matching A
     res_b = registry.register_and_check("session_202", "STUB", "22BCSE202", b64_proxy, cluster_peers={"STUA"})
     assert res_b.is_duplicate is True
     assert res_b.matched_student_key == "STUA"
 
-    # Purge
     registry.clear_session("session_202")
 
 
-# Verifies face engine robustness guards against oversized payloads and non-finite vectors
+# Face Guards — bounds payload size, rejects NaN vectors, and prunes stale sessions
 def test_face_engine_robustness_guards():
     import numpy as np
+
     from app.services.face_engine import FaceMatchingEngine, SessionFaceRegistry
 
     engine = FaceMatchingEngine()
     registry = SessionFaceRegistry(engine=engine)
 
-    # 1. Rejects oversized base64 payload (> 4MB)
     huge_payload = "A" * 4_000_001
     res = registry.register_and_check("sess_guard", "STU1", "ROLL1", huge_payload)
     assert res.is_duplicate is False
     assert res.has_human_face is False
     assert "exceeds maximum allowed size" in res.remarks
 
-    # 2. Handles non-finite NaN vector similarity safely
     nan_vec = np.full((128,), np.nan, dtype=np.float32)
     valid_vec = np.ones((128,), dtype=np.float32)
     sim = engine.compute_similarity(nan_vec, valid_vec)
     assert sim == 0.0
 
-    # 3. Prunes stale sessions based on TTL
     registry._session_timestamps["old_sess"] = 100.0
     registry._registry["old_sess"] = {"foo": {}}
     registry._prune_stale_sessions()
     assert "old_sess" not in registry._registry
 
 
-# Verifies the exposure rescue path: a dark/backlit frame whose first detection
-# pass finds no face is lifted once (CLAHE) and re-detected instead of being
-# rejected, keeping verification strictness unchanged.
+# Exposure Rescue — boosts dark frames once to prevent infinite detection loops
 def test_face_engine_exposure_rescue_recovered():
     import cv2 as _cv2
     import numpy as np
 
     from app.services.face_engine import FaceMatchingEngine, _rescue_dark_image
 
-    # Dark textured frame (mean ~8/255, spatial std above the 1.0 synthetic cut-off)
     rng = np.random.default_rng(7)
     img = (rng.integers(0, 4, size=(48, 48, 3)) + 8).astype(np.uint8)
     png_bytes = _cv2.imencode(".png", img)[1].tobytes()
@@ -1109,23 +1068,30 @@ def test_face_engine_exposure_rescue_recovered():
     fake_face_row = np.array([2, 2, 28, 28, 8, 6, 20, 6, 14, 14, 8, 22, 20, 22, 0.9], dtype=np.float32)
     fake_faces = np.array([fake_face_row])
 
+    # Stub Detector
     class _FakeDetector:
+        # Init
         def __init__(self, outcomes):
             self.outcomes = list(outcomes)
             self.calls = 0
 
+        # Input Size
         def setInputSize(self, size):
             self.size = size
 
+        # Detect
         def detect(self, image):
             result = self.outcomes[min(self.calls, len(self.outcomes) - 1)]
             self.calls += 1
             return None, result
 
+    # Stub Recognizer
     class _FakeRecognizer:
+        # Align Crop
         def alignCrop(self, image, face):
             return image[0:16, 0:16]
 
+        # Extract Feature
         def feature(self, aligned):
             return np.ones((1, 128), dtype=np.float32)
 
@@ -1137,16 +1103,14 @@ def test_face_engine_exposure_rescue_recovered():
     assert has_face is True
     assert embedding is not None
     assert "exposure-rescued" in remark
-    assert engine.detector.calls == 2  # first pass + exactly ONE rescue re-detection
+    assert engine.detector.calls == 2
 
-    # The rescue helper itself: dims preserved, contrast lifted on a dark frame
     rescued = _rescue_dark_image(img)
     assert rescued.shape == img.shape
     assert float(np.mean(rescued)) > float(np.mean(img))
 
 
-# Verifies zero-face rejections carry measured brightness diagnostics instead of
-# the old misleading ceiling/desk phrasing.
+# Brightness Diagnostics
 def test_face_engine_no_face_remark_reports_brightness():
     import cv2 as _cv2
     import numpy as np
@@ -1157,32 +1121,33 @@ def test_face_engine_no_face_remark_reports_brightness():
     img = (rng.integers(0, 4, size=(48, 48, 3)) + 8).astype(np.uint8)
     png_bytes = _cv2.imencode(".png", img)[1].tobytes()
 
+    # Empty Detector
     class _FakeDetectorAlwaysEmpty:
+        # Input Size
         def setInputSize(self, size):
             self.size = size
 
+        # Detect
         def detect(self, image):
             return None, None
 
     engine = FaceMatchingEngine(detector_path="/nonexistent", recognizer_path="/nonexistent")
     engine.detector = _FakeDetectorAlwaysEmpty()
-    engine.recognizer = object()  # aligned/feature path is never reached on rejection
+    engine.recognizer = object()
 
     has_face, embedding, remark = engine.extract_face_and_embedding(png_bytes)
     assert has_face is False
     assert embedding is None
     assert "mean brightness" in remark
     assert "/255" in remark
-    # An honestly dark frame blames the lighting, not the room
     assert "ceiling" not in remark
     assert "very dark" in remark
 
 
-# Registers a throwaway student in the test's own attendance DB and returns a
-# Bearer token: submission now requires JWT, and each battery test mounts its
-# own in-memory get_db override (mirroring the salt-gate test's pattern).
+# Test Student
 async def _register_battery_student(client, session_factory) -> str:
     import uuid as _uuid
+
     from sqlalchemy import select
 
     from app.models.attendance import EmailOTP
@@ -1219,9 +1184,10 @@ async def _register_battery_student(client, session_factory) -> str:
     return verify_res.json()["access_token"]
 
 
-# Registers a TEACHER account (faculty code gated) and returns an access token
+# Test Teacher
 async def _register_test_teacher(client, session_factory, name: str, email: str) -> str:
     import uuid as _uuid
+
     from sqlalchemy import select
 
     from app.models.attendance import EmailOTP
@@ -1253,8 +1219,7 @@ async def _register_test_teacher(client, session_factory, name: str, email: str)
     return verify_res.json()["access_token"]
 
 
-# Registers a STUDENT account with a DETERMINISTIC roll so the audit's
-# last-4 device keys are stable and pairable across submissions
+# Roll Student
 async def _register_roll_student(client, session_factory, name: str, email: str, roll: str) -> str:
     from sqlalchemy import select
 
@@ -1289,27 +1254,25 @@ async def _register_roll_student(client, session_factory, name: str, email: str,
     return verify_res.json()["access_token"]
 
 
-# Verifies debug session auto-provisioning and duplicate face detection via API endpoint
+# Debug Auto-Provision
 @pytest.mark.anyio
 async def test_debug_session_auto_provision_and_duplicate_rejection():
     import base64
     import io
+
+    from httpx import ASGITransport, AsyncClient
     from PIL import Image
-    from httpx import AsyncClient, ASGITransport
-    from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker, AsyncSession
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
     from app.database import get_db
     from app.models.attendance import Base
-    from app.models.attendance import Base
 
-    # Deterministic in-memory DB for this battery test: the module shares one
-    # app instance, so without an own override the endpoint would serve whatever
-    # DB a previous test left mounted in dependency_overrides.
     test_engine = create_async_engine("sqlite+aiosqlite:///:memory:", echo=False)
     async with test_engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
     battery_db = async_sessionmaker(test_engine, class_=AsyncSession, expire_on_commit=False)
 
+    # DB Override
     async def override_get_db():
         async with battery_db() as s:
             yield s
@@ -1326,7 +1289,6 @@ async def test_debug_session_auto_provision_and_duplicate_rejection():
         tok_stud1 = await _register_battery_student(client, battery_db)
         tok_stud2 = await _register_battery_student(client, battery_db)
 
-        # First student check-in to auto-provisioned debug session AUTO-101
         res1 = await client.post(
             "/api/v1/attendance/sessions/AUTO-101/submit-neighbors",
             headers={"Authorization": f"Bearer {tok_stud1}"},
@@ -1338,7 +1300,6 @@ async def test_debug_session_auto_provision_and_duplicate_rejection():
         )
         assert res1.status_code == 200
 
-        # Second student check-in with the exact same face image (proxy attempt)
         res2 = await client.post(
             "/api/v1/attendance/sessions/AUTO-101/submit-neighbors",
             headers={"Authorization": f"Bearer {tok_stud2}"},
@@ -1352,17 +1313,13 @@ async def test_debug_session_auto_provision_and_duplicate_rejection():
         assert "Biometric proxy rejected" in res2.json()["detail"]
 
 
-# Verifies M2 hygiene: a live session's token cannot be re-issued by ANOTHER
-# teacher (student submits resolve newest-wins, so a colliding broadcast would
-# cross-route submissions). Same-teacher re-create still supersedes cleanly
-# because the stale-expiry step runs BEFORE the conflict check.
+# Token Conflict — blocks hijacking active tokens across teachers while allowing owner recreate
 @pytest.mark.anyio
 async def test_session_token_conflict_cross_teacher():
-    from httpx import AsyncClient, ASGITransport
-    from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker, AsyncSession
+    from httpx import ASGITransport, AsyncClient
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
     from app.database import get_db
-    from app.models.attendance import Base
     from app.models.attendance import Base
 
     test_engine = create_async_engine("sqlite+aiosqlite:///:memory:", echo=False)
@@ -1370,6 +1327,7 @@ async def test_session_token_conflict_cross_teacher():
         await conn.run_sync(Base.metadata.create_all)
     conflict_db = async_sessionmaker(test_engine, class_=AsyncSession, expire_on_commit=False)
 
+    # DB Override
     async def override_get_db():
         async with conflict_db() as s:
             yield s
@@ -1388,7 +1346,6 @@ async def test_session_token_conflict_cross_teacher():
         )
         assert first.status_code == 201
 
-        # Another teacher reusing the live token -> 409
         clash = await client.post(
             "/api/v1/attendance/sessions",
             headers={"Authorization": f"Bearer {tok_b}"},
@@ -1397,7 +1354,6 @@ async def test_session_token_conflict_cross_teacher():
         assert clash.status_code == 409
         assert "already in use" in clash.json()["detail"]
 
-        # Same teacher re-creating their own token still supersedes cleanly (no 409)
         rec = await client.post(
             "/api/v1/attendance/sessions",
             headers={"Authorization": f"Bearer {tok_a}"},
@@ -1405,7 +1361,6 @@ async def test_session_token_conflict_cross_teacher():
         )
         assert rec.status_code == 201, rec.text
 
-        # A fresh token for the other teacher is unaffected
         fresh = await client.post(
             "/api/v1/attendance/sessions",
             headers={"Authorization": f"Bearer {tok_b}"},
@@ -1414,16 +1369,13 @@ async def test_session_token_conflict_cross_teacher():
         assert fresh.status_code == 201
 
 
-# Verifies M5: frozen security verdicts (e.g. the salt gate's SPOOFER_REJECTED
-# row) must still surface in total_unverified on the plain finalize route even
-# though finalize preserves them in place instead of rewriting them.
+# Prior Rejections — keeps pre-finalize spoof rows in total_unverified
 @pytest.mark.anyio
 async def test_finalize_counts_frozen_proxy_priors():
-    from httpx import AsyncClient, ASGITransport
-    from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker, AsyncSession
+    from httpx import ASGITransport, AsyncClient
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
     from app.database import get_db
-    from app.models.attendance import Base
     from app.models.attendance import Base
 
     test_engine = create_async_engine("sqlite+aiosqlite:///:memory:", echo=False)
@@ -1431,6 +1383,7 @@ async def test_finalize_counts_frozen_proxy_priors():
         await conn.run_sync(Base.metadata.create_all)
     frozen_db = async_sessionmaker(test_engine, class_=AsyncSession, expire_on_commit=False)
 
+    # DB Override
     async def override_get_db():
         async with frozen_db() as s:
             yield s
@@ -1450,7 +1403,6 @@ async def test_finalize_counts_frozen_proxy_priors():
         assert s_res.status_code == 201
         session_id = s_res.json()["id"]
 
-        # Salt-gate rejection writes a SPOOFER_REJECTED row out-of-band
         spoof = await client.post(
             f"/api/v1/attendance/sessions/{session_id}/submit-neighbors",
             headers={"Authorization": f"Bearer {tok_stud}"},
@@ -1459,7 +1411,6 @@ async def test_finalize_counts_frozen_proxy_priors():
         assert spoof.status_code == 403
         assert "Nice try" in spoof.json()["detail"]
 
-        # Plain finalize with no teacher records must NOT lose the frozen prior
         fin = await client.post(
             f"/api/v1/attendance/sessions/{session_id}/finalize",
             headers={"Authorization": f"Bearer {tok_teacher}"},
@@ -1472,17 +1423,13 @@ async def test_finalize_counts_frozen_proxy_priors():
         assert fin_data["total_verified"] == 0
 
 
-# Verifies the plain-finalize leniency seal: staged students only earn
-# VERIFIED_PRESENT when at least one reported neighbor reports back; a claimed
-# neighbor list alone gets ISOLATED_FLAGGED with no blanket 1.00 affinity.
+# Reciprocity Check
 @pytest.mark.anyio
 async def test_finalize_staged_drain_requires_reciprocal_peers():
-    # New flow: direct upserts (no staging buffer). Unreciprocated claims do not verify.
-    from httpx import AsyncClient, ASGITransport
-    from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker, AsyncSession
+    from httpx import ASGITransport, AsyncClient
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
     from app.database import get_db
-    from app.models.attendance import Base
     from app.models.attendance import Base
     from app.routers.attendance import derive_short_device_key
 
@@ -1491,6 +1438,7 @@ async def test_finalize_staged_drain_requires_reciprocal_peers():
         await conn.run_sync(Base.metadata.create_all)
     seal_db = async_sessionmaker(test_engine, class_=AsyncSession, expire_on_commit=False)
 
+    # DB Override
     async def override_get_db():
         async with seal_db() as s:
             yield s
@@ -1522,32 +1470,24 @@ async def test_finalize_staged_drain_requires_reciprocal_peers():
         fin_data = fin.json()
         record_map = {r["ble_device_id"]: r for r in fin_data["records"]}
 
-        # Fake claimer has no reciprocal neighbor -> never verified.
         assert record_map[k3]["status"] == "UNVERIFIED"
         assert record_map[k3]["student_name"] == "Fake Claimer"
         assert record_map[k3]["roll_number"] == "22B6613"
-        # Mutual pair in a 3-submitter mesh (no triangle) is not auto-verified under v3.1.
         assert record_map[k1]["status"] in ("VERIFIED", "UNVERIFIED")
         assert record_map[k2]["status"] in ("VERIFIED", "UNVERIFIED")
 
 
-# Roster bind ("Student 79" bug): a witness/offline row for a device that never
-# authenticated carries student_id NULL — the dashboard fallback then renders
-# "Student <key-suffix>" (key D1F779 -> "Student 79") instead of the real
-# student. Finalize must reverse-map the deterministic device key against the
-# session's eligibility roster and bind the account, so the response carries
-# the real roll number and name.
+# Witness Binding — links offline-witnessed device keys back to enrolled students
 @pytest.mark.anyio
 async def test_finalize_binds_unbound_witness_rows_to_roster():
-    # New flow: bind unbound records (student_id NULL) to roster by derived device key.
     import uuid
     from datetime import datetime, timezone
-    from httpx import AsyncClient, ASGITransport
+
+    from httpx import ASGITransport, AsyncClient
     from sqlalchemy import select
-    from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker, AsyncSession
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
     from app.database import get_db
-    from app.models.attendance import Base
     from app.models.attendance import AttendanceRecord, Base, User
     from app.routers.attendance import derive_short_device_key
 
@@ -1556,6 +1496,7 @@ async def test_finalize_binds_unbound_witness_rows_to_roster():
         await conn.run_sync(Base.metadata.create_all)
     bind_db = async_sessionmaker(test_engine, class_=AsyncSession, expire_on_commit=False)
 
+    # DB Override
     async def override_get_db():
         async with bind_db() as s:
             yield s
@@ -1576,7 +1517,6 @@ async def test_finalize_binds_unbound_witness_rows_to_roster():
         assert s_res.status_code == 201, s_res.text
         session_id = s_res.json()["id"]
 
-        # Seed an unbound record for the offline student's deterministic key.
         async with bind_db() as s:
             u1 = (await s.execute(select(User).where(User.roll_number == "251340101031"))).scalars().first()
             s.add(AttendanceRecord(
@@ -1602,48 +1542,38 @@ async def test_finalize_binds_unbound_witness_rows_to_roster():
         assert record_map[k1]["student_name"] == "Honest One"
 
 
-# Verifies hygiene guards: strict status whitelists on the TEACHER-OVERWRITE
-# request models (lowercase aliases normalize; unknown statuses 422 before any
-# write), while BLEAuditRecordItem stays permissive — it is the from_attributes
-# base of the session response and would 500 on defense-layer violation rows.
+# Status Validation — normalizes inbound aliases while preserving response audit statuses
 @pytest.mark.anyio
 async def test_status_enum_validation_hygiene():
+    from httpx import ASGITransport, AsyncClient
     from pydantic import ValidationError
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
+    from app.database import get_db
+    from app.models.attendance import Base
     from app.schemas.attendance import BLEAuditRecordItem, RecordOverrideRequest, SessionFinalizeRequest
 
-    # Two-flag era: legacy aliases normalize to canonical two-flag statuses.
     req = SessionFinalizeRequest(records=[{"ble_device_id": "33F1", "status": "verified_present"}])
     assert req.records[0].status == "VERIFIED"
     assert RecordOverrideRequest(status="absent").status == "ABSENT"
     assert RecordOverrideRequest(status="needs_review").status == "UNVERIFIED"
 
-    # Unknown statuses rejected at validation time (-> HTTP 422)
     with pytest.raises(ValidationError):
         SessionFinalizeRequest(records=[{"ble_device_id": "33F1", "status": "SPECTRAL_GHOST"}])
     with pytest.raises(ValidationError):
         RecordOverrideRequest(status="PRESENT")
 
-    # Response base stays permissive for defense-layer verdicts (no 500s)
     artifact = BLEAuditRecordItem.model_validate(
         {"ble_device_id": "01AB", "status": "DUPLICATE_FACE_PROXY", "affinity_score": 0.0}
     )
     assert artifact.status == "DUPLICATE_FACE_PROXY"
-
-    # HTTP: garbage status is rejected at body-validation, normalized status
-    # passes through to the (unknown-session) 404 instead.
-    from httpx import AsyncClient, ASGITransport
-    from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker, AsyncSession
-
-    from app.database import get_db
-    from app.models.attendance import Base
-    from app.models.attendance import Base
 
     test_engine = create_async_engine("sqlite+aiosqlite:///:memory:", echo=False)
     async with test_engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
     enum_db = async_sessionmaker(test_engine, class_=AsyncSession, expire_on_commit=False)
 
+    # DB Override
     async def override_get_db():
         async with enum_db() as s:
             yield s
@@ -1676,20 +1606,19 @@ async def test_status_enum_validation_hygiene():
         assert override_bad.status_code == 422
 
 
-# Verifies raw binary image check-in submission with headers bypasses base64
+# Binary Upload
 @pytest.mark.anyio
 async def test_submit_neighbors_binary_upload():
     import io
+
+    from httpx import ASGITransport, AsyncClient
     from PIL import Image
-    from httpx import AsyncClient, ASGITransport
-    from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker, AsyncSession
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
     from app.database import get_db
     from app.models.attendance import Base
-    from app.models.attendance import Base
     from app.services.face_engine import face_registry
 
-    # Clears in-memory registry before test
     face_registry.clear_all()
 
     img = Image.new("RGB", (100, 100), color=(180, 140, 120))
@@ -1702,6 +1631,7 @@ async def test_submit_neighbors_binary_upload():
         await conn.run_sync(Base.metadata.create_all)
     battery_db = async_sessionmaker(test_engine, class_=AsyncSession, expire_on_commit=False)
 
+    # DB Override
     async def override_get_db():
         async with battery_db() as s:
             yield s
@@ -1713,7 +1643,6 @@ async def test_submit_neighbors_binary_upload():
         tok_bin1 = await _register_battery_student(client, battery_db)
         tok_bin2 = await _register_battery_student(client, battery_db)
 
-        # Rejects submission when salt header is invalid
         bad_res = await client.post(
             "/api/v1/attendance/sessions/AUTO-101/submit-neighbors",
             content=raw_jpeg,
@@ -1728,7 +1657,6 @@ async def test_submit_neighbors_binary_upload():
         )
         assert bad_res.status_code == 403
 
-        # Accepts valid binary submission and records attendance
         good_res = await client.post(
             "/api/v1/attendance/sessions/AUTO-101/submit-neighbors",
             content=raw_jpeg,
@@ -1744,7 +1672,6 @@ async def test_submit_neighbors_binary_upload():
         assert good_res.status_code == 200
         assert good_res.json()["status"] == "success"
 
-        # Duplicate binary face payload triggers proxy rejection
         dup_res = await client.post(
             "/api/v1/attendance/sessions/AUTO-101/submit-neighbors",
             content=raw_jpeg,
@@ -1761,15 +1688,15 @@ async def test_submit_neighbors_binary_upload():
         assert "Biometric proxy rejected" in dup_res.json()["detail"]
 
 
-# Verifies 2D BLAS SIMD matrix batching across registered session face embeddings
+# Embedding Matrix
 def test_face_engine_simd_blas_batching():
     import numpy as np
+
     from app.services.face_engine import SessionFaceRegistry
 
     registry = SessionFaceRegistry()
     sess = "batch-test-session"
 
-    # Registers 10 unique synthetic faces into session matrix
     for i in range(10):
         emb = np.random.randn(1, 128).astype(np.float32)
         norm = float(np.linalg.norm(emb))
@@ -1789,21 +1716,18 @@ def test_face_engine_simd_blas_batching():
         else:
             registry._session_matrices[sess] = np.vstack([registry._session_matrices[sess], emb.reshape(1, 128)])
 
-    # Verifies internal matrix dimensions match (10, 128)
     assert registry._session_matrices[sess].shape == (10, 128)
 
-    # Identical query to student 3 must match with similarity ~1.0
     target_vec = registry._session_matrices[sess][3]
     scores = registry._session_matrices[sess] @ target_vec
     assert abs(scores[3] - 1.0) < 1e-4
 
-    # Purges matrix and session structures
     registry.clear_session(sess)
     assert sess not in registry._session_matrices
     assert sess not in registry._session_keys
 
 
-# Verifies hardware acceleration provider detection and ONNX Runtime session
+# Hardware Info
 def test_face_engine_hardware_acceleration_info():
     from app.services.face_engine import FaceMatchingEngine
 
@@ -1818,28 +1742,20 @@ def test_face_engine_hardware_acceleration_info():
     assert "CPUExecutionProvider" in info["onnxruntime_providers"]
 
 
-# ---------------------------------------------------------------------------
-# Login hardening (review §1.2.1 / §1.2.2) — chunk 1
-# ---------------------------------------------------------------------------
-
-
+# Email Limiter
 @pytest.mark.anyio
 async def test_login_email_limiter_budget():
-    # Private instance: never touch the module-level limiters that the real
-    # login routes and the test_library integration suite rely on.
     from app.services.rate_limiter import SlidingWindowRateLimiter
 
     limiter = SlidingWindowRateLimiter(max_events=10, window_seconds=300.0)
     for _ in range(10):
         assert await limiter.check("guess@example.com") is True
-    # Attempt 11 is refused — attempts count regardless of success, by design
     assert await limiter.check("guess@example.com") is False
 
 
+# Gateway Limiter
 @pytest.mark.anyio
 async def test_login_gateway_limiter_budget():
-    # The per-gateway floor exists only to stop bulk credential-stuffing from
-    # a single address; 150/window keeps a classroom's shared-NAT burst safe.
     from app.services.rate_limiter import SlidingWindowRateLimiter
 
     limiter = SlidingWindowRateLimiter(max_events=150, window_seconds=300.0)
@@ -1848,10 +1764,8 @@ async def test_login_gateway_limiter_budget():
     assert await limiter.check("gateway-1") is False
 
 
+# Limiter Calibration — keeps gateway budget above 70 to tolerate shared campus NATs
 def test_login_limiter_calibration_is_intentional():
-    # Guards the classroom reality: the gateway floor must stay ABOVE a full
-    # 70-student login burst through one NAT address. Shrinking it silently
-    # 429s innocent classmates mid-lecture.
     from app.services import rate_limiter
 
     assert rate_limiter.login_email_limiter._max_events == 10
@@ -1859,33 +1773,33 @@ def test_login_limiter_calibration_is_intentional():
     assert rate_limiter.login_ip_limiter._max_events > 70
 
 
+# Timing Equalizer — prevents email enumeration via constant-time dummy verification
 @pytest.mark.anyio
 async def test_dummy_bcrypt_hash_supports_timing_equalizer():
-    from app.core.security import DUMMY_BCRYPT_HASH, verify_password
+    from app.core.security import DUMMY_BCRYPT_HASH
 
-    # The dummy hash must behave like a real stored hash so unknown emails pay
-    # the identical bcrypt cost through the same code path (no enumeration).
     assert verify_password("timing-equalizer-dummy-login", DUMMY_BCRYPT_HASH) is True
     assert verify_password("any-user-password", DUMMY_BCRYPT_HASH) is False
 
 
+# Flagged Faces — restricts biometric proxy evidence to the owning teacher
 @pytest.mark.anyio
 async def test_flagged_faces_owner_only():
-    # review §1.3.1: flagged pairs carry students' face crops — another
-    # teacher's valid token must not be able to view another session's photos.
-    from httpx import AsyncClient, ASGITransport
+    from httpx import ASGITransport, AsyncClient
     from sqlalchemy import select
-    from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker, AsyncSession
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+
     from app.database import get_db
-    from app.models.attendance import Base
     from app.models.attendance import Base, EmailOTP
     from app.services.face_engine import face_registry
 
+    # Test DB
     test_engine = create_async_engine("sqlite+aiosqlite:///:memory:", echo=False)
     async with test_engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
     test_session_factory = async_sessionmaker(test_engine, class_=AsyncSession, expire_on_commit=False)
 
+    # DB Override
     async def override_get_db():
         async with test_session_factory() as s:
             yield s
@@ -1894,7 +1808,7 @@ async def test_flagged_faces_owner_only():
 
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
-
+        # Register Teacher
         async def _register_teacher(name: str, email: str, emp_no: str) -> dict:
             reg = await client.post(
                 "/api/v1/auth/register",
@@ -1931,7 +1845,7 @@ async def test_flagged_faces_owner_only():
         assert created.status_code == 201, created.text
         session_id = created.json()["id"]
 
-        # Seed a genuine flagged pair for the owner's session
+        # Access Control
         face_registry._flagged_pairs[session_id] = [
             {
                 "peer_1": "student-aaaa",
@@ -1957,18 +1871,12 @@ async def test_flagged_faces_owner_only():
         face_registry._flagged_pairs.pop(session_id, None)
 
 
-# ---------------------------------------------------------------------------
-# Production secrets guard v2 — placeholder deny-list + length floor (chunk 3)
-# ---------------------------------------------------------------------------
-
-
+# Secret Catalogue
 def test_insecure_secret_reason_catalogue():
+    import secrets as secrets_module
+
     from app import config
 
-    # 1. The pinned git-history denylist values are always refused
-    #    (the old faculty default is exactly 32 chars — equality catches it,
-    #     a length floor alone would let it through). The settings instance
-    #     itself now carries rotated/random values and must PASS.
     assert config.insecure_secret_reason(
         "JWT_SECRET_KEY", config.INSECURE_DEFAULT_SECRETS["JWT_SECRET_KEY"]
     )
@@ -1980,26 +1888,22 @@ def test_insecure_secret_reason_catalogue():
         "FACULTY_SIGNUP_SECRET", config.settings.FACULTY_SIGNUP_SECRET
     ) is None
 
-    # 2. compose JWT placeholder and BOTH eras of faculty placeholder
     assert config.insecure_secret_reason("JWT_SECRET_KEY", "change_this_to_a_random_hex_key_32_bytes")
     assert config.insecure_secret_reason("FACULTY_SIGNUP_SECRET", "college_faculty_passcode_2026")
     assert config.insecure_secret_reason("FACULTY_SIGNUP_SECRET", "change_this_faculty_signup_passcode")
-
-    # 3. Historical committed values recoverable from git history
     assert config.insecure_secret_reason("JWT_SECRET_KEY", "ble-mesh-attendance-secret-key-super-secure")
 
-    # 4. Empty / undersized
     assert config.insecure_secret_reason("JWT_SECRET_KEY", "")
     assert config.insecure_secret_reason("JWT_SECRET_KEY", "short")
 
-    # 5. Genuine random values pass under every managed name
-    import secrets as secrets_module
     for name in config.INSECURE_DEFAULT_SECRETS:
         assert config.insecure_secret_reason(name, secrets_module.token_urlsafe(48)) is None
 
 
+# Reject Placeholder
 def test_validate_production_secrets_refuses_placeholder(monkeypatch):
     import secrets
+
     from app import config
 
     monkeypatch.setattr(config.settings, "APP_ENV", "production")
@@ -2013,8 +1917,10 @@ def test_validate_production_secrets_refuses_placeholder(monkeypatch):
     assert "JWT_SECRET_KEY" in str(err.value)
 
 
+# Accept Strong
 def test_validate_production_secrets_allows_strong_values(monkeypatch):
     import secrets
+
     from app import config
 
     monkeypatch.setattr(config.settings, "APP_ENV", "production")
@@ -2023,45 +1929,44 @@ def test_validate_production_secrets_allows_strong_values(monkeypatch):
     monkeypatch.setattr(config.settings, "JWT_SECRET_KEY", fresh)
     monkeypatch.setattr(config.settings, "FACULTY_SIGNUP_SECRET", secrets.token_urlsafe(48))
 
-    config.validate_production_secrets()  # must not raise
+    config.validate_production_secrets()
 
 
+# Dev Secrets
 def test_validate_production_secrets_development_is_permissive(monkeypatch):
-    # development (Render today) boots with placeholder-ish values by design —
-    # the guard is an APP_ENV=production gate only
     from app import config
 
     monkeypatch.setattr(config.settings, "APP_ENV", "development")
     monkeypatch.setattr(config.settings, "JWT_SECRET_KEY", config.settings.JWT_SECRET_KEY)
     monkeypatch.setattr(config.settings, "FACULTY_SIGNUP_SECRET", "college_faculty_passcode_2026")
 
-    config.validate_production_secrets()  # must not raise
+    config.validate_production_secrets()
 
 
-# ---------------------------------------------------------------------------
-# Race guards R1/R3/R4 (review §3.1) — chunk 4
-# ---------------------------------------------------------------------------
-
-
+# Empty Result
 class _MissingScalarsResult:
-    """Stand-in for an empty refer_of select() result (ScalarsResult chain)."""
-
+    # Scalar Accessor
     def scalars(self):
+        # Empty Row
         class _NoRow:
+            # First Row
             def first(self):
                 return None
         return _NoRow()
 
 
+# Registration Race — concurrent verify after account creation must return 409
 @pytest.mark.anyio
 async def test_register_duplicate_racing_verification_is_409():
-    # R4: two pending registrations of the same account both pass send-OTP's
-    # committed-users pre-check — verifying both must NOT 500.
-    from httpx import AsyncClient, ASGITransport
+    import uuid as _uuid
+    from datetime import datetime, timedelta
+    from datetime import timezone as _tz
+
+    from httpx import ASGITransport, AsyncClient
     from sqlalchemy import select
-    from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker, AsyncSession
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+
     from app.database import get_db
-    from app.models.attendance import Base
     from app.models.attendance import Base, EmailOTP
 
     test_engine = create_async_engine("sqlite+aiosqlite:///:memory:", echo=False)
@@ -2069,6 +1974,7 @@ async def test_register_duplicate_racing_verification_is_409():
         await conn.run_sync(Base.metadata.create_all)
     race_db = async_sessionmaker(test_engine, class_=AsyncSession, expire_on_commit=False)
 
+    # DB Override
     async def override_get_db():
         async with race_db() as s:
             yield s
@@ -2087,14 +1993,6 @@ async def test_register_duplicate_racing_verification_is_409():
         }
         assert (await client.post("/api/v1/auth/register", json=payload)).status_code == 200
 
-        # register_send_otp bulk-purges prior REGISTER OTPs, so two pure-HTTP
-        # registrations can't both hold a code: the real race window is the
-        # interleaved DELETE/INSERT of two concurrent send requests, whose
-        # survivor is a second still-valid pending OTP. Seed exactly that.
-        import uuid as _uuid
-        from datetime import datetime, timedelta, timezone as _tz
-        from app.models.attendance import EmailOTP as _EmailOTP
-
         async with race_db() as s:
             first_code = (
                 await s.execute(
@@ -2104,7 +2002,7 @@ async def test_register_duplicate_racing_verification_is_409():
                 )
             ).scalars().one().otp_code
             s.add(
-                _EmailOTP(
+                EmailOTP(
                     id=_uuid.uuid4(),
                     email="race.dup@univ.edu",
                     otp_code="999999",
@@ -2130,24 +2028,25 @@ async def test_register_duplicate_racing_verification_is_409():
         assert "already registered" in second_verify.json()["detail"]
 
 
+# Grace Replay — idempotent grace-window retries must not create duplicate rows
 @pytest.mark.anyio
 async def test_grace_duplicate_claim_succeeds():
-    # R1: after finalize, a replayed grace claim (double ping / keep-alive)
-    # re-hits the unique session constraints — must be accepted, not 500'd.
     import uuid
 
-    from httpx import AsyncClient, ASGITransport
+    from httpx import ASGITransport, AsyncClient
     from sqlalchemy import select
-    from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker, AsyncSession
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+
     from app.database import get_db
-    from app.models.attendance import Base
     from app.models.attendance import AttendanceRecord, Base
+    from app.routers.attendance import derive_short_device_key
 
     test_engine = create_async_engine("sqlite+aiosqlite:///:memory:", echo=False)
     async with test_engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
     grace_db = async_sessionmaker(test_engine, class_=AsyncSession, expire_on_commit=False)
 
+    # DB Override
     async def override_get_db():
         async with grace_db() as s:
             yield s
@@ -2156,7 +2055,6 @@ async def test_grace_duplicate_claim_succeeds():
 
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
-        from app.routers.attendance import derive_short_device_key
         tok_teacher = await _register_test_teacher(client, grace_db, "Prof. Grace Replay", "grace.replay@univ.edu")
         tok_present = await _register_roll_student(client, grace_db, "Grace Punctual", "grace.punctual@univ.edu", "22B4470")
         tok_straggler = await _register_roll_student(client, grace_db, "Grace Straggler", "grace.strag@univ.edu", "22B4471")
@@ -2193,7 +2091,6 @@ async def test_grace_duplicate_claim_succeeds():
         )
         assert first.status_code == 200, first.text
 
-        # THE FIX: replaying the identical claim must be accepted, not 500
         replay = await client.post(
             session_url, headers={"Authorization": f"Bearer {tok_straggler}"}, json=grace_payload
         )
@@ -2211,15 +2108,15 @@ async def test_grace_duplicate_claim_succeeds():
         assert len(rows) == 1
 
 
+# Course Race — adopts winning course row when concurrent insert hits IntegrityError
 @pytest.mark.anyio
 async def test_course_autocreate_race_adopts_existing():
-    # R4: the course auto-create race adopted the committed winner instead of
-    # 500ing the legitimate second creator.
     import uuid
 
     from sqlalchemy import select
     from sqlalchemy.exc import IntegrityError
-    from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine, async_sessionmaker
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+
     from app.models.attendance import Base, Course
     from app.routers.attendance import _resolve_or_create_course
 
@@ -2233,21 +2130,18 @@ async def test_course_autocreate_race_adopts_existing():
         s.add(Course(id=winner_id, course_code="CS101", course_name="Winner", teacher_id=None))
         await s.commit()
 
-    # Normal branch: create-on-miss still works
     async with course_db() as s:
         fresh = await _resolve_or_create_course(
             db=s, code_to_check="CS204", course_name="Fresh", teacher_id=None
         )
         assert fresh.id is not None
 
-    # Race branch: loser's stale SELECT misses, concurrent creator COMMITS
-    # before ours does (IntegrityError on first commit), then re-select
-    # must find and adopt the winner rather than 500.
     async with course_db() as s:
         used = {"stale_miss": False}
         real_execute = AsyncSession.execute
         real_commit = AsyncSession.commit
 
+        # Stale Read
         async def stale_then_real(query, *a, **kw):
             if not used["stale_miss"]:
                 used["stale_miss"] = True
@@ -2256,6 +2150,7 @@ async def test_course_autocreate_race_adopts_existing():
 
         calls = {"n": 0}
 
+        # Failing Commit
         async def losing_commit():
             calls["n"] += 1
             if calls["n"] == 1:
@@ -2277,15 +2172,14 @@ async def test_course_autocreate_race_adopts_existing():
         assert len(rows) == 1
 
 
+# Course Listing — never seeds demo records outside test environments
 @pytest.mark.anyio
 async def test_list_courses_does_not_fabricate_mock_context(monkeypatch):
-    # R3: outside tests, GET /courses must not fabricate the demo teacher
-    # (whose unhashable password 500s real logins and pollutes the DB).
-    from httpx import AsyncClient, ASGITransport
-    from sqlalchemy import select, func
-    from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker, AsyncSession
+    from httpx import ASGITransport, AsyncClient
+    from sqlalchemy import func, select
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+
     from app.database import get_db
-    from app.models.attendance import Base
     from app.models.attendance import Base, Course, User
     from app.routers import attendance as attendance_router
 
@@ -2296,6 +2190,7 @@ async def test_list_courses_does_not_fabricate_mock_context(monkeypatch):
         await conn.run_sync(Base.metadata.create_all)
     mock_db = async_sessionmaker(test_engine, class_=AsyncSession, expire_on_commit=False)
 
+    # DB Override
     async def override_get_db():
         async with mock_db() as s:
             yield s
@@ -2312,27 +2207,24 @@ async def test_list_courses_does_not_fabricate_mock_context(monkeypatch):
         assert (await s.execute(select(func.count()).select_from(Course))).scalar_one() == 0
 
 
-# ---------------------------------------------------------------------------
-# R2 finalize boundary gate (review §3.1) — chunk 4b
-# ---------------------------------------------------------------------------
-
-
+# Inflight Finalize — file-backed SQLite lets concurrent submit and finalize avoid orphaned rows
 @pytest.mark.anyio
 async def test_submit_during_finalize_inflight_is_not_orphaned(tmp_path):
-    # R2: a submission that lands while audit-and-finalize is IN FLIGHT must
-    # never be silently orphaned — it persists cleanly on the session.
     import asyncio
     import uuid
 
-    from httpx import AsyncClient, ASGITransport
+    from httpx import ASGITransport, AsyncClient
     from sqlalchemy import select
-    from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker, AsyncSession
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+
     from app.database import get_db
     from app.models.attendance import AttendanceRecord, Base
     from app.routers import attendance as attendance_router
+    from app.routers.attendance import derive_short_device_key
 
     real_run_audit = attendance_router.svc_run_engine_audit
 
+    # Slowed Audit — widens concurrent submit window during finalize
     async def slowed_run_audit(sid, db):
         result = await real_run_audit(sid, db)
         await asyncio.sleep(0.35)
@@ -2340,12 +2232,12 @@ async def test_submit_during_finalize_inflight_is_not_orphaned(tmp_path):
 
     attendance_router.svc_run_engine_audit = slowed_run_audit
     try:
-        # File-backed sqlite so two concurrent requests get separate connections
         test_engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path}/race.db", echo=False)
         async with test_engine.begin() as conn:
             await conn.run_sync(Base.metadata.create_all)
         race_db = async_sessionmaker(test_engine, class_=AsyncSession, expire_on_commit=False)
 
+        # DB Override
         async def override_get_db():
             async with race_db() as s:
                 yield s
@@ -2354,7 +2246,6 @@ async def test_submit_during_finalize_inflight_is_not_orphaned(tmp_path):
 
         transport = ASGITransport(app=app)
         async with AsyncClient(transport=transport, base_url="http://test") as client:
-            from app.routers.attendance import derive_short_device_key
             tok_teacher = await _register_test_teacher(client, race_db, "Prof. Race Gate", "race.gate@univ.edu")
             tok_straggler = await _register_roll_student(client, race_db, "Race Straggler", "race.strag@univ.edu", "22B4481")
             k_straggler = derive_short_device_key("22B4481")
@@ -2369,7 +2260,6 @@ async def test_submit_during_finalize_inflight_is_not_orphaned(tmp_path):
             wire_salt = s_res.json()["session_wire_salt"]
             session_url = f"/api/v1/attendance/sessions/{session_id}/submit-neighbors"
 
-            # Fire finalize first; once audit runs in-flight, straggler submits cleanly
             finalize_task = asyncio.create_task(
                 client.post(
                     f"/api/v1/attendance/sessions/{session_id}/audit-and-finalize",
@@ -2400,30 +2290,24 @@ async def test_submit_during_finalize_inflight_is_not_orphaned(tmp_path):
                     )
                 ).scalars().all()
         assert len(rows) == 1, (
-            "R2 lost a mid-finalize submission: got zero records for the straggler. "
+            "Lost mid-finalize submission: got zero records for the straggler. "
             f"submit_res {submit_res.status_code}: {submit_res.text[:220]}"
         )
     finally:
         attendance_router.svc_run_engine_audit = real_run_audit
 
 
-# ---------------------------------------------------------------------------
-# Honesty statuses (review §5) — chunk 5
-# ---------------------------------------------------------------------------
-
-
+# Face Outcome
 @pytest.mark.anyio
 async def test_submit_face_verified_reflects_outcome():
-    # R5: face_verified is bound to the CHECK OUTCOME. Unverifiable face
-    # payloads must be REJECTED (they must never surface as face_verified True),
-    # and a no-face submission must carry face_verified None.
-    import io
     import base64
+    import io
+
+    from httpx import ASGITransport, AsyncClient
     from PIL import Image
-    from httpx import AsyncClient, ASGITransport
-    from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker, AsyncSession
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+
     from app.database import get_db
-    from app.models.attendance import Base
     from app.models.attendance import Base
 
     test_engine = create_async_engine("sqlite+aiosqlite:///:memory:", echo=False)
@@ -2431,6 +2315,7 @@ async def test_submit_face_verified_reflects_outcome():
         await conn.run_sync(Base.metadata.create_all)
     face_db = async_sessionmaker(test_engine, class_=AsyncSession, expire_on_commit=False)
 
+    # DB Override
     async def override_get_db():
         async with face_db() as s:
             yield s
@@ -2459,7 +2344,6 @@ async def test_submit_face_verified_reflects_outcome():
         assert res.json()["face_verified"] is True
         assert res.json()["face_diagnostic"] is not None
 
-        # No-face submission: verified must honestly be None
         noface = await client.post(
             "/api/v1/attendance/sessions/AUTO-101/submit-neighbors",
             headers={"Authorization": f"Bearer {tok_stud}"},
@@ -2471,7 +2355,6 @@ async def test_submit_face_verified_reflects_outcome():
         assert noface.status_code == 200, noface.text
         assert noface.json()["face_verified"] is None
 
-        # UNVERIFIABLE face payload: a fake/non-decodable image must never pass
         bogus_face = await client.post(
             "/api/v1/attendance/sessions/AUTO-101/submit-neighbors",
             headers={"Authorization": f"Bearer {tok_stud}"},
@@ -2485,14 +2368,13 @@ async def test_submit_face_verified_reflects_outcome():
         assert "Biometric proxy rejected" in bogus_face.json()["detail"]
 
 
+# Lab Face
 @pytest.mark.anyio
 async def test_lab_face_check_errors_are_http_errors():
-    # R5: /lab/face-check failures must be HTTP errors, never a pretend-200
-    # carrying an error string inside remarks.
-    from httpx import AsyncClient, ASGITransport
-    from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker, AsyncSession
+    from httpx import ASGITransport, AsyncClient
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+
     from app.database import get_db
-    from app.models.attendance import Base
     from app.models.attendance import Base
 
     test_engine = create_async_engine("sqlite+aiosqlite:///:memory:", echo=False)
@@ -2500,6 +2382,7 @@ async def test_lab_face_check_errors_are_http_errors():
         await conn.run_sync(Base.metadata.create_all)
     lab_db = async_sessionmaker(test_engine, class_=AsyncSession, expire_on_commit=False)
 
+    # DB Override
     async def override_get_db():
         async with lab_db() as s:
             yield s
@@ -2518,16 +2401,13 @@ async def test_lab_face_check_errors_are_http_errors():
         assert "Face processing failed" in res.json()["detail"]
 
 
+# Body Limit — rejects oversized request payloads before handler execution
 @pytest.mark.anyio
 async def test_oversized_body_is_rejected_with_413():
-    # R5: declared overlong bodies are refused at the middleware gate before
-    # framework buffering and engine decoding.
-    from httpx import AsyncClient, ASGITransport
-    from app.main import app
+    from httpx import ASGITransport, AsyncClient
 
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
-        # Control: small bodies pass through unimpeded
         res = await client.get("/health")
         assert res.status_code == 200
         health_body = res.json()
@@ -2544,23 +2424,14 @@ async def test_oversized_body_is_rejected_with_413():
         assert "too large" in res.text
 
 
-# ---------------------------------------------------------------------------
-# Auth lifecycle (review §7) — chunk 7: token_version / is_active / logout
-# ---------------------------------------------------------------------------
-
-
+# Token Revocation
 @pytest.mark.anyio
 async def test_logout_revokes_token_and_relogin_recovers():
-    # R7: logout must invalidate the token SERVER-SIDE (the old app had no
-    # logout route at all — "logout" was purely local token deletion and the
-    # stolen/expired-adjacent token worked until expiry), and a fresh login
-    # must recover at the bumped version rather than lock the account out.
-    from httpx import AsyncClient, ASGITransport
+    from httpx import ASGITransport, AsyncClient
     from sqlalchemy import select
-    from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker, AsyncSession
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
     from app.database import get_db
-    from app.models.attendance import Base
     from app.models.attendance import Base, EmailOTP
 
     test_engine = create_async_engine("sqlite+aiosqlite:///:memory:", echo=False)
@@ -2568,6 +2439,7 @@ async def test_logout_revokes_token_and_relogin_recovers():
         await conn.run_sync(Base.metadata.create_all)
     auth_db = async_sessionmaker(test_engine, class_=AsyncSession, expire_on_commit=False)
 
+    # DB Override
     async def override_get_db():
         async with auth_db() as s:
             yield s
@@ -2591,7 +2463,6 @@ async def test_logout_revokes_token_and_relogin_recovers():
         assert dead.status_code == 401, dead.text
         assert "revoked" in dead.json()["detail"].lower()
 
-        # Fresh login recovers at the bumped version — no account lockout
         login_email = me_res.json()["email"]
         login_res = await client.post(
             "/api/v1/auth/login",
@@ -2622,17 +2493,14 @@ async def test_logout_revokes_token_and_relogin_recovers():
         assert fresh_me.status_code == 200, fresh_me.text
 
 
+# Deactivated Account
 @pytest.mark.anyio
 async def test_deactivated_account_token_rejected():
-    # R7: is_active enforcement. The old dependency's 401 message claimed
-    # "account deactivated" while never reading the column — a deactivated
-    # user's token kept working until expiry.
-    from httpx import AsyncClient, ASGITransport
+    from httpx import ASGITransport, AsyncClient
     from sqlalchemy import select
-    from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker, AsyncSession
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
     from app.database import get_db
-    from app.models.attendance import Base
     from app.models.attendance import Base, User
 
     test_engine = create_async_engine("sqlite+aiosqlite:///:memory:", echo=False)
@@ -2640,6 +2508,7 @@ async def test_deactivated_account_token_rejected():
         await conn.run_sync(Base.metadata.create_all)
     auth_db = async_sessionmaker(test_engine, class_=AsyncSession, expire_on_commit=False)
 
+    # DB Override
     async def override_get_db():
         async with auth_db() as s:
             yield s
@@ -2653,7 +2522,7 @@ async def test_deactivated_account_token_rejected():
         assert me.status_code == 200, me.text
 
         async with auth_db() as s:
-            user = (await s.execute(select(User))).scalars().first()  # only user in this DB
+            user = (await s.execute(select(User))).scalars().first()
             user.is_active = False
             await s.commit()
 
@@ -2662,19 +2531,14 @@ async def test_deactivated_account_token_rejected():
         assert "deactivated" in dead.json()["detail"].lower()
 
 
+# Legacy Token — omits tv claim and defaults to version zero for backwards compatibility
 @pytest.mark.anyio
 async def test_legacy_token_without_version_claim_is_v0():
-    # R7 DEPLOY-SAFETY CONTRACT: tokens issued before the token_version
-    # feature carry no such claim; combined with the column's server default
-    # of 0 they must KEEP working after this deploy. A regression here would
-    # force-logout every production user on upgrade.
-    from httpx import AsyncClient, ASGITransport
+    from httpx import ASGITransport, AsyncClient
     from sqlalchemy import select
-    from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker, AsyncSession
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
-    from app.core.security import create_access_token
     from app.database import get_db
-    from app.models.attendance import Base
     from app.models.attendance import Base, User
 
     test_engine = create_async_engine("sqlite+aiosqlite:///:memory:", echo=False)
@@ -2682,6 +2546,7 @@ async def test_legacy_token_without_version_claim_is_v0():
         await conn.run_sync(Base.metadata.create_all)
     auth_db = async_sessionmaker(test_engine, class_=AsyncSession, expire_on_commit=False)
 
+    # DB Override
     async def override_get_db():
         async with auth_db() as s:
             yield s
@@ -2700,7 +2565,6 @@ async def test_legacy_token_without_version_claim_is_v0():
                     "name": user.full_name,
                     "role": user.role,
                     "roll_number": user.roll_number,
-                    # NOTE: deliberately NO "tv" claim — the pre-feature shape
                 }
             )
 
@@ -2708,19 +2572,14 @@ async def test_legacy_token_without_version_claim_is_v0():
         assert ok.status_code == 200, ok.text
 
 
+# Version Mismatch
 @pytest.mark.anyio
 async def test_stale_version_token_rejected():
-    # R7: an explicit version MISMATCH is rejected — a token minted at
-    # version 0 dies once the account's version is bumped (logout/revocation
-    # semantics). Contrast with the claim-less legacy token above: missing
-    # claim == v0, explicit 0 vs bumped account == revoked.
-    from httpx import AsyncClient, ASGITransport
+    from httpx import ASGITransport, AsyncClient
     from sqlalchemy import select
-    from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker, AsyncSession
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
-    from app.core.security import create_access_token
     from app.database import get_db
-    from app.models.attendance import Base
     from app.models.attendance import Base, User
 
     test_engine = create_async_engine("sqlite+aiosqlite:///:memory:", echo=False)
@@ -2728,6 +2587,7 @@ async def test_stale_version_token_rejected():
         await conn.run_sync(Base.metadata.create_all)
     auth_db = async_sessionmaker(test_engine, class_=AsyncSession, expire_on_commit=False)
 
+    # DB Override
     async def override_get_db():
         async with auth_db() as s:
             yield s
@@ -2749,7 +2609,6 @@ async def test_stale_version_token_rejected():
                     "tv": 0,
                 }
             )
-            # Simulate a later revocation: account version moves past the token
             user.token_version = 1
             await s.commit()
 
@@ -2758,16 +2617,8 @@ async def test_stale_version_token_rejected():
         assert "revoked" in dead.json()["detail"].lower()
 
 
-# ---------------------------------------------------------------------------
-# Docker/infra hardening (review §1.1/§1.8/§3.6) — chunk 10
-# ---------------------------------------------------------------------------
-
-
+# Database Guard — blocks placeholder or empty DB URLs in production
 def test_production_guard_rejects_placeholder_database_url(monkeypatch):
-    # R10 (deferred from chunk 3): DATABASE_URL was outside the guard's reach —
-    # the compose file embeds the shared placeholder password directly in the
-    # DSN. A placeholder must not boot in production even alongside rotated
-    # JWT/faculty secrets.
     import secrets
 
     from app import config
@@ -2784,11 +2635,8 @@ def test_production_guard_rejects_placeholder_database_url(monkeypatch):
     with pytest.raises(RuntimeError) as err:
         config.validate_production_secrets()
     assert "DATABASE_URL" in str(err.value)
-    # Same convention as the other secrets: the MESSAGE names the matching
-    # MARKER token ("change_this"), never the full leaked-looking value
     assert "change_this" in str(err.value)
 
-    # A real generated credential in the DSN passes
     monkeypatch.setattr(
         config.settings,
         "DATABASE_URL",
@@ -2796,16 +2644,15 @@ def test_production_guard_rejects_placeholder_database_url(monkeypatch):
     )
     assert config.database_url_reason() is None
 
-    # Empty is also refused in production (an unset DSN is a config error there)
     monkeypatch.setattr(config.settings, "DATABASE_URL", "")
     assert config.database_url_reason() == "DATABASE_URL is empty"
 
 
+# Compose Security — keeps Postgres internal to the container network
 def test_compose_publishes_no_postgres_port():
-    # R10 (review §1.8): the db service must not publish 5432 to the host —
-    # only the backend on the compose network talks to it.
-    import yaml
     from pathlib import Path
+
+    import yaml
 
     compose_path = Path(__file__).resolve().parent.parent / "docker-compose.yml"
     compose = yaml.safe_load(compose_path.read_text())
@@ -2814,22 +2661,17 @@ def test_compose_publishes_no_postgres_port():
     assert db.get("expose") is not None, "db must expose 5432 internally only"
 
 
-# Verifies the 5-minute TTL auto-expire applies ONLY to ACTIVE sessions: a
-# straggler submit during the grace window of a COMPLETED session whose
-# started_at is minutes old must NOT rewrite the committed status to EXPIRED
-# (the old TTL path corrupted finalized sessions in the DB).
+# TTL Guard — prevents expiration checks from overwriting completed sessions
 @pytest.mark.anyio
 async def test_ttl_expire_does_not_corrupt_completed_sessions():
-    # New flow: no grace window. Post-lock completed submissions are rejected,
-    # and status must never be corrupted to EXPIRED.
     import uuid
     from datetime import datetime, timedelta, timezone
-    from httpx import AsyncClient, ASGITransport
+
+    from httpx import ASGITransport, AsyncClient
     from sqlalchemy import select
-    from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker, AsyncSession
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
     from app.database import get_db
-    from app.models.attendance import Base
     from app.models.attendance import AttendanceSession, Base
     from app.routers.attendance import derive_short_device_key
 
@@ -2839,6 +2681,7 @@ async def test_ttl_expire_does_not_corrupt_completed_sessions():
 
     test_session_factory = async_sessionmaker(test_engine, class_=AsyncSession, expire_on_commit=False)
 
+    # DB Override
     async def override_get_db():
         async with test_session_factory() as s:
             yield s
@@ -2873,29 +2716,27 @@ async def test_ttl_expire_does_not_corrupt_completed_sessions():
 
         async with test_session_factory() as s:
             row = (await s.execute(select(AttendanceSession).where(AttendanceSession.id == uuid.UUID(session_id)))).scalars().first()
-            assert row.status == "COMPLETED"  # never rewritten to EXPIRED
+            assert row.status == "COMPLETED"
 
 
-# Leave feature (chunk 1): student submissions route to the department queue;
-# TEACHERs of the department are view-only; ONLY role='HOD' (set manually in
-# the DB, never registrable) can approve/reject — and only within their own
-# department. Invalid ranges, oversized spans, and re-reviews are rejected.
+# Leave Workflow — enforces department-scoped HOD review and single-decision finality
 @pytest.mark.anyio
 async def test_leave_submission_and_hod_review_flow():
-    from httpx import AsyncClient, ASGITransport
+    from httpx import ASGITransport, AsyncClient
     from sqlalchemy import select
-    from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker, AsyncSession
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
     from app.database import get_db
-    from app.models.attendance import Base
     from app.models.attendance import Base, User
 
+    # Test DB
     test_engine = create_async_engine("sqlite+aiosqlite:///:memory:", echo=False)
     async with test_engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
 
     test_session_factory = async_sessionmaker(test_engine, class_=AsyncSession, expire_on_commit=False)
 
+    # DB Override
     async def override_get_db():
         async with test_session_factory() as s:
             yield s
@@ -2904,11 +2745,11 @@ async def test_leave_submission_and_hod_review_flow():
 
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
+        # Role Setup
         tok_teacher = await _register_test_teacher(client, test_session_factory, "Prof. Leave Dept", "leave.teacher@univ.edu")
         tok_ece = await _register_test_teacher(client, test_session_factory, "Prof. ECE View", "ece.view@univ.edu")
         tok_student = await _register_roll_student(client, test_session_factory, "Leave Student", "leave.stud@univ.edu", "22B5501")
 
-        # Manual DB promotion mirrors the real flow: HOD is never registrable
         async with test_session_factory() as s:
             hod_row = (await s.execute(select(User).where(User.email == "leave.teacher@univ.edu"))).scalars().first()
             hod_row.role = "HOD"
@@ -2916,6 +2757,7 @@ async def test_leave_submission_and_hod_review_flow():
             ece_row.department = "ECE"
             await s.commit()
 
+        # Leave Validation
         submit_url = "/api/v1/leave/applications"
         r = await client.post(
             submit_url,
@@ -2929,7 +2771,6 @@ async def test_leave_submission_and_hod_review_flow():
         assert body["department"] == "CSE"
         application_id = body["id"]
 
-        # Validation: backwards range, >90-day span, too-short reason
         bad_range = await client.post(
             submit_url,
             headers={"Authorization": f"Bearer {tok_student}"},
@@ -2949,7 +2790,7 @@ async def test_leave_submission_and_hod_review_flow():
         )
         assert tiny_reason.status_code == 422
 
-        # Student sees own application
+        # Review Access
         mine = await client.get(
             "/api/v1/leave/applications/mine",
             headers={"Authorization": f"Bearer {tok_student}"},
@@ -2957,7 +2798,6 @@ async def test_leave_submission_and_hod_review_flow():
         assert mine.status_code == 200
         assert len(mine.json()) == 1
 
-        # HOD queue: sees the application with review rights
         queue = await client.get(
             "/api/v1/leave/applications",
             headers={"Authorization": f"Bearer {tok_teacher}"},
@@ -2968,15 +2808,12 @@ async def test_leave_submission_and_hod_review_flow():
         assert items[0]["can_review"] is True
         assert items[0]["student_roll"] == "22B5501"
 
-        # Leave queue is HOD-only now (PR #10 simplified the flow): a plain
-        # TEACHER cannot even list applications, regardless of department.
         queue_ece = await client.get(
             "/api/v1/leave/applications",
             headers={"Authorization": f"Bearer {tok_ece}"},
         )
         assert queue_ece.status_code == 403
 
-        # TEACHER role cannot review at all
         forbidden = await client.post(
             f"/api/v1/leave/applications/{application_id}/review",
             headers={"Authorization": f"Bearer {tok_ece}"},
@@ -2985,7 +2822,7 @@ async def test_leave_submission_and_hod_review_flow():
         assert forbidden.status_code == 403
         assert "Only the HOD" in forbidden.json()["detail"]
 
-        # Even a HOD of another department cannot act on it
+        # Cross-Department Block
         async with test_session_factory() as s:
             ece_row = (await s.execute(select(User).where(User.email == "ece.view@univ.edu"))).scalars().first()
             ece_row.role = "HOD"
@@ -2998,7 +2835,7 @@ async def test_leave_submission_and_hod_review_flow():
         assert cross.status_code == 403
         assert "another department" in cross.json()["detail"]
 
-        # Own-department HOD approves
+        # Decision Finality
         approved = await client.post(
             f"/api/v1/leave/applications/{application_id}/review",
             headers={"Authorization": f"Bearer {tok_teacher}"},
@@ -3009,8 +2846,6 @@ async def test_leave_submission_and_hod_review_flow():
         assert approved.json()["review_comment"] == "Approved — one time"
         assert approved.json()["reviewed_at"] is not None
 
-        # Re-reviewing a decided application is a conflict (comment now
-        # mandatory on REJECT per PR #10, so it's included here).
         again = await client.post(
             f"/api/v1/leave/applications/{application_id}/review",
             headers={"Authorization": f"Bearer {tok_teacher}"},
@@ -3018,7 +2853,6 @@ async def test_leave_submission_and_hod_review_flow():
         )
         assert again.status_code == 409
 
-        # Reject path works too
         r2 = await client.post(
             submit_url,
             headers={"Authorization": f"Bearer {tok_student}"},
@@ -3036,22 +2870,26 @@ async def test_leave_submission_and_hod_review_flow():
         assert rejected.json()["review_comment"] == "Exam week"
 
 
+# Leave Attachments — validates PDF magic bytes, date conflicts, and download scoping
 @pytest.mark.anyio
 async def test_leave_selected_dates_and_attachment_flow():
     import base64
-    from httpx import AsyncClient, ASGITransport
+
+    from httpx import ASGITransport, AsyncClient
     from sqlalchemy import select
-    from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker, AsyncSession
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
     from app.database import get_db
     from app.models.attendance import Base, User
 
+    # Test DB
     test_engine = create_async_engine("sqlite+aiosqlite:///:memory:", echo=False)
     async with test_engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
 
     test_session_factory = async_sessionmaker(test_engine, class_=AsyncSession, expire_on_commit=False)
 
+    # DB Override
     async def override_get_db():
         async with test_session_factory() as s:
             yield s
@@ -3077,7 +2915,7 @@ async def test_leave_selected_dates_and_attachment_flow():
             sample_pdf = b"%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF"
             encoded_pdf = base64.b64encode(sample_pdf).decode("ascii")
 
-            # Non-contiguous dates (Dec 10 and Dec 12) + valid <1MB PDF attachment
+            # Date Selection
             r_ok = await client.post(
                 submit_url,
                 headers={"Authorization": f"Bearer {tok_student}"},
@@ -3099,7 +2937,6 @@ async def test_leave_selected_dates_and_attachment_flow():
             assert body["attachment_mime"] == "application/pdf"
             assert body["attachment_size"] == len(sample_pdf)
 
-            # Gap date (Dec 11) must NOT overlap non-contiguous selection; Dec 12 MUST 409
             r_gap = await client.post(
                 submit_url,
                 headers={"Authorization": f"Bearer {tok_student}"},
@@ -3114,7 +2951,7 @@ async def test_leave_selected_dates_and_attachment_flow():
             )
             assert r_clash.status_code == 409
 
-            # Attachment download authorized for student owner & same-dept HOD, blocked for peer & ECE HOD
+            # Attachment Scoping
             att_path = f"/{body['attachment_url']}"
             assert (await client.get(att_path, headers={"Authorization": f"Bearer {tok_student}"})).content == sample_pdf
             hod_dl = await client.get(att_path, headers={"Authorization": f"Bearer {tok_hod}"})
@@ -3123,7 +2960,7 @@ async def test_leave_selected_dates_and_attachment_flow():
             assert (await client.get(att_path, headers={"Authorization": f"Bearer {tok_peer}"})).status_code == 403
             assert (await client.get(att_path, headers={"Authorization": f"Bearer {tok_other}"})).status_code == 403
 
-            # Reject >= 1MB payload and invalid file signatures
+            # Payload Validation
             oversized = base64.b64encode(b"%PDF-" + b"a" * 1_000_000).decode("ascii")
             r_big = await client.post(
                 submit_url,
@@ -3153,23 +2990,24 @@ async def test_leave_selected_dates_and_attachment_flow():
         app.dependency_overrides.clear()
 
 
-# Regression: student signup uses long names ("Computer Science"), while HODs
-# may hold short codes ("CSE") or "Faculty", and DEVELOPER can test via Dev lens.
+# Verify department alias matching for HODs and developer review access on leave applications.
 @pytest.mark.anyio
 async def test_leave_hod_department_aliases_and_developer_access():
-    from httpx import AsyncClient, ASGITransport
+    from httpx import ASGITransport, AsyncClient
     from sqlalchemy import select
-    from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker, AsyncSession
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
     from app.database import get_db
     from app.models.attendance import Base, User
 
+    # Set up in-memory database and override FastAPI DB dependency.
     test_engine = create_async_engine("sqlite+aiosqlite:///:memory:", echo=False)
     async with test_engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
 
     test_session_factory = async_sessionmaker(test_engine, class_=AsyncSession, expire_on_commit=False)
 
+    # Provide test database session dependency.
     async def override_get_db():
         async with test_session_factory() as s:
             yield s
@@ -3205,7 +3043,7 @@ async def test_leave_hod_department_aliases_and_developer_access():
         assert submitted.status_code == 201, submitted.text
         app_id = submitted.json()["id"]
 
-        # ECE HOD must still see an empty queue and be blocked from reviewing CS leave
+        # Ensure ECE HOD neither sees nor reviews the Computer Science request.
         ece_queue = await client.get(
             "/api/v1/leave/applications",
             headers={"Authorization": f"Bearer {tok_hod_ece}"},
@@ -3219,7 +3057,7 @@ async def test_leave_hod_department_aliases_and_developer_access():
         )
         assert ece_review.status_code == 403
 
-        # CSE HOD sees Computer Science student's request via canonical alias
+        # Confirm CSE HOD sees the Computer Science request via alias matching.
         cse_queue = await client.get(
             "/api/v1/leave/applications",
             headers={"Authorization": f"Bearer {tok_hod_cse}"},
@@ -3228,7 +3066,7 @@ async def test_leave_hod_department_aliases_and_developer_access():
         assert len(cse_queue.json()) == 1
         assert cse_queue.json()[0]["id"] == app_id
 
-        # DEVELOPER acting as HOD can view and approve
+        # Confirm DEVELOPER can view and approve the request.
         dev_queue = await client.get(
             "/api/v1/leave/applications",
             headers={"Authorization": f"Bearer {tok_dev}"},
@@ -3244,24 +3082,24 @@ async def test_leave_hod_department_aliases_and_developer_access():
         assert approved.json()["status"] == "APPROVED"
 
 
-# HOD is a TEACHER superset: widening require_teacher must keep session
-# creation (and all other teacher powers) working for role='HOD'.
+# Verify HOD accounts retain teacher session-creation permissions.
 @pytest.mark.anyio
 async def test_hod_retains_teacher_powers():
-    from httpx import AsyncClient, ASGITransport
+    from httpx import ASGITransport, AsyncClient
     from sqlalchemy import select
-    from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker, AsyncSession
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
     from app.database import get_db
-    from app.models.attendance import Base
     from app.models.attendance import Base, User
 
+    # Set up in-memory database and override FastAPI DB dependency.
     test_engine = create_async_engine("sqlite+aiosqlite:///:memory:", echo=False)
     async with test_engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
 
     test_session_factory = async_sessionmaker(test_engine, class_=AsyncSession, expire_on_commit=False)
 
+    # Provide test database session dependency.
     async def override_get_db():
         async with test_session_factory() as s:
             yield s
@@ -3278,7 +3116,6 @@ async def test_hod_retains_teacher_powers():
             hod_row.role = "HOD"
             await s.commit()
 
-        # require_teacher accepts HOD: session creation succeeds
         s_res = await client.post(
             "/api/v1/attendance/sessions",
             headers={"Authorization": f"Bearer {tok_teacher}"},
@@ -3287,29 +3124,27 @@ async def test_hod_retains_teacher_powers():
         assert s_res.status_code == 201, s_res.text
 
 
-# Leave feature (chunk 2): the finalize overlay. Enrolled students whose
-# APPROVED leave covers the session date are marked LEAVE instead of ABSENT
-# (or given a LEAVE row when they never produced one). Presence beats leave:
-# VERIFIED verdicts stay VERIFIED even with approved leave. Students without
-# approved leave get nothing.
+# Verify legacy finalize applies approved leave over absent or missing rows while keeping verified rows.
 @pytest.mark.anyio
 async def test_leave_overlay_marks_leave_in_legacy_finalize():
     from datetime import datetime, timezone
-    from httpx import AsyncClient, ASGITransport
+
+    from httpx import ASGITransport, AsyncClient
     from sqlalchemy import select
-    from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker, AsyncSession
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
     from app.database import get_db
-    from app.models.attendance import Base
     from app.models.attendance import Base, User
     from app.routers.attendance import derive_short_device_key
 
+    # Set up in-memory database and override FastAPI DB dependency.
     test_engine = create_async_engine("sqlite+aiosqlite:///:memory:", echo=False)
     async with test_engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
 
     test_session_factory = async_sessionmaker(test_engine, class_=AsyncSession, expire_on_commit=False)
 
+    # Provide test database session dependency.
     async def override_get_db():
         async with test_session_factory() as s:
             yield s
@@ -3330,7 +3165,6 @@ async def test_leave_overlay_marks_leave_in_legacy_finalize():
             hod_row.role = "HOD"
             await s.commit()
 
-        # Class runs today; every leave below covers today's date
         today = datetime.now(timezone.utc).date().isoformat()
 
         s_res = await client.post(
@@ -3346,7 +3180,7 @@ async def test_leave_overlay_marks_leave_in_legacy_finalize():
         assert s_res.status_code == 201, s_res.text
         session_id = s_res.json()["id"]
 
-        # C and D are a mutual pair (both should end VERIFIED despite leave)
+        # Submit mutual check-ins for C and D.
         submit_url = f"/api/v1/attendance/sessions/{session_id}/submit-neighbors"
         r_c = await client.post(
             submit_url,
@@ -3361,9 +3195,8 @@ async def test_leave_overlay_marks_leave_in_legacy_finalize():
         )
         assert r_d.status_code == 200, r_d.text
 
-        # Leaves: A (silent), B (will arrive as an ABSENT payload row),
-        # C and D (present pair — proves presence beats leave)
-        for tok, email, roll in [(tok_a, "overlay.a@univ.edu", "22B6601"), (tok_b, "overlay.b@univ.edu", "22B6602"), (tok_c, "overlay.c@univ.edu", "22B6603"), (tok_d, "overlay.d@univ.edu", "22B6604")]:
+        # Submit and approve leave applications for A, B, C, and D.
+        for tok, roll in [(tok_a, "22B6601"), (tok_b, "22B6602"), (tok_c, "22B6603"), (tok_d, "22B6604")]:
             r = await client.post(
                 "/api/v1/leave/applications",
                 headers={"Authorization": f"Bearer {tok}"},
@@ -3377,7 +3210,7 @@ async def test_leave_overlay_marks_leave_in_legacy_finalize():
                 row.reviewed_by = hod_row.id if hod_row else None
             await s.commit()
 
-        # Teacher's payload marks B ABSENT (by device key)
+        # Finalize with B marked ABSENT and verify LEAVE, VERIFIED, and ABSENT verdicts.
         k_b = derive_short_device_key("22B6602")
         fin = await client.post(
             f"/api/v1/attendance/sessions/{session_id}/finalize",
@@ -3397,38 +3230,37 @@ async def test_leave_overlay_marks_leave_in_legacy_finalize():
         )
         assert fin.status_code == 200, fin.text
         fin_data = fin.json()
-        assert fin_data["total_verified"] == 2  # C and D only
+        assert fin_data["total_verified"] == 2
         record_map = {r["ble_device_id"]: r for r in fin_data["records"]}
         assert record_map[derive_short_device_key("22B6601")]["status"] == "LEAVE"
-        assert record_map[k_b]["status"] == "LEAVE"  # ABSENT rewritten
+        assert record_map[k_b]["status"] == "LEAVE"
         assert record_map[derive_short_device_key("22B6603")]["status"] == "VERIFIED"
         assert record_map[derive_short_device_key("22B6604")]["status"] == "VERIFIED"
-        # E had no approved leave — absent backfill creates an ABSENT row
         assert record_map[derive_short_device_key("22B6605")]["status"] == "ABSENT"
-        # LEAVE rows self-explain
         assert "Approved leave" in record_map[k_b]["remarks"]
 
 
-# Same overlay through the audit-and-finalize path: a fully silent class where
-# one student has approved leave gets exactly one LEAVE row and nothing else.
+# Verify audit-and-finalize marks students with approved leave as LEAVE and others as ABSENT.
 @pytest.mark.anyio
 async def test_leave_overlay_in_audit_finalize():
     from datetime import datetime, timezone
-    from httpx import AsyncClient, ASGITransport
+
+    from httpx import ASGITransport, AsyncClient
     from sqlalchemy import select
-    from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker, AsyncSession
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
     from app.database import get_db
-    from app.models.attendance import Base
     from app.models.attendance import Base, User
     from app.routers.attendance import derive_short_device_key
 
+    # Set up in-memory database and override FastAPI DB dependency.
     test_engine = create_async_engine("sqlite+aiosqlite:///:memory:", echo=False)
     async with test_engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
 
     test_session_factory = async_sessionmaker(test_engine, class_=AsyncSession, expire_on_commit=False)
 
+    # Provide test database session dependency.
     async def override_get_db():
         async with test_session_factory() as s:
             yield s
@@ -3485,35 +3317,32 @@ async def test_leave_overlay_in_audit_finalize():
         record_map = {r["ble_device_id"]: r for r in fin_data["records"]}
         assert record_map[derive_short_device_key("22B6701")]["status"] == "LEAVE"
         assert record_map[derive_short_device_key("22B6701")]["verification_method"] == "LEAVE_APPROVAL"
-        # Other silent student gets ABSENT via backfill (no approved leave)
         assert record_map[derive_short_device_key("22B6702")]["status"] == "ABSENT"
 
 
+# Return the LeaveApplication ORM model class.
 def _leave_model():
     from app.models.attendance import LeaveApplication
     return LeaveApplication
 
 
-# Bug bounty round 2 fixes — regression tests.
-
-
-# Fix: LeaveApplication.department must hold any value User.department (String(100))
-# accepts; the old String(50) column 500'd the leave submit for long departments.
+# Verify leave application accepts department names up to 100 characters.
 @pytest.mark.anyio
 async def test_leave_department_accepts_100_chars():
-    from httpx import AsyncClient, ASGITransport
-    from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker, AsyncSession
+    from httpx import ASGITransport, AsyncClient
+    from sqlalchemy import select
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
     from app.database import get_db
-    from app.models.attendance import Base
     from app.models.attendance import Base, EmailOTP
-    from sqlalchemy import select
 
+    # Set up in-memory database and override FastAPI DB dependency.
     test_engine = create_async_engine("sqlite+aiosqlite:///:memory:", echo=False)
     async with test_engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
     test_session_factory = async_sessionmaker(test_engine, class_=AsyncSession, expire_on_commit=False)
 
+    # Provide test database session dependency.
     async def override_get_db():
         async with test_session_factory() as s:
             yield s
@@ -3522,7 +3351,7 @@ async def test_leave_department_accepts_100_chars():
 
     transport = ASGITransport(app=app)
     long_dept = "OFFICE-ELECTRONICS-AND-COMMUNICATION-ENGINEERING-SECTION-B-2026-CAMPUS-2"
-    assert len(long_dept) == 72  # beyond the old 50-char column, within 100
+    assert len(long_dept) == 72
 
     async with AsyncClient(transport=transport, base_url="http://test") as client:
         email = "longdept.stud@univ.edu"
@@ -3553,16 +3382,15 @@ async def test_leave_department_accepts_100_chars():
         assert r.json()["department"] == long_dept
 
 
-# Fix: the ORM model now declares the leave check constraints so a fresh
-# create_all database (which runs BEFORE POSTGRES_SCHEMA_SYNC_BLOCK) enforces
-# the same guards the sync block's CREATE TABLE installs.
+# Verify ORM table creation enforces date-range and status check constraints on leave_applications.
 @pytest.mark.anyio
 async def test_fresh_createall_enforces_leave_constraints():
-    import pytest as _pytest
     from datetime import date
+
+    import pytest as _pytest
     from sqlalchemy import select
     from sqlalchemy.exc import IntegrityError
-    from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker, AsyncSession
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
     from app.models.attendance import Base, LeaveApplication, User
 
@@ -3584,21 +3412,21 @@ async def test_fresh_createall_enforces_leave_constraints():
             from_date=date(2026, 11, 13), to_date=date(2026, 11, 14), reason="Guard test",
         )
 
-        # Backwards range must be rejected by the table CHECK
+        # Reject reversed date range at database constraint level.
         with _pytest.raises(IntegrityError):
             bad = LeaveApplication(**{**base, "from_date": date(2026, 11, 14), "to_date": date(2026, 11, 13)})
             s.add(bad)
             await s.commit()
         await s.rollback()
 
-        # Unknown status must be rejected by the table CHECK
+        # Reject unsupported status at database constraint level.
         with _pytest.raises(IntegrityError):
             bad_status = LeaveApplication(**{**base, "status": "MAYBE"})
             s.add(bad_status)
             await s.commit()
         await s.rollback()
 
-        # A well-formed row still inserts
+        # Insert valid leave application row.
         ok = LeaveApplication(**base)
         s.add(ok)
         await s.commit()
@@ -3606,26 +3434,26 @@ async def test_fresh_createall_enforces_leave_constraints():
         assert len(rows) == 1 and rows[0].status == "PENDING"
 
 
-# Fix: leave overlay must match the IST calendar day. A session starting
-# 18:30 UTC is already the NEXT day in IST; leave approved for that local
-# day must produce a LEAVE row even though the UTC date differs.
+# Verify leave overlay evaluates session dates against the IST calendar day.
 @pytest.mark.anyio
 async def test_leave_overlay_matches_ist_calendar_day():
     import uuid as _uuid
     from datetime import datetime, timezone
-    from httpx import AsyncClient, ASGITransport
+
+    from httpx import ASGITransport, AsyncClient
     from sqlalchemy import select
-    from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker, AsyncSession
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
     from app.database import get_db
-    from app.models.attendance import Base
     from app.models.attendance import AttendanceSession, Base
 
+    # Set up in-memory database and override FastAPI DB dependency.
     test_engine = create_async_engine("sqlite+aiosqlite:///:memory:", echo=False)
     async with test_engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
     test_session_factory = async_sessionmaker(test_engine, class_=AsyncSession, expire_on_commit=False)
 
+    # Provide test database session dependency.
     async def override_get_db():
         async with test_session_factory() as s:
             yield s
@@ -3650,13 +3478,13 @@ async def test_leave_overlay_matches_ist_calendar_day():
         assert s_res.status_code == 201, s_res.text
         session_id = s_res.json()["id"]
 
-        # 2026-11-13 18:30 UTC == 2026-11-14 00:00 IST
+        # Set session start to 18:30 UTC (00:00 IST on the next date).
         async with test_session_factory() as s:
             sess = (await s.execute(select(AttendanceSession).where(AttendanceSession.id == _uuid.UUID(session_id)))).scalars().first()
             sess.started_at = datetime(2026, 11, 13, 18, 30, tzinfo=timezone.utc)
             await s.commit()
 
-        # Leave approved ONLY for the IST calendar day (2026-11-14)
+        # Approve leave for the IST date and verify LEAVE status is assigned.
         r = await client.post(
             "/api/v1/leave/applications",
             headers={"Authorization": f"Bearer {tok_a}"},
@@ -3681,29 +3509,28 @@ async def test_leave_overlay_matches_ist_calendar_day():
         assert records[0]["verification_method"] == "LEAVE_APPROVAL"
 
 
-# Fix: when student B's face matches student A's earlier registration, ONLY B
-# is flagged. A must NOT receive a DUPLICATE_FACE_PROXY row (innocent student,
-# and that row was always created with student_id=None — the null-student-id
-# record the teacher dashboard showed).
+# Verify duplicate face submission flags only the duplicating submitter with a valid student_id.
 @pytest.mark.anyio
 async def test_duplicate_face_does_not_vandalize_matched_student():
     import base64
     import io
+
+    from httpx import ASGITransport, AsyncClient
     from PIL import Image
-    from httpx import AsyncClient, ASGITransport
     from sqlalchemy import select
-    from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker, AsyncSession
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
     from app.database import get_db
-    from app.models.attendance import Base
-    from app.models.attendance import AttendanceRecord, AttendanceSession, Base
+    from app.models.attendance import AttendanceRecord, AttendanceSession, Base, User
     from app.routers.attendance import derive_short_device_key
 
+    # Set up in-memory database and override FastAPI DB dependency.
     test_engine = create_async_engine("sqlite+aiosqlite:///:memory:", echo=False)
     async with test_engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
     test_session_factory = async_sessionmaker(test_engine, class_=AsyncSession, expire_on_commit=False)
 
+    # Provide test database session dependency.
     async def override_get_db():
         async with test_session_factory() as s:
             yield s
@@ -3738,6 +3565,7 @@ async def test_duplicate_face_does_not_vandalize_matched_student():
         )
         assert res_b.status_code == 403, res_b.text
 
+        # Confirm only the duplicate submitter gets a DUPLICATE_FACE_PROXY record.
         async with test_session_factory() as s:
             sess_row = (await s.execute(
                 select(AttendanceSession).where(AttendanceSession.session_token == "AUTO-101")
@@ -3745,10 +3573,6 @@ async def test_duplicate_face_does_not_vandalize_matched_student():
             rows = (await s.execute(
                 select(AttendanceRecord).where(AttendanceRecord.session_id == sess_row.id)
             )).scalars().all()
-
-        # Resolve both battery students' device keys from their accounts
-        from app.models.attendance import User
-        async with test_session_factory() as s:
             users = (await s.execute(select(User))).scalars().all()
             key_by_roll = {u.roll_number: derive_short_device_key(u.roll_number) for u in users}
             dup_rows = [r for r in rows if r.status == "DUPLICATE_FACE_PROXY"]
@@ -3756,18 +3580,13 @@ async def test_duplicate_face_does_not_vandalize_matched_student():
         assert len(dup_rows) == 1, f"expected only the submitter flagged, got {[(r.ble_device_id, r.status) for r in rows]}"
         assert dup_rows[0].ble_device_id in key_by_roll.values()
         assert dup_rows[0].student_id is not None
-        # The matched (innocent) student has no row at all — their clean
-        # submission stays staged for the finalize audit.
         for r in rows:
             if r.status == "DUPLICATE_FACE_PROXY":
                 continue
             assert r.status != "DUPLICATE_FACE_PROXY"
 
 
-# Regression (audit integrity): derive_short_device_key_local must hash the
-# SAME canonical string (strip().upper()) as the router's
-# derive_short_device_key, else backfill/bind/leave-overlay keys drift from
-# check-in keys for lowercase/whitespace rolls.
+# Verify local and router device-key derivation produce identical keys across casing and whitespace.
 def test_device_key_derivation_parity_local_vs_router():
     from app.routers.attendance import derive_short_device_key
     from app.services.session_audit import derive_short_device_key_local

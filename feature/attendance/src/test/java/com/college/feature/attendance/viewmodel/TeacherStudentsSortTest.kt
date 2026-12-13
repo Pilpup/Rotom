@@ -1,3 +1,5 @@
+// Teacher Roster
+
 package com.college.feature.attendance.viewmodel
 
 import com.college.feature.attendance.formatSavedListSubtitle
@@ -10,8 +12,10 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
+// Roster Suite
 class TeacherStudentsSortTest {
 
+    // Test Fixture
     private fun student(
         id: String,
         name: String,
@@ -26,6 +30,7 @@ class TeacherStudentsSortTest {
         attendancePercentage = pct
     )
 
+    // Sample Data
     private val sampleStudents = listOf(
         student("s1", "Zara", "CS10", "B10", 85.0),
         student("s2", "Aarav", "CS2", "B02", 95.0),
@@ -34,30 +39,35 @@ class TeacherStudentsSortTest {
         student("s5", "bina", "CS3", "B03", 95.0)
     )
 
+    // Roll Sort
     @Test
     fun rollAsc_ordersNumericallyByRollOrFallbackBleId() {
         val sorted = sortTeacherStudents(sampleStudents, TeacherStudentSortOption.ROLL_ASC)
         assertEquals(listOf("s3", "s2", "s5", "s4", "s1"), sorted.map { it.studentId })
     }
 
+    // Attendance Descending
     @Test
     fun attendanceDesc_placesHighestFirstAndNullsLastWithRollTieBreak() {
         val sorted = sortTeacherStudents(sampleStudents, TeacherStudentSortOption.ATTENDANCE_DESC)
         assertEquals(listOf("s2", "s5", "s1", "s4", "s3"), sorted.map { it.studentId })
     }
 
+    // Attendance Ascending
     @Test
     fun attendanceAsc_placesLowestFirstAndNullsLast() {
         val sorted = sortTeacherStudents(sampleStudents, TeacherStudentSortOption.ATTENDANCE_ASC)
         assertEquals(listOf("s4", "s1", "s2", "s5", "s3"), sorted.map { it.studentId })
     }
 
+    // Name Sort
     @Test
     fun nameAsc_ordersCaseInsensitivelyWithRollTieBreak() {
         val sorted = sortTeacherStudents(sampleStudents, TeacherStudentSortOption.NAME_ASC)
         assertEquals(listOf("s2", "s5", "s4", "s3", "s1"), sorted.map { it.studentId })
     }
 
+    // Heading Format
     @Test
     fun classHeading_formatsShortBranchWithMiddleDotAndSemester() {
         assertEquals("CSE", shortBranchLabel("Computer Science & Engineering"))
@@ -81,6 +91,7 @@ class TeacherStudentsSortTest {
         assertEquals("B-Tech · CSE · Sem 3", formatSavedListSubtitle(previewItem))
     }
 
+    // List Serialization — ensures legacy payloads missing checked/marked ID arrays decode without nulls
     @Test
     fun savedListsSerialization_roundTripsAndTogglesTicksSafely() {
         val lists = listOf(
@@ -120,7 +131,6 @@ class TeacherStudentsSortTest {
         assertTrue(toggledUnmarked.checkedIdSet().isEmpty())
         assertTrue(toggledUnmarked.markedIdSet().isEmpty())
 
-        // Legacy JSON missing checked_student_ids / marked_student_ids must deserialize without nulls
         val legacyJson = """[{"id":"3","name":"Legacy","program":"B-Tech","department":"CSE","semester":"Semester 3"}]"""
         val legacyDecoded = decodeSavedStudentLists(legacyJson)
         assertEquals(1, legacyDecoded.size)
@@ -131,6 +141,7 @@ class TeacherStudentsSortTest {
         assertTrue(decodeSavedStudentLists("not-json").isEmpty())
     }
 
+    // Combined Columns
     @Test
     fun combineSavedLists_preservesBothColumnsAndTogglesIndependently() {
         val list1 = SavedStudentList(
@@ -170,7 +181,6 @@ class TeacherStudentsSortTest {
         assertEquals(ChecklistMarkState.UNMARKED, cols[1].stateFor("s1"))
         assertEquals(ChecklistMarkState.TICKED, cols[1].stateFor("s2"))
 
-        // Toggling one column does not mutate the other column
         val updated = toggleSavedListColumnTick(combined, cols[1].id, "s1")
         val updatedCols = updated.effectiveColumns()
         assertEquals(ChecklistMarkState.TICKED, updatedCols[0].stateFor("s1"))
@@ -180,6 +190,7 @@ class TeacherStudentsSortTest {
         assertEquals(listOf(updated), roundTripped)
     }
 
+    // List CSV
     @Test
     fun savedListCsvExporter_exportsSingleAndCombinedListsAccurately() {
         val roster = listOf(
@@ -224,7 +235,6 @@ class TeacherStudentsSortTest {
         assertTrue(combinedCsv.contains("CS2,\"Aarav, Jr.\",Ticked,Unmarked"))
         assertTrue(combinedCsv.contains("CS10,Zara,Unmarked,Ticked"))
         assertTrue(combinedCsv.contains("CS5,Mohan,Marked,Ticked"))
-        // Highest attendance % first under ATTENDANCE_DESC
         assertTrue(combinedCsv.indexOf("CS2") < combinedCsv.indexOf("CS10"))
         assertTrue(combinedCsv.indexOf("CS10") < combinedCsv.indexOf("CS5"))
     }

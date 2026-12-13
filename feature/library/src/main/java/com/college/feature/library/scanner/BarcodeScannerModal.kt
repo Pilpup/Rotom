@@ -64,7 +64,7 @@ import com.google.mlkit.vision.common.InputImage
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
-// Camera and barcode scanner modal supporting ISBN detection and manual entry
+// Barcode Scanner
 @OptIn(ExperimentalGetImage::class)
 @Composable
 fun BarcodeScannerModal(
@@ -117,7 +117,7 @@ fun BarcodeScannerModal(
                     .padding(20.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                // Header
+                // Modal Header
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -151,7 +151,7 @@ fun BarcodeScannerModal(
 
                 Spacer(modifier = Modifier.height(14.dp))
 
-                // Camera Viewport or Permission Notice
+                // Camera Viewport
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -167,7 +167,7 @@ fun BarcodeScannerModal(
                         var activeScanner by remember { mutableStateOf<com.google.mlkit.vision.barcode.BarcodeScanner?>(null) }
                         var disposed by remember { mutableStateOf(false) }
 
-                        // Release camera bindings and scanner on dialog dismiss
+                        // Camera Cleanup
                         DisposableEffect(Unit) {
                             onDispose {
                                 disposed = true
@@ -186,11 +186,7 @@ fun BarcodeScannerModal(
                                 val cameraProviderFuture = ProcessCameraProvider.getInstance(ctx)
 
                                 cameraProviderFuture.addListener({
-                                    // Dialog dismissed before the provider future
-                                    // completed: the dispose block already ran
-                                    // (with null refs), so binding here would leak
-                                    // the camera + MLKit scanner and run the
-                                    // analyzer on the shut-down executor.
+                                    // Lifecycle Guard — abort bind if dismissed before future completed to avoid leaking camera/scanner
                                     if (disposed) return@addListener
                                     val cameraProvider = cameraProviderFuture.get()
                                     activeCameraProvider = cameraProvider
@@ -263,7 +259,7 @@ fun BarcodeScannerModal(
                             modifier = Modifier.fillMaxSize()
                         )
 
-                        // Reticle Target Box Overlay
+                        // Target Reticle
                         Box(
                             modifier = Modifier
                                 .size(240.dp, 140.dp)
@@ -301,7 +297,7 @@ fun BarcodeScannerModal(
 
                 Spacer(modifier = Modifier.height(12.dp))
 
-                // Manual ISBN Fallback
+                // Manual Entry
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),

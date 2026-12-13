@@ -1,44 +1,31 @@
-"""Comprehensive Before (v3.1) vs After (v4.1) RF & Graph Stress Suite.
-
-Calibrated to real-world hardware measurements and domain rules:
-- Phones are ALWAYS held in hand playing the Chimp Game (never in bags).
-- Outside cheater clusters never exceed 3-4 students (plus remote Telegram relay).
-- Covers real-world ADVERTISE_TX_POWER_LOW range (~1.2m-2.0m at -86 dBm) as well as
-  medium/long indoor ranges (3.0m-6.5m) and extreme RSSI fluctuation regimes:
-    1. Realistic 1.2m, 1.5m, 1.8m, 2.0m short-range @ -86 dBm
-    2. Bimodal hardware (budget -4.5 dB vs flagship +3.5 dB radios)
-    3. Crowded 70-phone BLE channel contention (30% random packet drops)
-    4. Heavy indoor multipath fading (sigma = 6.0 dB)
-    5. Asymmetric hand-grip / posture jitter (0-3 dB per-link one-sided loss)
-    6. Sparse / scattered half-empty classroom (25-38 students in 70-seat room)
-    7. Wide-aisle split classroom (2.0-2.5m aisles separating Left/Center/Right)
-    8. Partial scan throttle / late-start phones (20% of phones drop 50% of scans)
-    9. Asymmetric deaf/mute radios (15% -6 dB TX, 15% -6 dB RX)
-   10. Small labs (5-14 students) under 1.5m short-range RF & 4-window clusters
-   11. Tiny sessions (2, 3, 4 students) & 120-student large lecture hall latency
-"""
+# RF Benchmark
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 import math
 import random
 import time
-from dataclasses import dataclass
 from typing import Callable
 
 from app.services.graph_engine import audit_classroom_mesh
 
+
+# Audit v3
 def audit_v3(reports):
     return audit_classroom_mesh(reports, engine_version="3.1")
 
+
+# Audit v4
 def audit_v4(reports):
     return audit_classroom_mesh(reports, engine_version="4.2")
 
 
+# Scenario Config
 @dataclass
 class RFScenario:
     name: str
-    tx_ref_1m: float = -79.1          # -79.1 -> ~1.8m range @ -86 dBm (n=2.7)
+    tx_ref_1m: float = -79.1
     path_loss_exp: float = 2.7
     rssi_cutoff: float = -86.0
     sigma_fading: float = 4.0
@@ -46,7 +33,7 @@ class RFScenario:
     aisle_range: tuple[float, float] = (1.6, 2.0)
     seat_count_range: tuple[int, int] | None = None
     bimodal_hw: bool = False
-    hand_jitter_max: float = 1.5      # in-hand orientation jitter (never bag attenuation)
+    hand_jitter_max: float = 1.5
     throttle_frac: float = 0.0
     deaf_mute_frac: float = 0.0
     n_rows: int = 10
@@ -55,8 +42,11 @@ class RFScenario:
     trials: int = 150
 
 
+# Session Builder
 def _build_session(sc: RFScenario, seed: int):
     rng = random.Random(seed)
+
+    # Room Layout
     aisle1_w = rng.uniform(*sc.aisle_range)
     aisle2_w = rng.uniform(*sc.aisle_range)
     row_spacing = rng.uniform(1.1, 1.25)
@@ -96,7 +86,8 @@ def _build_session(sc: RFScenario, seed: int):
     in_ids: set[str] = set()
     sp_ids: set[str] = set()
 
-    for idx, (r, c, x, y) in enumerate(occupied, 1):
+    # Student Profiles
+    for idx, (_, _, x, y) in enumerate(occupied, 1):
         sid = f"ST{idx:03d}"
         pos[sid] = (x, y)
         in_ids.add(sid)
@@ -129,10 +120,12 @@ def _build_session(sc: RFScenario, seed: int):
             "ltype": "seat",
         }
 
+    # Offline Students
     n_off = rng.randint(2, max(3, len(in_ids) // 12))
     for sid in rng.sample(sorted(in_ids), min(n_off, max(0, len(in_ids) - 4))):
         prof[sid]["is_offline"] = True
 
+    # Spoofer Placement
     sp_cfgs = [
         ("SP_WIN_1", -1.5, rng.uniform(3.0, 6.0), "window_cluster", 10.0),
         ("SP_WIN_2", -1.8, rng.uniform(3.5, 6.5), "window_cluster", 10.0),
@@ -166,6 +159,7 @@ def _build_session(sc: RFScenario, seed: int):
             "ltype": ltype,
         }
 
+    # Neighbor Scanning
     all_ids = list(pos)
     reports: dict[str, list[str]] = {}
     for obs in all_ids:
@@ -183,7 +177,6 @@ def _build_session(sc: RFScenario, seed: int):
             d = max(0.1, math.hypot(xa - xb, ya - yb))
             rssi = sc.tx_ref_1m - 10.0 * sc.path_loss_exp * math.log10(d)
             rssi += prof[tgt]["tx_bias"] + prof[obs]["rx_bias"]
-            # Minor one-sided in-hand posture jitter (phones are held out playing game)
             rssi -= rng.uniform(0.0, prof[obs]["hand_jitter"])
             if prof[tgt]["is_spoofer"] != prof[obs]["is_spoofer"]:
                 sp_prof = prof[tgt] if prof[tgt]["is_spoofer"] else prof[obs]
@@ -197,6 +190,7 @@ def _build_session(sc: RFScenario, seed: int):
         obs_p.sort(key=lambda x: x[1], reverse=True)
         reports[obs] = [p[0] for p in obs_p[:64]]
 
+    # Relay Attack — injects real online student IDs to simulate off-site list sharing
     if sc.include_relay:
         online_cls = [c for c in in_ids if not prof[c]["is_offline"]]
         forged = rng.sample(online_cls, min(25, len(online_cls)))
@@ -210,6 +204,7 @@ def _build_session(sc: RFScenario, seed: int):
     return reports, prof, in_ids, sp_ids
 
 
+# Scenario Runner
 def _run_scenario(sc: RFScenario, audit_fn: Callable):
     on_ver = on_tot = sp_br = sp_tot = 0
     total_ms = 0.0
@@ -239,12 +234,14 @@ def _run_scenario(sc: RFScenario, audit_fn: Callable):
     }
 
 
+# Small Lab
 def run_small_lab_15m(trials_per_size: int = 100):
-    """Test small labs (5-14 students) at realistic 1.5m (-81.2 dBm @1m) range."""
     rng = random.Random(9100)
     print("\n==================================================================================")
     print("SMALL LAB SUITE @ REALISTIC 1.5m RANGE (-86 dBm cutoff, tx_1m=-81.2, 4 spoofers)")
     print("==================================================================================")
+
+    # Lab Geometry
     lab_seats = [
         (2.0, 2.0), (2.8, 2.0), (3.6, 2.0), (4.4, 2.0),
         (2.0, 3.2), (2.8, 3.2), (3.6, 3.2), (4.4, 3.2),
@@ -259,6 +256,8 @@ def run_small_lab_15m(trials_per_size: int = 100):
     ]
     print("Size | BEFORE Honest | AFTER Honest | BEFORE Breach | AFTER Breach")
     print("------------------------------------------------------------------")
+
+    # Size Sweep
     for sz in (5, 6, 8, 10, 12, 14):
         b_v = a_v = o_t = b_br = a_br = s_t = 0
         for _ in range(trials_per_size):
@@ -309,8 +308,8 @@ def run_small_lab_15m(trials_per_size: int = 100):
         )
 
 
+# Tiny Topologies
 def run_tiny_sessions_check():
-    """Verify N=1,2,3,4 tiny session sanity (two-phone honest test + 3-4 student lab)."""
     cases = [
         ("N=1 lone", {"A": []}, {"A": "UNVERIFIED"}),
         ("N=2 mutual (2-phone test)", {"A": ["B"], "B": ["A"]}, {"A": "VERIFIED", "B": "VERIFIED"}),
@@ -328,7 +327,9 @@ def run_tiny_sessions_check():
         print(f"  {name:26}: v3.1_ok={o3 == expected} | v4_ok={o4 == expected}")
 
 
+# Suite Runner
 def main():
+    # Scenario Matrix
     scenarios = [
         RFScenario("01. Realistic 1.2m range (-83.8 dBm@1m)", tx_ref_1m=-83.8, trials=120),
         RFScenario("02. Realistic 1.5m range (-81.2 dBm@1m)", tx_ref_1m=-81.2, trials=120),
@@ -346,6 +347,7 @@ def main():
         RFScenario("14. Dense Auditorium (120 students, 17 rows) @ 3.5m", tx_ref_1m=-71.5, n_rows=17, trials=60),
     ]
 
+    # Version Comparison
     print("========================================================================================================")
     print("COMPREHENSIVE REAL-WORLD RF & FLUCTUATION BENCHMARK: BEFORE (v3.1) vs AFTER (v4.1)")
     print("Constraints: phones held in hands (no bags), max outside cheater cluster = 3-4 (+ Telegram relay)")
@@ -360,9 +362,11 @@ def main():
             f"{b['breach_pct']:8.2f}% | {a['breach_pct']:8.2f}% | {b['avg_ms']:4.2f}/{a['avg_ms']:4.2f}"
         )
 
+    # Auxiliary Suites
     run_small_lab_15m(trials_per_size=100)
     run_tiny_sessions_check()
 
 
+# CLI Entrypoint
 if __name__ == "__main__":
     main()

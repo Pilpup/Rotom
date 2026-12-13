@@ -1,24 +1,4 @@
-"""Graph engine v4.2 candidate - Optimized & hardened Spatial-Mesh + Modularity Core-Cut engine.
-
-Refinements over v4.1:
-1. Performance & memory:
-   - Eliminated redundant `sets` allocation (reuses `idx` dict) and dead `small_sz <= 4` branch.
-   - Deferred O(N^2) dense matrix allocation strictly inside `if is_dense:` so short-range
-     spatial grids and tiny N<=4 sessions run in pure O(N*D) bitmasks with zero matrix allocs.
-   - Switched dense similarity math to float32 + in-place ops and pruned featherweight
-     1-way tail edges (< 0.18) from Louvain backbone (keeping full edges for federation,
-     conductance, and node verification), cutting N=75..120 runtime ~2x.
-2. Accuracy & security:
-   - Fixed `_cut_small_outside_clique_bridges` edge-count unit bug and expanded candidate
-     neighborhoods over `adj` (handles 3-4 window cliques missing a mutual edge under
-     heavy multipath fading) using sparse conductance (`int_edges2 >= 2 * cut_edges` and
-     `cut_targets <= 3`).
-   - Smart external-clique check in dense rescue: honest split corner students with
-     `in_c >= 4` and `in_w > ext_w` are no longer blocked by `outside_clique`.
-   - In sparse small labs (N <= 16), accepts directed 2-core cycles (`edges2 >= 2 * len`
-     with `in_deg >= 1` for every member) even when 1-way RF drops break mutual pairs.
-   - Guarded `pair_direct` against `held_idx` when `SUBMIT_LIST_MIN > 0`.
-"""
+# Mesh Engine v4
 
 from __future__ import annotations
 
@@ -27,6 +7,7 @@ from math import ceil
 
 import numpy as np
 
+# Mesh Constants — rank weights decay by scan position so closer RSSI peers carry more weight
 FULL_LIST_CAP = 64
 SUBMIT_LIST_MIN = 0
 FED_ABS_MIN = 4
@@ -38,17 +19,7 @@ UNVERIFIED = "UNVERIFIED"
 _RANK_WEIGHTS: tuple[float, ...] = tuple(1.0 / (1.0 + r / 6.0) for r in range(FULL_LIST_CAP))
 
 
-def _sanitize(raw_lists: dict[str, list[str]]) -> dict[str, list[str]]:
-    out: dict[str, list[str]] = {}
-    for u, claimed in raw_lists.items():
-        seen: dict[str, None] = {}
-        for peer in claimed:
-            if peer != u:
-                seen[peer] = None
-        out[u] = list(seen)[:FULL_LIST_CAP]
-    return out
-
-
+# Result Row
 def _row(device_id, status, method, affinity, bridge, claimed, mutuals, remarks):
     return {
         "ble_device_id": device_id,
@@ -62,12 +33,12 @@ def _row(device_id, status, method, affinity, bridge, claimed, mutuals, remarks)
     }
 
 
+# Clique Pruning — severs sparse bridges from tiny cliques so colluding groups cannot anchor
 def _cut_small_outside_clique_bridges(
     adj: list[int],
     mut_mask: list[int],
     n: int,
 ) -> list[int]:
-    """Prune sparse 1-3 edge bridges attaching a tight 2..4 outside clique to a >= 5 room."""
     seen = [False] * n
     adj = list(adj)
     for s in range(n):
@@ -91,6 +62,7 @@ def _cut_small_outside_clique_bridges(
         if comp_len < 8:
             continue
 
+        # Candidate Cliques
         for seed in comp:
             nbr_m = mut_mask[seed] & adj[seed]
             cand = [seed]
@@ -107,7 +79,7 @@ def _cut_small_outside_clique_bridges(
             for u in cand:
                 cand_m |= 1 << u
 
-            # 2x internal mutual edges (each undirected mutual edge contributes 2)
+            # Edge Cut
             int_mut2 = sum((mut_mask[u] & cand_m).bit_count() for u in cand)
             if k == 2:
                 if int_mut2 < 2:
@@ -142,6 +114,7 @@ def _cut_small_outside_clique_bridges(
     return adj
 
 
+# Mesh Audit
 def audit_classroom_mesh_v4(
     reports: dict[str, list[str]],
     *,
@@ -163,6 +136,7 @@ def audit_classroom_mesh_v4(
     in_mask = [0] * n
     witness_map: dict[str, list[str]] = {}
 
+    # Bitmask Encoding
     for i, u in enumerate(nodes):
         m = 0
         act: list[int] = []
@@ -203,7 +177,7 @@ def audit_classroom_mesh_v4(
     for h in held_idx:
         held_mask |= 1 << h
 
-    # Rule 8: two-submitter session (two-phone honest test).
+    # Session Guards
     pair_direct = n == 2 and not held_idx and bool(mut_mask[0] & 2)
 
     oversubscribed = (
@@ -226,7 +200,7 @@ def audit_classroom_mesh_v4(
     max_room_size = 0
 
     if n >= 3 and not pair_direct:
-        # Count density over reporting/reciprocal nodes (excluding empty [] noise nodes)
+        # Mode Selection — routes between dense matrix clustering and sparse bitmasks by 75th-percentile degree
         uni_degs = sorted(
             uni_mask[i].bit_count()
             for i in range(n)
@@ -240,7 +214,7 @@ def audit_classroom_mesh_v4(
         )
 
         if is_dense:
-            # === DENSE REGIME (float32 vectorized similarity + backbone Louvain + conductance) ===
+            # Dense Clustering
             rows_r: list[int] = []
             cols_r: list[int] = []
             vals_r: list[float] = []
@@ -272,7 +246,7 @@ def audit_classroom_mesh_v4(
                 1.0,
             ).astype(np.float32)
 
-            # Incoming-only co-citation (relays cannot fabricate incoming claims); M <= A.T everywhere.
+            # Jaccard Weights — scales edge strength by co-citation and dampens one-way scan spam
             U_jacc = A.T.copy()
             np.fill_diagonal(U_jacc, active_vec)
             inter = U_jacc @ U_jacc.T
@@ -287,10 +261,7 @@ def audit_classroom_mesh_v4(
             W *= (0.15 + 1.70 * jacc) * U
             np.fill_diagonal(W, 0.0)
 
-            # Prune featherweight 1-way tail edges (< 0.16) on N > 16 for 2x faster Louvain
-            # while keeping full W_full for conductance merge if needed (W_full == W on M + >=0.16).
-            # Build fast Louvain backbone (mutuals + strong 1-way >= 0.18) for 2x faster
-            # clustering, while preserving full W for exact conductance absorption.
+            # Louvain Modularity
             W_louv = np.where((M > 0.0) | (W >= 0.18), W, 0.0) if n > 16 else W
             deg_arr = W_louv.sum(axis=1)
             total_w = float(deg_arr.sum()) * 0.5
@@ -360,13 +331,14 @@ def audit_classroom_mesh_v4(
                         cm |= 1 << u_idx
                     c_masks[ci] = cm
 
+                # Disjoint-Set Lookup
                 def find(x: int) -> int:
                     while parent[x] != x:
                         parent[x] = parent[parent[x]]
                         x = parent[x]
                     return x
 
-                # Rule 4 federation for split classroom halves/banks (size >= 5).
+                # Room Federation — merges clusters only when bidirectional cross-claims meet size-scaled floors
                 while True:
                     roots = sorted({find(x) for x in range(k_c)})
                     best_pair: tuple[int, int] | None = None
@@ -383,8 +355,6 @@ def audit_classroom_mesh_v4(
                             if sb < 5:
                                 continue
                             small_sz = min(sa, sb)
-                            # Standard Rule 4 floor (30%) for normal pockets; for large row-bands (>=12 nodes
-                            # in long 120-student halls at 3.5m range) >= max(4, 15%) still exceeds any 3-4 clique.
                             frac = 0.15 if small_sz >= 12 else FED_FRAC
                             req = max(FED_ABS_MIN, ceil(frac * small_sz))
                             s_ab = 0
@@ -421,6 +391,7 @@ def audit_classroom_mesh_v4(
                     c_members[ra] |= c_members[rb]
                     c_masks[ra] |= c_masks[rb]
 
+                # Room Validation
                 roots = sorted({find(x) for x in range(k_c)})
                 valid_rooms: list[int] = []
                 for r in roots:
@@ -434,6 +405,7 @@ def audit_classroom_mesh_v4(
                         valid_rooms.append(r)
 
                 if valid_rooms:
+                    # Core Anchoring — anchors unique largest room and absorbs neighbors above conductance threshold
                     max_room_size = max(len(c_members[r]) for r in valid_rooms)
                     top_roots = [r for r in valid_rooms if len(c_members[r]) == max_room_size]
                     if len(top_roots) > 1:
@@ -477,6 +449,7 @@ def audit_classroom_mesh_v4(
                                     if mut_mask[u_idx] & cm:
                                         outside_clique.add(u_idx)
 
+                        # Node Scoring
                         core_vec = np.zeros(n, dtype=np.float32)
                         for u_idx in core_set:
                             core_vec[u_idx] = 1.0
@@ -498,13 +471,12 @@ def audit_classroom_mesh_v4(
                             in_ext = u_idx in outside_clique
                             act_len = len(active_idx[u_idx])
 
-                            # Guard against hallway bleeders listing 12+ noise peers with <= 2 core hits.
+                            # Relay Guard — blocks high-out-degree relays with weak core links
                             if act_len >= 12 and in_c <= 2 and out_c < max(4, act_len // 3):
                                 below_thresh_core.add(u_idx)
                                 continue
 
-                            # Weak-in-core doorway contact (<=2 in-core out of >=12 claimed) with >=2 mutual
-                            # core anchors and strong 1-way room reception (>= max(4, 1/3)) verifies as BRIDGE.
+                            # Peripheral Bridges
                             if (
                                 not in_ext
                                 and act_len >= 12
@@ -544,8 +516,7 @@ def audit_classroom_mesh_v4(
                                 ):
                                     verified_direct.add(u_idx)
                             else:
-                                # Allow rescue even if Louvain split an honest corner pair into outside_clique,
-                                # PROVIDED unforgeable incoming core weight strictly beats external mutual weight.
+                                # Bridge Scoring — rejects external-clique members unless core in-weight outweighs external weight
                                 truly_external = in_ext and not (in_c >= 4 and in_w > ext_w_all[u_idx] * 1.2)
                                 if not truly_external and (
                                     (mut_c >= 2 and in_c >= 2 and in_w >= 0.8 and out_w >= 0.8)
@@ -558,7 +529,7 @@ def audit_classroom_mesh_v4(
                                     if top_cs:
                                         bridge_info[u_idx] = (top_cs[0], top_cs)
         else:
-            # === SPARSE / SHORT-RANGE SPATIAL GRID REGIME (zero O(N^2) matrix allocs) ===
+            # Sparse Graph — excludes unreciprocated high-out-degree relays before clique pruning
             in_degs = [in_mask[i].bit_count() for i in range(n)]
             out_degs = [out_mask[i].bit_count() for i in range(n)]
             adj_sp = [0] * n
@@ -582,6 +553,7 @@ def audit_classroom_mesh_v4(
 
             adj_sp = _cut_small_outside_clique_bridges(adj_sp, mut_mask, n)
 
+            # Sparse Components
             seen_sp = [False] * n
             comps_sp: list[list[int]] = []
             for s in range(n):
@@ -603,6 +575,7 @@ def audit_classroom_mesh_v4(
                             q.append(nb)
                 comps_sp.append(comp_s)
 
+            # Component Filtering
             valid_sp: list[set[int]] = []
             for c_list in comps_sp:
                 clen = len(c_list)
@@ -613,20 +586,17 @@ def audit_classroom_mesh_v4(
                     cm |= 1 << u_idx
                 edges2 = sum((adj_sp[u_idx] & cm).bit_count() for u_idx in c_list)
                 mut_in = sum((mut_mask[u_idx] & cm).bit_count() for u_idx in c_list)
-                # Accept either >=1 mutual edge with tree+ connectivity, OR in small labs (n <= 16)
-                # a dense directed cycle (>= clen edges, every member has >= 1 incoming link).
                 has_cycle_dir = (
                     n <= 16
                     and edges2 >= 2 * clen
                     and all((in_mask[u_idx] & cm) != 0 for u_idx in c_list)
                 )
-                # Require at least one cycle (edges2 >= 2 * clen) for clen >= 4 so 1D linear
-                # corridor chains (e.g. C1-C2-C3-C4 or S1..S12) cannot anchor; clen == 3 keeps >= 4.
                 min_edges2 = 2 * clen if clen >= 4 else 2 * clen - 2
                 if edges2 >= min_edges2 and (mut_in >= 2 or has_cycle_dir):
                     valid_sp.append(set(c_list))
 
             if valid_sp:
+                # Sparse Anchoring
                 max_room_size = max(len(c_set) for c_set in valid_sp)
                 tops_sp = [c_set for c_set in valid_sp if len(c_set) == max_room_size]
                 if n <= 16:
@@ -687,6 +657,7 @@ def audit_classroom_mesh_v4(
                                 if top_cs:
                                     bridge_info[u_idx] = (top_cs[0], top_cs)
 
+    # Surplus Holding — drops weakest anchored nodes when submissions exceed enrolled count
     anchored_idx = {0, 1} if pair_direct else (verified_direct | set(bridge_info))
 
     core_mask_final = 0
@@ -709,6 +680,7 @@ def audit_classroom_mesh_v4(
             )
             surplus_held.update(ranked_anchored[total_enrolled:])
 
+    # Witness Collection
     witness_authority = {nodes[i] for i in (anchored_idx - surplus_held)}
     need_peer_witness = any(
         mut_mask[i] == 0
@@ -727,6 +699,7 @@ def audit_classroom_mesh_v4(
             for j in active_idx[i]:
                 verified_in_claims.setdefault(nodes[j], []).append(w_name)
 
+    # Verdict Assembly
     results: list[dict] = []
     for i, u in enumerate(nodes):
         mu = [nodes[j] for j in active_idx[i] if (mut_mask[i] >> j) & 1]
@@ -793,6 +766,7 @@ def audit_classroom_mesh_v4(
                 "remarks": f"Core support below threshold ({len(mu)} mutuals) - Teacher check{over_note}",
             })
 
+    # Offline Witnesses
     if witness_map and witness_authority:
         for offline_id, witnesses in sorted(witness_map.items()):
             strong_witnesses = [w for w in witnesses if w in witness_authority]

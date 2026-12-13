@@ -1,3 +1,4 @@
+// Profile Background
 package com.college.core.ui.components
 
 import android.content.Context
@@ -31,16 +32,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.BlendMode
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.nativeCanvas
-import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.lifecycle.Lifecycle
@@ -54,13 +51,10 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import kotlin.math.cos
 import kotlin.math.floor
-import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.sqrt
 
-// Faithful continuous floating-point implementation of the drifting 5-blob mesh + scrim.
-// Per-frame blob geometry (center, invHalfExt, alpha) is precomputed on CPU once per frame
-// so the GPU fragment shader evaluates zero trig/sqrt/division per pixel.
+// Mesh Shader — precomputes blob geometry on CPU so the GPU evaluates zero trig or sqrt per pixel
 private const val LIQUID_MESH_AGSL = """
 uniform float2 uInvSize;
 uniform float4 uBgColor;
@@ -95,7 +89,7 @@ half3 blendBlob(
     half r2 = half(dot(d, d));
     if (r2 >= half(1.0)) return col;
 
-    // Smooth C2 algebraic Gaussian bell in FP16 for 2x Adreno ALU throughput.
+    // FP16 Bell — doubles Adreno ALU throughput
     half t = half(1.0) - r2;
     half shape = half(0.92) * t * t * t;
     half3 srcPremul = blobColor * (alphaMul * shape);
@@ -124,12 +118,13 @@ half4 main(float2 fragCoord) {
         : mix(half(0.0), half(0.72), (vGrad - half(0.35)) * half(1.5385));
     col = mix(col, half3(uScrimColor.rgb), scrimAlpha);
 
-    // Single-hash procedural dither + film grain removes 8-bit OLED radial banding in one ALU op.
+    // Procedural Dither — breaks 8-bit OLED banding in one ALU op
     half dither = (hash12h(fragCoord) - half(0.5)) * half(6.2 / 255.0);
     return half4(clamp(col + half3(dither), half3(0.0), half3(1.0)), half(1.0));
 }
 """
 
+// Shader Probe
 internal object LiquidMeshCapability {
     @Volatile
     private var supported: Boolean? = null
@@ -145,6 +140,7 @@ internal object LiquidMeshCapability {
         }
 }
 
+// API33 Probe
 @RequiresApi(Build.VERSION_CODES.TIRAMISU)
 private object LiquidMeshApi33 {
     fun probe(): Boolean = try {
@@ -158,6 +154,7 @@ private object LiquidMeshApi33 {
     }
 }
 
+// Mesh Renderer
 @RequiresApi(Build.VERSION_CODES.TIRAMISU)
 private class LiquidMeshRenderer {
     private val shader: RuntimeShader? =
@@ -238,14 +235,11 @@ private class LiquidMeshRenderer {
     }
 }
 
-// Strong low-pass: ~3 s to settle. Slow enough that spinning the phone does
-// not make the nodes juggle.
+// Tilt Constants — ~3 s low-pass prevents rapid phone turns from juggling orbs
 private const val TILT_SMOOTHING = 0.08f
-private const val BG_FRAME_INTERVAL_MS = 30L // ~33 fps background mesh cadence
+private const val BG_FRAME_INTERVAL_MS = 30L
 
-// Gravity direction in screen space, sampled at UI rate. TYPE_GRAVITY is a
-// fused, already-filtered sensor when present; otherwise a cheap low-pass on
-// the accelerometer. No gyroscope integration needed for a tilt direction.
+// Tilt Tracker — uses fused gravity or filtered accelerometer so gyroscope integration is unneeded
 private class TiltTracker(context: Context) {
     private val ctx = context.applicationContext
     private val manager = ctx.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
@@ -263,8 +257,7 @@ private class TiltTracker(context: Context) {
 
     private val listener = object : SensorEventListener {
         override fun onSensorChanged(event: SensorEvent) {
-            // Seed directly on the first sensor reading instead of blending from [0, 0]
-            // so initial gravity direction never starts near zero and snaps later.
+            // Seed first reading directly so initial direction never snaps from zero
             if (!ready) {
                 vector[0] = event.values[0]
                 vector[1] = event.values[1]
@@ -314,30 +307,27 @@ private class TiltTracker(context: Context) {
     }
 }
 
+// Tilt State
 private class TiltState(
     var gx: Float = 0f,
     var gy: Float = 1f,
     var strength: Float = 0f
 )
 
-// Shared phase/tilt state. The root background drives it; glass islands read
-// it inside their draw lambdas so they stay in sync without child animators.
+// Background Engine — shared phase and tilt state read in draw lambdas so islands stay synced without child animators
 class BackgroundEngine {
     var fall by mutableFloatStateOf(0.35f)
     var sway by mutableFloatStateOf(0.25f)
     var breath by mutableFloatStateOf(0.10f)
     var gx by mutableFloatStateOf(0f)
     var gy by mutableFloatStateOf(1f)
-    // Accumulated progress: advances faster as the phone tilts more.
     var flow by mutableFloatStateOf(0.35f)
     var tiltStrength by mutableFloatStateOf(0f)
-    // Root viewport size, shared so glass islands draw the same mesh at the
-    // same global coordinates instead of inventing blobs local to the island.
+    // Shared Viewport — aligns glass islands to global screen coordinates
     var screenWidth by mutableFloatStateOf(0f)
     var screenHeight by mutableFloatStateOf(0f)
-    // ~10 Hz signal for idle backdrop-blur consumers so static pills do not invalidate at 33 Hz.
+    // Idle Ticks — lower-rate signals so static glass does not invalidate at 33 Hz
     var blurPulseTick by mutableIntStateOf(0)
-    // ~16.5 Hz signal for dynamic orb-reactive glass rims (paused cleanly during active scroll).
     var orbRimTick by mutableIntStateOf(0)
 
     internal var swayElapsedMs: Long = (0.25f * 33_000f).toLong()
@@ -354,12 +344,12 @@ class BackgroundEngine {
         if (activeScrollCount > 0) activeScrollCount -= 1
     }
 
-    // Pre-allocated orb coordinates (x0,y0..x4,y4) & scrim-attenuated weights updated at 33fps.
     val orbCentersXY = FloatArray(10)
     val orbWeights = FloatArray(5) { 0.8f }
     var orbRadiusPx: Float = 400f
         private set
 
+    // Orb Positions
     fun updateOrbPositions() {
         val w = screenWidth
         val h = screenHeight
@@ -385,7 +375,7 @@ class BackgroundEngine {
             orbCentersXY[idx * 2] = cx
             orbCentersXY[idx * 2 + 1] = cy
 
-            // Smooth wrap-around envelope ensures orbs fade to 0 before wrapping +1.1 -> -1.1.
+            // Wrap Envelope — fades orbs to zero before wrapping across bounds
             val entryT = ((travelNorm + 1.1f) / 0.35f).coerceIn(0f, 1f)
             val exitT = ((1.1f - travelNorm) / 0.35f).coerceIn(0f, 1f)
             val wrapFade = (entryT * entryT * (3f - 2f * entryT)) * (exitT * exitT * (3f - 2f * exitT))
@@ -404,10 +394,7 @@ class BackgroundEngine {
 
 val LocalBackgroundEngine = staticCompositionLocalOf<BackgroundEngine?> { null }
 
-/**
- * Suspends background orb mesh & dynamic glass edge ticks for the brief duration of an active
- * swipe/fling so 100% of CPU and GPU frame budget serves 120 Hz scrolling with zero contention.
- */
+// Scroll Pause — suspends background ticks during active scrolls so 120 Hz scrolling gets full frame budget
 fun Modifier.pauseBackgroundWhileScrolling(scrollableState: ScrollableState): Modifier = composed {
     val engine = LocalBackgroundEngine.current
     if (engine != null) {
@@ -433,10 +420,7 @@ fun Modifier.pauseBackgroundWhileScrolling(scrollableState: ScrollableState): Mo
     this
 }
 
-/**
- * Suspends root background mesh and 16.5 Hz glass-rim ticks while an active modal
- * overlay or screen transition owns the GPU budget.
- */
+// Modal Pause — suspends background ticks while a modal overlay owns the GPU budget
 @Composable
 fun PauseBackgroundWhileMounted(active: Boolean = true) {
     val engine = LocalBackgroundEngine.current
@@ -448,8 +432,7 @@ fun PauseBackgroundWhileMounted(active: Boolean = true) {
     }
 }
 
-// Liquid mesh background: lifecycle-gated ~33fps coroutine ticker updates BackgroundEngine
-// directly so drawBehind repaints smoothly without recomposing the composable tree.
+// Profile Mesh — drives phase outside composition so drawBehind repaints without recomposing
 @Composable
 fun AnimatedProfileBackground(
     palette: ProfilePalette?,
@@ -488,6 +471,7 @@ fun AnimatedProfileBackground(
     val shouldDrive = drive || engine == null
     val tiltState = remember { TiltState() }
 
+    // Tilt Observer
     if (shouldDrive) {
         DisposableEffect(context, lifecycleOwner) {
             val tracker = TiltTracker(context)
@@ -526,6 +510,7 @@ fun AnimatedProfileBackground(
         }
     }
 
+    // Frame Ticker
     if (shouldDrive) {
         LaunchedEffect(activeEngine, lifecycleOwner, reduceMotion) {
             if (reduceMotion) {
@@ -557,7 +542,7 @@ fun AnimatedProfileBackground(
 
                     val fallDelta = dtMs / 30_000f
                     activeEngine.fall = (activeEngine.fall + fallDelta) % 1f
-                    // Half speed across tilted angles (1.50 vs 3.00 max) with a living 0-degree drift floor.
+                    // Drift Floor — keeps subtle motion when flat while capping tilted speed
                     activeEngine.flow += fallDelta * (0.22f + 1.28f * tiltState.strength)
 
                     val sCycle = (activeEngine.swayElapsedMs % 66_000L) / 33_000f
@@ -566,8 +551,7 @@ fun AnimatedProfileBackground(
                     val bCycle = (activeEngine.breathElapsedMs % 62_000L) / 31_000f
                     activeEngine.breath = if (bCycle <= 1f) bCycle else 2f - bCycle
 
-                    // Slew gravity vector gradually from Frame 1's vertical (0, 1) toward live
-                    // device tilt so orbs never jump/teleport when the first sensor event arrives.
+                    // Gravity Slew — eases from initial vertical so the first sensor event never jumps orbs
                     if (dtMs > 0L) {
                         val slew = (dtMs / 650f).coerceIn(0f, 0.08f)
                         val nextGx = activeEngine.gx + (tiltState.gx - activeEngine.gx) * slew
@@ -628,6 +612,7 @@ fun AnimatedProfileBackground(
         }
     }
 
+    // Mesh Draw
     Box(
         modifier = (if (fill) modifier.fillMaxSize() else modifier)
             .then(sizeRecorder)

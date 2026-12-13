@@ -1,7 +1,7 @@
-"""Owner-only profile photo: processing, storage, serving and abuse cases."""
-
+# Profile Photos
 import base64
 import io
+import re
 import uuid
 
 import pytest
@@ -13,14 +13,17 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 from app.database import get_db
 from app.main import app
 from app.models.attendance import Base, EmailOTP, UserProfilePhoto
+from app.services.profile_photo import process_profile_photo
 
 
+# Test Client
 async def _make_client():
     engine = create_async_engine("sqlite+aiosqlite:///:memory:", echo=False)
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
     factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
 
+    # DB Override
     async def override_get_db():
         async with factory() as session:
             yield session
@@ -30,6 +33,7 @@ async def _make_client():
     return client, factory, engine
 
 
+# Test Registration
 async def _register(client, factory, tag):
     email = f"photo-{tag}@univ.edu"
     res = await client.post(
@@ -64,18 +68,20 @@ async def _register(client, factory, tag):
     return {"Authorization": f"Bearer {verified.json()['access_token']}"}
 
 
+# Synthetic JPEG
 def _jpeg_bytes(size=(400, 200), color=(120, 80, 200)):
     img = Image.new("RGB", size, color=color)
-    # A wide source proves the server center-crops to the fixed 1:1 ratio.
     buf = io.BytesIO()
     img.save(buf, format="JPEG")
     return buf.getvalue()
 
 
+# Base64 Helper
 def _b64(raw: bytes) -> str:
     return base64.b64encode(raw).decode("ascii")
 
 
+# Photo Roundtrip
 @pytest.mark.anyio
 async def test_profile_photo_roundtrip_and_fixed_ratio():
     client, factory, engine = await _make_client()
@@ -117,6 +123,7 @@ async def test_profile_photo_roundtrip_and_fixed_ratio():
         await engine.dispose()
 
 
+# Input Validation
 @pytest.mark.anyio
 async def test_profile_photo_rejects_unsupported_and_oversize():
     client, factory, engine = await _make_client()
@@ -172,6 +179,7 @@ async def test_profile_photo_rejects_unsupported_and_oversize():
         await engine.dispose()
 
 
+# Owner Isolation
 @pytest.mark.anyio
 async def test_profile_photo_is_owner_only_and_no_public_id_route():
     client, factory, engine = await _make_client()
@@ -185,15 +193,12 @@ async def test_profile_photo_is_owner_only_and_no_public_id_route():
         )
         assert res.status_code == 200
 
-        # No cross-user URL exists at all.
         public = await client.get(f"/api/v1/users/{uuid.uuid4()}/profile-photo", headers=bob)
         assert public.status_code == 404
 
-        # Bob's own profile has no photo reference to Alice's image.
         bob_me = await client.get("/api/v1/auth/me", headers=bob)
         assert bob_me.json()["profile_photo_url"] is None
 
-        # Bob's own avatar endpoint stays 404.
         bob_photo = await client.get("/api/v1/auth/me/profile-photo", headers=bob)
         assert bob_photo.status_code == 404
 
@@ -206,6 +211,7 @@ async def test_profile_photo_is_owner_only_and_no_public_id_route():
         await engine.dispose()
 
 
+# HEIC Upload
 @pytest.mark.anyio
 async def test_profile_photo_accepts_heic():
     import pillow_heif
@@ -231,12 +237,9 @@ async def test_profile_photo_accepts_heic():
         await engine.dispose()
 
 
+# Palette Extraction
 @pytest.mark.anyio
 async def test_palette_prefers_vibrant_over_dark_background():
-    import re
-
-    from app.services.profile_photo import process_profile_photo
-
     img = Image.new("RGB", (200, 200), (14, 12, 20))
     for x in range(90, 110):
         for y in range(90, 110):
@@ -254,6 +257,7 @@ async def test_palette_prefers_vibrant_over_dark_background():
     ))
 
 
+# Photo Replacement
 @pytest.mark.anyio
 async def test_profile_photo_replaces_and_drops_metadata():
     client, factory, engine = await _make_client()
@@ -279,7 +283,7 @@ async def test_profile_photo_replaces_and_drops_metadata():
         fetched = await client.get(second.json()["profile_photo_url"], headers=headers)
         img = Image.open(io.BytesIO(fetched.content))
         assert img.size == (256, 256)
-        # Re-encode strips EXIF/ICC; no metadata survives the upload path.
+        # Privacy Check — confirms EXIF and ICC profiles are stripped on re-encode
         assert not img.info.get("exif")
         assert not img.info.get("icc_profile")
     finally:

@@ -1,13 +1,4 @@
-"""CLI for managing multi-college profiles and semester lifecycles.
-
-Examples:
-    python -m scripts.manage_colleges list
-    python -m scripts.manage_colleges init-from-json college_profiles/sample_college.json
-    python -m scripts.manage_colleges export ITG --out college_profiles/itg_export.json
-    python -m scripts.manage_colleges end-semester ITG --notes "Odd 2026 completed"
-    python -m scripts.manage_colleges start-semester ITG --name "Even 2027" --promote-students --carry-courses
-    python -m scripts.manage_colleges dump-semester ITG TERM-1 --out archives/ITG/term1_manual.json
-"""
+# College CLI
 
 from __future__ import annotations
 
@@ -17,14 +8,13 @@ import json
 from pathlib import Path
 from typing import Optional
 
-from sqlalchemy import select
+from sqlalchemy import select, text
 
 from app.core.college import ensure_default_college_and_backfill, normalize_college_code
 from app.database import AsyncSessionLocal, engine, is_postgres
+from app.main import POSTGRES_SCHEMA_SYNC_BLOCK
 from app.models.attendance import Base
 from app.models.college import AcademicTerm, College
-import app.models.college  # noqa: F401
-from app.main import POSTGRES_SCHEMA_SYNC_BLOCK
 from app.schemas.college import CollegeImportPack, StartSemesterRequest
 from app.services.college_service import (
     build_term_archive_payload,
@@ -35,9 +25,9 @@ from app.services.college_service import (
     start_college_semester,
     to_admin_college_response,
 )
-from sqlalchemy import text
 
 
+# Schema Init
 async def _ensure_schema() -> None:
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
@@ -47,6 +37,7 @@ async def _ensure_schema() -> None:
         await ensure_default_college_and_backfill(db)
 
 
+# List Command
 async def _cmd_list() -> None:
     async with AsyncSessionLocal() as db:
         colleges = (await db.execute(select(College).order_by(College.code.asc()))).scalars().all()
@@ -64,6 +55,7 @@ async def _cmd_list() -> None:
             )
 
 
+# Import Command
 async def _cmd_import(json_path: str) -> None:
     raw = json.loads(Path(json_path).read_text(encoding="utf-8"))
     pack = CollegeImportPack.model_validate(raw)
@@ -77,6 +69,7 @@ async def _cmd_import(json_path: str) -> None:
         )
 
 
+# Export Command
 async def _cmd_export(code: str, out_path: Optional[str]) -> None:
     async with AsyncSessionLocal() as db:
         data = await export_college_pack(db, code)
@@ -89,6 +82,7 @@ async def _cmd_export(code: str, out_path: Optional[str]) -> None:
             print(text_out)
 
 
+# End Semester
 async def _cmd_end_semester(code: str, notes: Optional[str], no_file: bool) -> None:
     async with AsyncSessionLocal() as db:
         res = await end_college_semester(
@@ -102,6 +96,7 @@ async def _cmd_end_semester(code: str, notes: Optional[str], no_file: bool) -> N
             print(f"Standalone archive written: {res.archive_file}")
 
 
+# Start Semester
 async def _cmd_start_semester(
     code: str, name: str, term_code: Optional[str], promote_students: bool, carry_courses: bool
 ) -> None:
@@ -122,6 +117,7 @@ async def _cmd_start_semester(
         )
 
 
+# Dump Semester
 async def _cmd_dump_semester(college_code: str, term_code: str, out_path: str, fmt: str) -> None:
     norm_code = normalize_college_code(college_code)
     async with AsyncSessionLocal() as db:
@@ -149,7 +145,9 @@ async def _cmd_dump_semester(college_code: str, term_code: str, out_path: str, f
         print(f"Wrote semester archive {college.code}/{term.code} ({fmt}) -> {out_path}")
 
 
+# CLI Runner
 def main() -> None:
+    # Argument Parser
     parser = argparse.ArgumentParser(description="Rotom multi-college & semester lifecycle CLI")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
@@ -182,6 +180,7 @@ def main() -> None:
 
     args = parser.parse_args()
 
+    # Command Dispatch — initializes schema before every subcommand for standalone runs
     async def _run() -> None:
         await _ensure_schema()
         if args.cmd == "list":

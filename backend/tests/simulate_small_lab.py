@@ -1,17 +1,26 @@
+# Lab Simulation
+
 import math
 import random
 import time
 from typing import Callable, Dict, List, Set, Tuple
+
 from app.services.graph_engine import audit_classroom_mesh
 
+
+# Audit v3
 def audit_v3(reports):
     return audit_classroom_mesh(reports, engine_version="3.1")
 
+
+# Audit v4
 def audit_v4(reports):
     return audit_classroom_mesh(reports, engine_version="4.2")
 
-# Simulates small seminar sessions to test graph mesh behaviors against spoofers
+
+# Lab Simulator
 class SmallLabSim:
+    # Simulation Config
     def __init__(self, seed: int = 42, rssi_cutoff: float = -82.0):
         random.seed(seed)
         self.tx_power_ref = -65.0
@@ -19,6 +28,7 @@ class SmallLabSim:
         self.rssi_cutoff = rssi_cutoff
         self.max_reported_neighbors = 64
 
+    # Lab Setup
     def generate_lab_and_spoofers(
         self,
         num_students: int,
@@ -30,15 +40,12 @@ class SmallLabSim:
         in_class_ids = set()
         spoofer_ids = set()
 
-        # Lab room: 6m x 6m room
-        # Students sit around 1 or 2 lab benches in the center: (x in [1.5, 4.5], y in [1.5, 4.5])
-        # Door is at (x=6.0, y=1.5)
-        # Window is at (x=0.0, y=3.0)
+        # Bench Layout
         lab_seats = [
-            (2.0, 2.0), (2.8, 2.0), (3.6, 2.0), (4.4, 2.0), # Bench 1 Front
-            (2.0, 3.2), (2.8, 3.2), (3.6, 3.2), (4.4, 3.2), # Bench 1 Back / Facing
-            (2.0, 4.5), (2.8, 4.5), (3.6, 4.5), (4.4, 4.5), # Bench 2
-            (1.5, 5.2), (3.0, 5.2), (4.5, 5.2), (5.0, 3.0), # Extra seats
+            (2.0, 2.0), (2.8, 2.0), (3.6, 2.0), (4.4, 2.0),
+            (2.0, 3.2), (2.8, 3.2), (3.6, 3.2), (4.4, 3.2),
+            (2.0, 4.5), (2.8, 4.5), (3.6, 4.5), (4.4, 4.5),
+            (1.5, 5.2), (3.0, 5.2), (4.5, 5.2), (5.0, 3.0),
         ]
 
         selected_seats = random.sample(lab_seats, min(num_students, len(lab_seats)))
@@ -50,18 +57,18 @@ class SmallLabSim:
                 "is_offline": False,
                 "tx_bias": random.gauss(0, 2.2),
                 "rx_bias": random.gauss(0, 2.0),
-                "body_shield": random.choice([0.0, 0.0, 2.0, 4.0]), # phones held out playing Chimp Game
+                "body_shield": random.choice([0.0, 0.0, 2.0, 4.0]),
                 "is_spoofer": False,
                 "location_type": "lab_bench"
             }
 
-        # 1 student might be offline when class >= 6
+        # Offline Student
         if num_students >= 6 and random.random() < 0.40:
             offline_id = random.choice(list(in_class_ids))
             phone_profiles[offline_id]["is_offline"] = True
 
+        # Spoofer Placement
         if spoofer_mode == "window4":
-            # Worst-case 4-cheater cluster standing outside the lab window
             potential_spoofers = [
                 ("SP_WIN_1", -1.5, 2.4, "window_cluster", 10.0),
                 ("SP_WIN_2", -1.8, 2.9, "window_cluster", 10.0),
@@ -69,7 +76,6 @@ class SmallLabSim:
                 ("SP_WIN_4", -2.0, 3.8, "window_cluster", 10.0),
             ]
         else:
-            # Mixed outside spoofers: door eavesdroppers + window sniffers + cafeteria colluders
             potential_spoofers = [
                 ("SP_DOOR_1", 7.2, 1.5, "hallway_door", 16.0),
                 ("SP_DOOR_2", 7.6, 1.8, "hallway_door", 16.0),
@@ -95,6 +101,7 @@ class SmallLabSim:
 
         return positions, phone_profiles, in_class_ids, spoofer_ids
 
+    # RSSI Model
     def compute_simulated_rssi(self, id_a: str, id_b: str, pos: Dict[str, Tuple[float, float]], profiles: Dict[str, dict]) -> float:
         xa, ya = pos[id_a]
         xb, yb = pos[id_b]
@@ -110,16 +117,18 @@ class SmallLabSim:
         rssi -= profiles[id_a]["body_shield"]
         rssi -= profiles[id_b]["body_shield"]
 
-        # Ray crosses wall/window into lab
+        # Wall Attenuation
         a_is_spoofer = profiles[id_a]["is_spoofer"]
         b_is_spoofer = profiles[id_b]["is_spoofer"]
         if a_is_spoofer != b_is_spoofer:
             spoofer_prof = profiles[id_a] if a_is_spoofer else profiles[id_b]
             rssi -= spoofer_prof.get("wall_loss", 16.0)
 
-        rssi += random.gauss(0.0, 4.0) # shadow fading
+        # Shadow Fading
+        rssi += random.gauss(0.0, 4.0)
         return rssi
 
+    # Report Generation
     def generate_reports(self, num_students: int, num_spoofers: int = 4, spoofer_mode: str = "mixed"):
         positions, profiles, in_class_ids, spoofer_ids = self.generate_lab_and_spoofers(
             num_students, num_spoofers, spoofer_mode=spoofer_mode
@@ -146,6 +155,7 @@ class SmallLabSim:
 
         return reports, positions, profiles, in_class_ids, spoofer_ids
 
+    # Single Trial
     def run_single(self, num_students: int, num_spoofers: int = 4, spoofer_mode: str = "mixed", audit_fn: Callable = audit_v3) -> dict:
         reports, _, profiles, in_class_ids, spoofer_ids = self.generate_reports(
             num_students, num_spoofers, spoofer_mode=spoofer_mode
@@ -184,6 +194,7 @@ class SmallLabSim:
         }
 
 
+# Lab Suite
 def run_small_lab_suite(
     rssi_cutoff: float = -82.0,
     spoofer_mode: str = "mixed",
@@ -200,6 +211,7 @@ def run_small_lab_suite(
     total_ms = 0.0
     total_runs = 0
 
+    # Size Sweep
     for size in class_sizes:
         sp_breaches = 0
         sp_quarantined = 0
@@ -232,6 +244,7 @@ def run_small_lab_suite(
             "in_verified_rate": in_verified / total_in * 100,
         }
 
+    # Summary Output
     print(f"Avg Engine Time: {total_ms / max(1, total_runs):.3f} ms/session")
     print("Size | Spoofer Breach | Spoofer Catch | Online Honest Verified | All Honest Verified")
     print("-------------------------------------------------------------------------------------")
@@ -241,9 +254,9 @@ def run_small_lab_suite(
     return overall_results
 
 
+# CLI Entrypoint
 if __name__ == "__main__":
     for cutoff in (-82.0, -86.0):
         for mode in ("mixed", "window4"):
             run_small_lab_suite(rssi_cutoff=cutoff, spoofer_mode=mode, audit_fn=audit_v3, label=f"BEFORE v3.1 @ {cutoff} {mode}")
             run_small_lab_suite(rssi_cutoff=cutoff, spoofer_mode=mode, audit_fn=audit_v4, label=f"AFTER  v4   @ {cutoff} {mode}")
-

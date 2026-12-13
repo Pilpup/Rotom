@@ -1,3 +1,4 @@
+// Session State Tests
 package com.college.core.network
 
 import com.college.core.model.Role
@@ -8,8 +9,10 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
+// State Tests
 class SessionManagerStateTest {
 
+    // Session Transitions
     @Test
     fun initialSessionState_isLoadingUntilResolvedOrSignedIn() {
         val manager = SessionManager()

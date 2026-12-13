@@ -1,13 +1,17 @@
+// Network Result
+
 package com.college.core.network
 
 import com.google.gson.JsonParser
 import com.google.gson.annotations.SerializedName
 import retrofit2.Response
 
+// Error Payload
 data class ApiErrorResponse(
     @SerializedName("detail") val detail: String? = null
 )
 
+// Result Wrapper
 sealed interface NetworkResult<out T> {
     data class Success<out T>(val data: T) : NetworkResult<T>
     data class Error(
@@ -18,6 +22,7 @@ sealed interface NetworkResult<out T> {
     data class Exception(val throwable: Throwable) : NetworkResult<Nothing>
 }
 
+// Safe Call — rethrows CancellationException to preserve structured concurrency
 suspend fun <T> safeApiCall(apiCall: suspend () -> Response<T>): NetworkResult<T> {
     return try {
         val response = apiCall()
@@ -44,6 +49,7 @@ suspend fun <T> safeApiCall(apiCall: suspend () -> Response<T>): NetworkResult<T
     }
 }
 
+// Error Parsing — extracts FastAPI string or validation array detail
 private fun parseErrorPayload(errorBodyStr: String): ApiErrorResponse? {
     return try {
         val jsonElement = JsonParser.parseString(errorBodyStr)

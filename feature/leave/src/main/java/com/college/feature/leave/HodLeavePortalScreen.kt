@@ -1,3 +1,4 @@
+// HOD Portal
 package com.college.feature.leave
 
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -17,7 +18,7 @@ import com.college.core.ui.components.rememberCollapsingHeaderState
 import com.college.core.ui.theme.AppTheme
 import com.college.feature.leave.network.LeaveApplicationResponse
 
-// HOD leave approval portal: department queue with approve/reject and feedback.
+// Portal Screen
 @Composable
 fun HodLeavePortalScreen(
     applications: List<LeaveApplicationResponse>,

@@ -21,7 +21,6 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -78,16 +77,13 @@ import com.college.feature.attendance.R
 import kotlinx.coroutines.delay
 import kotlin.random.Random
 
-// 4x4 grid packed in one 64-bit Long: 16 cells * 4 bits (nibble) = 64 bits.
-// Nibble value 0 = empty, 1..15 = number shown in that cell.
+// Chimp Grid — 4x4 memory game synced to server round slots or standalone arcade mode
+// Bitboard Helpers — packs 16 4-bit cells into one Long to avoid board allocations
 private const val GRID = 4
 private const val CELLS = 16
 private const val MASK4 = 0xFL
 
-// Hard per-round schedule (view + tap, fixed for EVERY student — round
-// boundaries are synchronized class-wide, so no mid-game desync exists):
-//   r1: 1.5 s view + 2.0 s tap | r2: 2.0 + 2.5 | r3: 3.0 + 3.0 | r4: 4.5 + 3.5
-// Total 22.0 s exactly (R3 ends at +14.0 s -> early Frame 1 upload).
+// Round Schedule — fixed cumulative windows keep all students in class-wide lockstep
 internal const val GRID_R1_VIEW = 1500L
 internal const val GRID_R1_TAP = 2000L
 internal const val GRID_R2_VIEW = 2000L
@@ -107,6 +103,7 @@ private fun withNibble(board: Long, idx: Int, value: Int): Long {
     return (board and (MASK4 shl shift).inv()) or ((value.toLong() and MASK4) shl shift)
 }
 
+// Round Windows
 private fun countForRound(round: Int): Int = when (round) {
     1 -> 5
     2 -> 6
@@ -136,48 +133,15 @@ private fun arcadeViewWindowMs(n: Int): Long =
 private fun arcadeTapWindowMs(n: Int): Long =
     if (n <= 8) tapWindowMs(n) else GRID_R4_TAP + (n - 8) * 900L
 
-// ---------------------------------------------------------------------------
-// Presentation-only round palettes: every round repaints the board (empty /
-// hidden / shown cells, borders, accent). Correct-tap green and mistake red
-// stay FIXED across rounds — they are semantic feedback, not decoration.
-// Round 1 reproduces the original colors exactly; rounds 2-4 rotate hue.
-// ---------------------------------------------------------------------------
-private data class RoundPalette(
-    val emptyCell: Color,   // board cell with no number
-    val emptyCellAlt: Color,// number cell whose reveal is exhausted (residual)
-    val hiddenCell: Color,  // number present but hidden (tap phase)
-    val shownCell: Color,   // number visible (view phase)
-    val border: Color,      // 1 dp grid lines
-    val accent: Color,      // HUD score + mascot glow
+// Round Accents
+private val ROUND_ACCENTS = listOf(
+    Color(0xFF60A5FA),
+    Color(0xFFA78BFA),
+    Color(0xFF2DD4BF),
+    Color(0xFFFBBF24),
 )
 
-private val ROUND_PALETTES = listOf(
-    // Round 1 — deep indigo (original look)
-    RoundPalette(
-        emptyCell = Color(0xFF0B1220), emptyCellAlt = Color(0xFF111827),
-        hiddenCell = Color(0xFF243447), shownCell = Color(0xFF172554),
-        border = Color(0xFF334155), accent = Color(0xFF60A5FA),
-    ),
-    // Round 2 — violet
-    RoundPalette(
-        emptyCell = Color(0xFF130B20), emptyCellAlt = Color(0xFF1A1130),
-        hiddenCell = Color(0xFF3A2C55), shownCell = Color(0xFF2A1657),
-        border = Color(0xFF5B4B8A), accent = Color(0xFFA78BFA),
-    ),
-    // Round 3 — teal
-    RoundPalette(
-        emptyCell = Color(0xFF071A18), emptyCellAlt = Color(0xFF0D2622),
-        hiddenCell = Color(0xFF1D4E48), shownCell = Color(0xFF0F3D3A),
-        border = Color(0xFF2F6B62), accent = Color(0xFF2DD4BF),
-    ),
-    // Round 4 — amber ember
-    RoundPalette(
-        emptyCell = Color(0xFF1C130A), emptyCellAlt = Color(0xFF271B10),
-        hiddenCell = Color(0xFF4E3517), shownCell = Color(0xFF3D2A10),
-        border = Color(0xFF6B5230), accent = Color(0xFFFBBF24),
-    ),
-)
-
+// Board Deal
 private fun dealBoard(count: Int, rng: Random): Pair<Long, Int> {
     val cells = IntArray(CELLS) { it }
     for (i in 0 until CELLS) {
@@ -200,13 +164,13 @@ private data class AnimatedRoundColors(
     val accent: Color
 )
 
+// Accent Animation
 @Composable
 private fun rememberAnimatedRoundColors(round: Int): AnimatedRoundColors {
-    val palIdx = (round - 1).coerceIn(0, ROUND_PALETTES.lastIndex)
-    val cellAccent = remember { ColorAnimatable(ROUND_PALETTES[palIdx].accent) }
+    val palIdx = (round - 1).coerceIn(0, ROUND_ACCENTS.lastIndex)
+    val cellAccent = remember { ColorAnimatable(ROUND_ACCENTS[palIdx]) }
     LaunchedEffect(round) {
-        val target = ROUND_PALETTES[(round - 1).coerceIn(0, ROUND_PALETTES.lastIndex)]
-        cellAccent.animateTo(target.accent, tween(600))
+        cellAccent.animateTo(ROUND_ACCENTS[palIdx], tween(600))
     }
     return AnimatedRoundColors(accent = cellAccent.value)
 }
@@ -215,6 +179,7 @@ private val CHIMP_TILE_RADIUS = 20.dp
 private val CHIMP_TILE_SHAPE = RoundedCornerShape(CHIMP_TILE_RADIUS)
 private val CHIMP_GRAYSCALE_FILTER = ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(0f) })
 
+// Board Panel — draw-only timer bar isolates 33Hz ticks from grid recomposition
 @Composable
 private fun ChimpBoardPanel(
     side: Dp,
@@ -363,7 +328,7 @@ private fun ChimpBoardPanel(
             }
         }
 
-        // Minimal 2.5dp hairline phase timer below the board — draw-only read isolates 33Hz ticks
+        // Hairline Timer — draw-only read isolates 33Hz ticks from grid recomposition
         val barColor = if (phaseShow) palette.accent.copy(alpha = 0.78f) else palette.accent.copy(alpha = 0.44f)
         Box(
             modifier = Modifier
@@ -384,6 +349,7 @@ private fun ChimpBoardPanel(
     }
 }
 
+// Board Sizing
 @Composable
 private fun ChimpBoardGrid(
     board: Long,
@@ -419,13 +385,12 @@ private fun ChimpBoardGrid(
     }
 }
 
+// Synced Game — locks rounds to server schedule and keeps capture active through R3
 @Composable
 fun ChimpGridGame(
     modifier: Modifier = Modifier,
     seed: Int = 0,
-    // Legacy local delay (fallback). Prefer server schedule below.
     startDelayMs: Long = 0L,
-    // 40s server schedule (10s warm-up + 22s game + 8s tail): round 1 starts at gameStartsAt.
     gameStartsAtMs: Long? = null,
     serverTimeOffsetMs: Long = 0L,
     onCaptureStart: () -> Unit = {},
@@ -437,10 +402,10 @@ fun ChimpGridGame(
     val serverNowMs: () -> Long = { System.currentTimeMillis() + serverTimeOffsetMs }
     val rng = remember(seed) { Random(seed) }
 
-    var board by remember { mutableLongStateOf(0L) }          // 64-bit board (nibbles)
-    var shownMask by remember { mutableIntStateOf(0) }        // 16-bit mask: untapped number cells
-    var tappedMask by remember { mutableIntStateOf(0) }       // 16-bit mask: correctly tapped cells (green)
-    var wrongCell by remember { mutableIntStateOf(-1) }       // the mistaken cell (red, round over)
+    var board by remember { mutableLongStateOf(0L) }
+    var shownMask by remember { mutableIntStateOf(0) }
+    var tappedMask by remember { mutableIntStateOf(0) }
+    var wrongCell by remember { mutableIntStateOf(-1) }
     var nextExpected by remember { mutableIntStateOf(1) }
     var count by remember { mutableIntStateOf(5) }
     var round by remember { mutableIntStateOf(1) }
@@ -448,12 +413,7 @@ fun ChimpGridGame(
     var running by remember { mutableStateOf(true) }
     var preStartLeftMs by remember { mutableLongStateOf(startDelayMs) }
 
-    // Round lifecycle: view window shows the numbers, tap window hides them.
-    // roundOver = the student is done for THIS round (completed all taps, made
-    // one mistake, or the window ran out) — no further clicks until the next
-    // round's fixed slot. Mistakes never advance the sequence: brute-forcing
-    // by tapping every cell is dead. Tapped cells reveal their number (green
-    // = correct, red = the mistaken one) only after being pressed.
+    // Round State — roundOver locks taps after clear, mistake, or timeout so brute-forcing fails
     var phaseShow by remember { mutableStateOf(true) }
     var roundOver by remember { mutableStateOf(false) }
     var viewEndAtMs by remember { mutableLongStateOf(0L) }
@@ -465,11 +425,12 @@ fun ChimpGridGame(
 
     LaunchedEffect(captureStarted, captureEnded, running) {
         if (captureStarted && !captureEnded) {
-            // Keep camera continuously hunting during R1-R3 even if user finishes or misses early.
+            // Capture Gate — keeps camera hunting through R1-R3 even if student finishes early
             onCapturePaused(!running)
         }
     }
 
+    // Round Reset
     fun newRound(r: Int, roundStart: Long) {
         round = r
         val n = countForRound(r)
@@ -482,8 +443,6 @@ fun ChimpGridGame(
         phaseShow = true
         roundOver = false
         nextExpected = 1
-        // Fixed schedule: rounds start at their cumulative slot, never early,
-        // never late — the class stays in lockstep through all 4 rounds.
         viewEndAtMs = roundStart + viewWindowMs(n)
         roundEndAtMs = roundStart + viewWindowMs(n) + tapWindowMs(n)
     }
@@ -492,7 +451,7 @@ fun ChimpGridGame(
         data class Slot(val r: Int, val start: Long, val viewEnd: Long, val end: Long)
         val startsAt = gameStartsAtMs
         if (startsAt != null) {
-            // Server-slotted 22.0s schedule (join-in-progress): windows relative to gameStartsAt.
+            // Server Schedule — supports late join by deriving active slot from server clock
             val r2Start = GRID_R1_VIEW + GRID_R1_TAP
             val r3Start = r2Start + GRID_R2_VIEW + GRID_R2_TAP
             val r4Start = GRID_R3_CUMULATIVE_END_MS
@@ -504,7 +463,6 @@ fun ChimpGridGame(
             )
             val r3End = startsAt + r4Start
             val gameEnd = startsAt + GRID_TOTAL_DURATION_MS
-            // Pre-start countdown to scheduled game start
             while (serverNowMs() < startsAt) {
                 preStartLeftMs = (startsAt - serverNowMs()).coerceAtLeast(0L)
                 delay(100)
@@ -532,7 +490,6 @@ fun ChimpGridGame(
                 }
                 val slot = slots.firstOrNull { now < it.end } ?: slots.last()
                 if (slot.r != currentR) {
-                    // Enter/join this round at its fixed slot (if late, phase reflects now)
                     currentR = slot.r
                     newRound(slot.r, slot.start)
                 }
@@ -554,7 +511,7 @@ fun ChimpGridGame(
                 delay(30)
             }
         } else {
-            // Legacy local timing fallback
+            // Local Fallback
             while (preStartLeftMs > 0L) {
                 val step = minOf(200L, preStartLeftMs)
                 delay(step)
@@ -596,12 +553,9 @@ fun ChimpGridGame(
         }
     }
 
-    // ---- Presentation-only state (no effect on game logic) -----------------
+    // Game Layout — fixed top HUD slot prevents board shift when countdown swaps to score
     val palette = rememberAnimatedRoundColors(round)
 
-    // Presentation layout: a fixed top slot (pre-start countdown, then the
-    // chimp mascot + round/score HUD) floats ABOVE the board and never shifts
-    // it — the board itself is always exactly centered in the play area.
     Box(modifier = modifier.fillMaxSize()) {
         ChimpBoardGrid(
             board = board,
@@ -637,8 +591,7 @@ fun ChimpGridGame(
             }
         )
 
-        // Top slot: countdown before round 1, chimp mascot + HUD afterwards.
-        // Fixed height so swapping contents never moves the centered board.
+        // Top HUD — fixed height keeps centered board stationary
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -673,7 +626,7 @@ fun ChimpGridGame(
     }
 }
 
-// Endless arcade Chimp Memory Game following attendance rules without a round limit.
+// Arcade Game — endless local mode without round cap
 @Composable
 fun ChimpEasterEggGame(
     bestScore: Int,
@@ -745,7 +698,7 @@ fun ChimpEasterEggGame(
         }
     }
 
-    val palette = rememberAnimatedRoundColors(((round - 1) % ROUND_PALETTES.size) + 1)
+    val palette = rememberAnimatedRoundColors(((round - 1) % ROUND_ACCENTS.size) + 1)
 
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
         val bottomIslandReserve = 88.dp
@@ -758,7 +711,7 @@ fun ChimpEasterEggGame(
             modifier = Modifier.fillMaxSize(),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            // Fixed-height top HUD anchored directly above the board so the grid never shifts
+            // Arcade HUD — fixed height anchors HUD above board without shifting the grid
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -923,6 +876,7 @@ fun ChimpEasterEggGame(
     }
 }
 
+// Prestart Countdown
 @Composable
 private fun PreStartCountdownText(preStartLeftMs: Long) {
     var dotCount by remember { mutableIntStateOf(1) }
@@ -940,16 +894,7 @@ private fun PreStartCountdownText(preStartLeftMs: Long) {
     )
 }
 
-// ---------------------------------------------------------------------------
-// Chimp mascot — pure presentation, driven only by existing game state
-// (round / score / wrongCell). Two reaction memes act out the performance:
-//   GENIUS   (ratio >= 0.7): 😎 sunglasses emoji, confident bounce, accent
-//            glow halo, twinkling ✨ sparkles.
-//   CONFUSED (ratio <= 0.35, or a mistake sitting on the board): shocked
-//            monkey, drained to grayscale, dizzy wobble, rising ❓ marks.
-//   THINKING (in between): shocked monkey, slow pondering tilt, drifting 💭.
-//   READY    (pre-start): shocked monkey, calm breathing.
-// ---------------------------------------------------------------------------
+// Mascot Portrait — caches unit gradient brush and tints during draw to avoid allocations
 private enum class ChimpMood { READY, THINKING, GENIUS, CONFUSED }
 
 @Composable
@@ -1015,7 +960,6 @@ private fun ChimpMoodPortrait(
         )
     } else null
 
-    // Pop whenever the mood changes (confused ↔ genius reads as an act swap).
     val pop = remember { Animatable(0.7f) }
     LaunchedEffect(mood) {
         pop.snapTo(0.7f)
@@ -1025,7 +969,6 @@ private fun ChimpMoodPortrait(
         )
     }
 
-    // Glow halo color follows the mood; genius takes the round's accent.
     val glow = remember { ColorAnimatable(if (mood == ChimpMood.GENIUS) accentColor else Color(0xFF64748B)) }
     LaunchedEffect(mood, accentColor) {
         val target = when (mood) {
@@ -1038,7 +981,7 @@ private fun ChimpMoodPortrait(
     }
 
     Box(modifier = modifier.size(112.dp), contentAlignment = Alignment.Center) {
-        // Mood halo: cached unit white gradient tinted dynamically during draw with zero Brush allocations.
+        // Mood Halo
         Box(
             modifier = Modifier
                 .size(112.dp)
@@ -1100,6 +1043,7 @@ private fun ChimpMoodPortrait(
     }
 }
 
+// Mascot Mood
 @Composable
 private fun ChimpMascot(
     score: Int,
@@ -1123,7 +1067,7 @@ private fun ChimpMascot(
     ChimpMoodPortrait(mood = mood, accentColor = accentColor, isActive = isActive, modifier = modifier)
 }
 
-// Small looping glyph (✨ / ❓ / 💭): gentle fade + drift.
+// Mood Particle
 @Composable
 private fun FloatingParticle(
     glyph: String,

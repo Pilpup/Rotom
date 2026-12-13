@@ -1,9 +1,12 @@
+# Auth Router
+
 import asyncio
 import re
 import secrets
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Optional
+
 import jwt
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response, status
 from sqlalchemy import delete, or_, select, update
@@ -12,12 +15,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import load_only
 
 from app.config import settings
-from app.core.http_cache import etag_matches
 from app.core.college import (
     get_college_by_code_or_default,
     get_college_for_user,
     normalize_college_code,
 )
+from app.core.http_cache import etag_matches
 from app.core.security import (
     DUMMY_BCRYPT_HASH,
     create_access_token,
@@ -33,8 +36,8 @@ from app.schemas.auth import (
     LoginRequest,
     LoginResponse,
     OtpSentResponse,
-    ProfilePhotoUploadRequest,
     ProfilePalette,
+    ProfilePhotoUploadRequest,
     RegisterCompleteRequest,
     RegisterRequest,
     RegisterVerifyOtpResponse,
@@ -58,15 +61,15 @@ from app.services.rate_limiter import (
 router = APIRouter(prefix="/auth", tags=["Auth"])
 
 
-# Ensure datetime is timezone-aware UTC
+# UTC Coercion — DB drivers may return naive datetimes despite UTC storage
 def ensure_utc(dt: datetime) -> datetime:
     if dt.tzinfo is None:
         return dt.replace(tzinfo=timezone.utc)
     return dt
 
 
+# Attempt Counter — commits immediately so failed guesses persist even when the request aborts
 async def _increment_otp_attempts_atomic(db: AsyncSession, otp_id: uuid.UUID) -> int:
-    """Atomically increment EmailOTP.attempts in SQL so concurrent wrong guesses cannot bypass the limit."""
     res = await db.execute(
         update(EmailOTP)
         .where(EmailOTP.id == otp_id)
@@ -78,8 +81,8 @@ async def _increment_otp_attempts_atomic(db: AsyncSession, otp_id: uuid.UUID) ->
     return int(new_attempts if new_attempts is not None else 5)
 
 
+# OTP Verification — constant-time comparison with 5-attempt lockout
 async def _verify_otp_code_or_raise(db: AsyncSession, otp_record: EmailOTP, submitted_code: str) -> None:
-    """Validate OTP attempt count and submitted code, atomically recording failures."""
     if otp_record.attempts >= 5:
         await db.delete(otp_record)
         await db.commit()
@@ -88,7 +91,6 @@ async def _verify_otp_code_or_raise(db: AsyncSession, otp_record: EmailOTP, subm
             detail="Too many incorrect attempts. Please request a new code.",
         )
 
-    # Constant-time byte comparison avoids TypeError on non-ASCII user input.
     if not secrets.compare_digest(otp_record.otp_code.encode(), submitted_code.strip().encode()):
         new_attempts = await _increment_otp_attempts_atomic(db, otp_record.id)
         if new_attempts > 5:
@@ -105,9 +107,7 @@ async def _verify_otp_code_or_raise(db: AsyncSession, otp_record: EmailOTP, subm
         )
 
 
-# Convert User model instance to UserResponse schema. The photo row is a
-# separate small table, so this costs one indexed lookup only when a user
-# payload is actually built (login / register / me / photo mutation).
+# User Payload
 async def _to_user_response(user: User, db: AsyncSession) -> UserResponse:
     photo = (
         await db.execute(
@@ -161,6 +161,7 @@ async def _to_user_response(user: User, db: AsyncSession) -> UserResponse:
     )
 
 
+# Role & Passcode — faculty/staff signup checks college passcode hash before global fallback
 async def _validate_role_and_passcode(
     raw_role: Optional[str],
     faculty_code: Optional[str],
@@ -188,6 +189,7 @@ async def _validate_role_and_passcode(
     return normalized_role
 
 
+# Token Issue
 async def _issue_token_for_user(user: User, db: AsyncSession) -> TokenResponse:
     college = await get_college_for_user(db, user)
     token_data = {
@@ -206,6 +208,7 @@ async def _issue_token_for_user(user: User, db: AsyncSession) -> TokenResponse:
     )
 
 
+# Account Finalization — deletes OTP in the same commit to prevent replay
 async def _finalize_user_creation(
     *,
     db: AsyncSession,
@@ -248,7 +251,7 @@ async def _finalize_user_creation(
     return await _issue_token_for_user(new_user, db)
 
 
-# Initiate registration and send email OTP
+# Register OTP
 @router.post(
     "/register",
     response_model=OtpSentResponse,
@@ -260,13 +263,7 @@ async def register_send_otp(
     request: Request,
     db: AsyncSession = Depends(get_db),
 ):
-    # Registration budgets: the endpoint is unauthenticated and dispatches a
-    # real email on every call, so without this it is a free inbox-bombing and
-    # Brevo-plan-burn vector. Per-mailbox cap bounds flooding of one victim;
-    # per-IP is a generous onboarding floor (whole classroom behind one NAT).
-    # IP is checked FIRST: a pass on the email limiter records a stamp, so
-    # checking the abundant per-day IP budget first keeps a denied request
-    # from consuming a scarce per-mailbox slot.
+    # Rate Limits
     email = payload.email.strip().lower()
     college = await get_college_by_code_or_default(db, payload.college_code)
     client_ip = limiter_ip(request)
@@ -278,6 +275,7 @@ async def register_send_otp(
             detail="Too many registration attempts. Please try again later.",
         )
 
+    # Inline Completion
     is_complete_payload = any(
         val is not None and (not isinstance(val, str) or val.strip() != "")
         for val in (payload.role, payload.roll_number, payload.department)
@@ -291,7 +289,7 @@ async def register_send_otp(
             )
         normalized_role = await _validate_role_and_passcode(payload.role, payload.faculty_code, college)
 
-    # Reject common email typo domains
+    # Domain Check
     if "@mgail.com" in email or "@gamil.com" in email:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -311,7 +309,7 @@ async def register_send_otp(
                 detail=f"Please use an email ending with: {', '.join('@' + d for d in allowed_domains)}",
             )
 
-    # Check if email (or roll number for single-shot payloads) is already registered in this college
+    # Duplicate Check
     dup_stmt = select(User).where(User.college_id == college.id, User.email == email)
     if is_complete_payload and payload.roll_number:
         dup_stmt = select(User).where(
@@ -327,7 +325,7 @@ async def register_send_otp(
             else "An account with this email is already registered",
         )
 
-    # Cooldown between registration codes for one mailbox + college
+    # Resend Cooldown
     recent = await db.execute(
         select(EmailOTP)
         .where(
@@ -347,11 +345,10 @@ async def register_send_otp(
                 detail=f"Please wait {wait_time}s before requesting a new code.",
             )
 
-    # Generate 6-digit OTP and expiration
+    # OTP Payload — hashes password off the event loop before storing pending signup
     otp_code = generate_otp()
     expires_at = datetime.now(timezone.utc) + timedelta(minutes=settings.OTP_EXPIRE_MINUTES)
 
-    # Package temporary registration details
     temp_data = {
         "name": payload.name.strip(),
         "email": email,
@@ -371,7 +368,7 @@ async def register_send_otp(
             }
         )
 
-    # Delete prior registration OTPs for this email & college
+    # OTP Persistence
     await db.execute(
         delete(EmailOTP).where(
             EmailOTP.college_id == college.id,
@@ -380,7 +377,6 @@ async def register_send_otp(
         )
     )
 
-    # Save new OTP with registration payload
     new_otp = EmailOTP(
         id=uuid.uuid4(),
         college_id=college.id,
@@ -394,7 +390,6 @@ async def register_send_otp(
     db.add(new_otp)
     await db.commit()
 
-    # Dispatch verification email in background
     background_tasks.add_task(dispatch_otp_email, email, otp_code, purpose="REGISTER")
 
     return OtpSentResponse(
@@ -405,8 +400,7 @@ async def register_send_otp(
     )
 
 
-# Verify registration OTP: either completes account creation (legacy full payload)
-# or issues a short-lived completion token for Step 2 profile selection.
+# Verify Registration
 @router.post(
     "/register/verify-otp",
     response_model=RegisterVerifyOtpResponse,
@@ -421,7 +415,7 @@ async def register_verify_otp(
     now = datetime.now(timezone.utc)
     college = await get_college_by_code_or_default(db, payload.college_code)
 
-    # Find latest registration OTP record for this college (or legacy NULL college_id rows)
+    # OTP Lookup — allows null college_id for legacy OTP rows
     result = await db.execute(
         select(EmailOTP)
         .where(
@@ -433,7 +427,7 @@ async def register_verify_otp(
     )
     otp_record = result.scalars().first()
 
-    # Validate OTP record and expiration
+    # Expiry Guard — deletes expired OTP rows on first failed check
     if not otp_record or now > ensure_utc(otp_record.expires_at):
         if otp_record:
             await db.delete(otp_record)
@@ -449,7 +443,7 @@ async def register_verify_otp(
     reg_email = (data.get("email", email) or "").strip().lower()
     reg_roll = data.get("roll_number")
 
-    # R4 (review §3.1): guard against concurrent registrations before finishing.
+    # Race Check — guards against concurrent signups before consuming the OTP
     dup_query = select(User).where(User.college_id == college.id, User.email == reg_email)
     if reg_roll:
         dup_query = select(User).where(
@@ -464,6 +458,7 @@ async def register_verify_otp(
             detail="User with this email or roll number is already registered",
         )
 
+    # One-Step Finalize
     if reg_roll and data.get("role"):
         token_resp = await _finalize_user_creation(
             db=db,
@@ -488,8 +483,7 @@ async def register_verify_otp(
             email=reg_email,
         )
 
-    # Two-phase registration: OTP is verified, hand back a short-lived completion token
-    # backed by a dedicated EmailOTP row so hashed_password never leaves the server.
+    # Two-Step Handoff — binds completion JWT to a single-use DB record via jti
     await db.delete(otp_record)
     await db.execute(
         delete(EmailOTP).where(
@@ -529,7 +523,7 @@ async def register_verify_otp(
     )
 
 
-# Phase 2 registration: attach role + academic/staff details and create the user account.
+# Complete Registration
 @router.post(
     "/register/complete",
     response_model=TokenResponse,
@@ -539,6 +533,7 @@ async def register_complete(
     payload: RegisterCompleteRequest,
     db: AsyncSession = Depends(get_db),
 ):
+    # Token Validation
     try:
         claims = jwt.decode(
             payload.registration_token,
@@ -576,6 +571,7 @@ async def register_complete(
             detail="Invalid registration token.",
         )
 
+    # Session Record
     completion_record = (
         await db.execute(
             select(EmailOTP).where(
@@ -595,6 +591,7 @@ async def register_complete(
             detail="Registration session expired. Please verify your email again.",
         )
 
+    # College & Rules
     college = None
     if payload.college_code:
         college = await get_college_by_code_or_default(db, payload.college_code)
@@ -614,7 +611,7 @@ async def register_complete(
                 hint = roll_rule.get("hint") or "Invalid roll number format for this college"
                 raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=hint)
 
-    # Check duplicates within the selected college cleanly
+    # Uniqueness Check
     if (
         await db.execute(select(User).where(User.college_id == college.id, User.email == reg_email))
     ).scalars().first():
@@ -651,7 +648,7 @@ async def register_complete(
     )
 
 
-# Verify password and send two-factor OTP
+# Login
 @router.post("/login", response_model=LoginResponse)
 async def login(
     request: Request,
@@ -661,13 +658,7 @@ async def login(
 ):
     email = payload.email.strip().lower()
 
-    # Two-layer rate limit (review §1.2.1). Per-account: throttles online
-    # password guessing of a single mailbox; attempts count regardless of
-    # success — that is the point. Per-gateway floor: calibrated far above a
-    # whole classroom logging in through one shared NAT address, so genuine
-    # students never trip it (budget rationale in services/rate_limiter.py).
-    # IP keyed on CF-Connecting-IP (edge-controlled; XFF is spoofable — see
-    # limiter_ip). Attempts count regardless of success — that is the point.
+    # Rate Limits
     client_ip = limiter_ip(request)
     rate_key = f"{normalize_college_code(payload.college_code) or 'DEFAULT'}:{email}"
     if not await login_email_limiter.check(rate_key) or not await login_ip_limiter.check(client_ip):
@@ -676,6 +667,7 @@ async def login(
             detail="Too many login attempts. Please try again shortly.",
         )
 
+    # Account Lookup — requires college_code only when email spans multiple colleges
     college: Optional[College] = None
     if payload.college_code:
         college = await get_college_by_code_or_default(db, payload.college_code)
@@ -694,6 +686,7 @@ async def login(
         if user:
             college = await get_college_for_user(db, user)
 
+    # Password Check — runs dummy bcrypt hash for unknown emails to mask timing
     pw_hash = user.hashed_password if user else DUMMY_BCRYPT_HASH
     password_ok = await asyncio.to_thread(verify_password, payload.password, pw_hash)
     if not user or not password_ok:
@@ -707,12 +700,11 @@ async def login(
             detail="Account has been deactivated",
         )
 
-    # Generate 2FA OTP code and expiration
+    # OTP Issue
     otp_code = generate_otp()
     expires_at = datetime.now(timezone.utc) + timedelta(minutes=settings.OTP_EXPIRE_MINUTES)
     otp_college_id = college.id if college else user.college_id
 
-    # Delete prior login OTPs in bulk
     await db.execute(
         delete(EmailOTP).where(
             EmailOTP.college_id == otp_college_id,
@@ -721,7 +713,6 @@ async def login(
         )
     )
 
-    # Save new login OTP record
     new_otp = EmailOTP(
         id=uuid.uuid4(),
         college_id=otp_college_id,
@@ -734,7 +725,6 @@ async def login(
     db.add(new_otp)
     await db.commit()
 
-    # Dispatch 2FA email in background
     background_tasks.add_task(dispatch_otp_email, email, otp_code, purpose="LOGIN")
 
     return LoginResponse(
@@ -744,7 +734,7 @@ async def login(
     )
 
 
-# Verify two-factor login OTP and issue token
+# Verify Login
 @router.post("/login/verify-otp", response_model=TokenResponse)
 async def login_verify_otp(
     payload: VerifyOtpRequest,
@@ -756,14 +746,14 @@ async def login_verify_otp(
     if payload.college_code:
         college = await get_college_by_code_or_default(db, payload.college_code)
 
-    # Find latest login OTP record
+    # OTP Lookup
     otp_stmt = select(EmailOTP).where(EmailOTP.email == email, EmailOTP.purpose == "LOGIN")
     if college is not None:
         otp_stmt = otp_stmt.where(EmailOTP.college_id == college.id)
     result = await db.execute(otp_stmt.order_by(EmailOTP.created_at.desc()))
     otp_record = result.scalars().first()
 
-    # Validate OTP record and expiration
+    # Expiry Guard — deletes expired OTP rows on first failed check
     if not otp_record or now > ensure_utc(otp_record.expires_at):
         if otp_record:
             await db.delete(otp_record)
@@ -775,8 +765,8 @@ async def login_verify_otp(
 
     await _verify_otp_code_or_raise(db, otp_record, payload.otp_code)
 
+    # Atomic Consume — DELETE RETURNING with attempts < 5 prevents concurrent reuse
     otp_college_id = otp_record.college_id or (college.id if college else None)
-    # Atomically consume verified OTP record so concurrent replays fail
     consumed_id = (
         await db.execute(
             delete(EmailOTP)
@@ -791,7 +781,7 @@ async def login_verify_otp(
             detail="Verification code is invalid or has expired. Please request a new code.",
         )
 
-    # Look up authenticated user scoped cleanly by college
+    # Account Activation
     u_stmt = select(User).where(User.email == email)
     if otp_college_id is not None:
         u_stmt = u_stmt.where(User.college_id == otp_college_id)
@@ -808,7 +798,7 @@ async def login_verify_otp(
     return await _issue_token_for_user(user, db)
 
 
-# Resend OTP with cooldown check
+# Resend OTP
 @router.post("/otp/resend", response_model=OtpSentResponse)
 async def resend_otp(
     request: Request,
@@ -820,20 +810,13 @@ async def resend_otp(
     purpose = payload.purpose.strip().upper()
     now = datetime.now(timezone.utc)
 
-    # M1 (security audit): purpose is client-supplied — an arbitrary string
-    # would open a fresh (email, purpose) row, bypassing the 45s cooldown and
-    # dispatching free SMTP to any address. Only the two real purposes may pass.
     if purpose not in ("REGISTER", "LOGIN"):
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail="Invalid OTP purpose.",
         )
 
-    # M1 (audit): the endpoint is unauthenticated, so budgets live here —
-    # per-mailbox cap (inbox bombing / Brevo plan burning on one victim) and a
-    # generous per-IP floor calibrated like login's: a shared campus NAT must
-    # survive a burst of legitimate resends, so the IP layer only stops
-    # distributed spraying. Rejected 429 attempts do not consume budget.
+    # Rate Limits
     college = await get_college_by_code_or_default(db, payload.college_code) if payload.college_code else None
     client_ip = limiter_ip(request)
     rate_key = f"{college.code if college else 'DEFAULT'}:{email}"
@@ -843,7 +826,7 @@ async def resend_otp(
             detail="Too many code requests. Please try again later.",
         )
 
-    # Check recent OTP to enforce 45s cooldown
+    # Cooldown Check
     recent_stmt = select(EmailOTP).where(EmailOTP.email == email, EmailOTP.purpose == purpose)
     if college is not None:
         recent_stmt = recent_stmt.where(EmailOTP.college_id == college.id)
@@ -858,17 +841,12 @@ async def resend_otp(
                 detail=f"Please wait {wait_time}s before requesting a new code.",
             )
 
-    # Generate new OTP code
+    # OTP Refresh
     otp_code = generate_otp()
     expires_at = now + timedelta(minutes=settings.OTP_EXPIRE_MINUTES)
 
-    # Update existing OTP record or create new one
     if last_otp:
         last_otp.otp_code = otp_code
-        # M1: do NOT zero attempts here — the 5-wrong-tries budget must survive
-        # resends, otherwise an attacker refreshes it every 45s cooldown tick.
-        # A user who mistyped still gets a fresh correct code with the
-        # remaining budget until expiry.
         last_otp.expires_at = expires_at
         last_otp.created_at = now
     else:
@@ -885,7 +863,6 @@ async def resend_otp(
 
     await db.commit()
 
-    # Dispatch email in background
     background_tasks.add_task(dispatch_otp_email, email, otp_code, purpose=purpose)
 
     return OtpSentResponse(
@@ -896,7 +873,7 @@ async def resend_otp(
     )
 
 
-# Retrieve profile of current authenticated user
+# Current Profile
 @router.get("/me", response_model=UserResponse)
 async def get_my_profile(
     current_user: User = Depends(get_current_user),
@@ -905,8 +882,7 @@ async def get_my_profile(
     return await _to_user_response(current_user, db)
 
 
-# Replace the owner's avatar. The original bytes are never persisted: only a
-# tiny processed 1:1 JPEG and its palette live in the DB.
+# Upload Photo
 @router.put("/me/profile-photo", response_model=UserResponse)
 async def put_my_profile_photo(
     payload: ProfilePhotoUploadRequest,
@@ -918,11 +894,14 @@ async def put_my_profile_photo(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
             detail="Too many profile photo changes this hour. Please try again later.",
         )
+
+    # Image Processing — runs Pillow resize/decode off the event loop
     try:
         processed = await asyncio.to_thread(process_profile_photo, payload.image_base64)
     except ProfilePhotoError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.detail)
 
+    # Photo Persistence
     photo = (
         await db.execute(
             select(UserProfilePhoto).where(UserProfilePhoto.user_id == current_user.id)
@@ -942,8 +921,7 @@ async def put_my_profile_photo(
     return await _to_user_response(current_user, db)
 
 
-# Owner-only fetch. There is deliberately no /users/{id}/profile-photo route:
-# avatars are private to the account owner, so no cross-user ID path exists.
+# Fetch Photo — immutable Cache-Control works because URL carries ?v=etag
 @router.get("/me/profile-photo")
 async def get_my_profile_photo(
     request: Request,
@@ -973,6 +951,7 @@ async def get_my_profile_photo(
     )
 
 
+# Delete Photo
 @router.delete("/me/profile-photo", response_model=UserResponse)
 async def delete_my_profile_photo(
     current_user: User = Depends(get_current_user),
@@ -985,12 +964,7 @@ async def delete_my_profile_photo(
     return await _to_user_response(current_user, db)
 
 
-# R7: server-side logout. Bumps the account's token_version so EVERY token
-# ever issued for this user — including the caller's — is rejected from the
-# next request on. The next successful login issues a token at the new
-# version, so logout never locks the account out. (Client-side token deletion
-# alone left "logged out" tokens valid until expiry; a stolen device copy of
-# the token keeps a live session today.)
+# Logout — bumps token_version so all existing JWTs fail validation
 @router.post("/logout")
 async def logout(
     current_user: User = Depends(get_current_user),

@@ -1,3 +1,5 @@
+// Timeline Tests
+
 package com.college.feature.attendance.viewmodel
 
 import com.college.feature.attendance.game.GRID_R1_TAP
@@ -24,8 +26,10 @@ import org.junit.Test
 import retrofit2.Retrofit
 import retrofit2.converter.gson.GsonConverterFactory
 
+// Timeline Suite
 class Timeline40sTest {
 
+    // Early Face
     @Test
     fun retrofitSubmitEarlyFaceBinarySendsExpectedPostAndParsesResponse() = runBlocking {
         var capturedUrl: String? = null
@@ -64,6 +68,7 @@ class Timeline40sTest {
         assertEquals(true, res.body()?.faceVerified)
     }
 
+    // Grid Timing
     @Test
     fun chimpScheduleMatches22SecondFourRoundBudgetWith14SecondR3Trigger() {
         assertEquals(3_500L, GRID_R1_VIEW + GRID_R1_TAP)
@@ -74,6 +79,7 @@ class Timeline40sTest {
         assertEquals(22_000L, GRID_TOTAL_DURATION_MS)
     }
 
+    // Latch Delay — skips wait window when <= 1 eligible session exists
     @Test
     fun conditionalLatchWindowDropsToZeroForZeroOrOneEligibleSession() {
         assertEquals(0L, AttendanceViewModel.computeLatchDelayMs(0))
@@ -82,6 +88,7 @@ class Timeline40sTest {
         assertEquals(1_500L, AttendanceViewModel.computeLatchDelayMs(null))
     }
 
+    // Teacher Countdown
     @Test
     fun teacherTickStateTransitionsCleanlyBetween10sWarmupAnd30sCountdown() {
         assertEquals(10 to 30, AttendanceViewModel.computeTeacherTickState(40_000L))

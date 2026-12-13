@@ -2,7 +2,7 @@ package com.college.feature.attendance.camera
 
 import java.nio.ByteBuffer
 
-// Holds the evaluation result for a candidate camera frame
+// Quality Result
 data class FrameQuality(
     val isAcceptable: Boolean,
     val sharpnessScore: Double,
@@ -10,7 +10,7 @@ data class FrameQuality(
     val rejectionReason: String? = null
 )
 
-// Evaluates raw camera luminance buffers for blur and exposure
+// Quality Scorer — evaluates raw Y-plane luminance directly without RGB or Bitmap allocations
 object FrameQualityScorer {
 
     private const val MIN_FACE_BRIGHTNESS = 12.0
@@ -20,6 +20,7 @@ object FrameQualityScorer {
     private const val DEFAULT_SAMPLE_STEP = 4
     private const val ROI_SAMPLE_STEP = 2
 
+    // Exposure Probe
     private data class ExposureProbe(
         val acceptable: Boolean,
         val earlyCenterMean: Double,
@@ -27,6 +28,7 @@ object FrameQualityScorer {
         val rejectionReason: String? = null
     )
 
+    // Exposure Sampling
     private fun runEarlyExposureProbe(
         buffer: ByteBuffer,
         width: Int,
@@ -69,10 +71,7 @@ object FrameQualityScorer {
         return ExposureProbe(true, earlyCenterMean, earlyPerimeterMean)
     }
 
-    /**
-     * Sub-millisecond pre-gate executed before ML Kit face detection to skip
-     * pitch-dark or completely washed-out frames without waking the neural detector.
-     */
+    // Fast Pre-Gate — skips pitch-dark or washed-out frames before waking ML Kit
     fun probeFastExposure(
         buffer: ByteBuffer,
         width: Int,
@@ -93,9 +92,7 @@ object FrameQualityScorer {
         return overallAvg >= 12.0 && center <= 248.0
     }
 
-    /**
-     * Evaluates exposure and Laplacian sharpness strictly inside a detected face's raw Y-plane ROI.
-     */
+    // Face ROI
     fun scoreFaceRoi(
         buffer: ByteBuffer,
         width: Int,
@@ -133,7 +130,7 @@ object FrameQualityScorer {
         )
     }
 
-    // Evaluates a raw Y-plane buffer directly without allocating bitmaps or RGB conversions
+    // Buffer Scoring
     fun scoreBuffer(
         buffer: ByteBuffer,
         width: Int,
@@ -191,7 +188,7 @@ object FrameQualityScorer {
             )
         }
 
-        // Center ROI bounds where face resides (fallback path), clamped inside valid 5-point stencil coordinates
+        // Center ROI — clamped inside valid 5-point stencil coordinates
         val minRoiX = (width * 0.25).toInt().coerceAtLeast(sampleStep).coerceAtLeast(1)
         val maxRoiX = (width * 0.75).toInt().coerceAtMost(width - sampleStep).coerceAtMost(width - 1)
         val minRoiY = (height * 0.20).toInt().coerceAtLeast(sampleStep).coerceAtLeast(1)
@@ -212,6 +209,7 @@ object FrameQualityScorer {
         )
     }
 
+    // Laplacian Variance — 5-point stencil in Y-plane measures edge sharpness and backlight ratio
     private fun evaluateRoiLaplacian(
         buffer: ByteBuffer,
         limit: Int,

@@ -1,3 +1,5 @@
+# Face Enrollment
+import base64
 import io
 
 import numpy as np
@@ -9,11 +11,12 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 
 from app.database import get_db
 from app.main import app
-from app.models.attendance import AttendanceRecord, Base, FaceEnrollment, User
-from app.services.face_engine import face_registry
+from app.models.attendance import AttendanceRecord, AttendanceSession, Base, FaceEnrollment, User
+from app.services.face_engine import FaceCapture, face_registry
 from tests.test_backend import _register_battery_student, _register_test_teacher
 
 
+# Match & Mismatch
 @pytest.mark.anyio
 async def test_flipped_student_1to1_match_and_remark_grade_mismatch():
     face_registry.clear_all()
@@ -22,6 +25,7 @@ async def test_flipped_student_1to1_match_and_remark_grade_mismatch():
         await conn.run_sync(Base.metadata.create_all)
     factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
 
+    # DB Override
     async def override_get_db():
         async with factory() as session:
             yield session
@@ -46,6 +50,7 @@ async def test_flipped_student_1to1_match_and_remark_grade_mismatch():
         async with AsyncClient(transport=transport, base_url="http://test") as client:
             token = await _register_battery_student(client, factory)
             headers["Authorization"] = f"Bearer {token}"
+            # Seed Enrollment
             async with factory() as session:
                 student = (await session.execute(select(User).where(User.role == "STUDENT"))).scalars().first()
                 assert student is not None
@@ -64,7 +69,7 @@ async def test_flipped_student_1to1_match_and_remark_grade_mismatch():
                 await session.commit()
                 student_id = student.id
 
-            # Match: verified, no classmate cross-comparison, no 403.
+            # Matching Capture
             res = await client.post(
                 "/api/v1/attendance/sessions/AUTO-101/submit-neighbors",
                 content=raw, headers=headers,
@@ -73,7 +78,7 @@ async def test_flipped_student_1to1_match_and_remark_grade_mismatch():
             assert res.json()["face_verified"] is True
             assert "1:1 FACE VERIFIED" in res.json()["face_diagnostic"]
 
-            # Mismatch: remark-grade hold, never a hard 403.
+            # Orthogonal Mismatch — zero cosine similarity forces mismatch review
             orthogonal = [0.0] * len(vec)
             orthogonal[0], orthogonal[1] = -vec[1], vec[0]
             norm = float(np.linalg.norm(orthogonal))
@@ -109,6 +114,7 @@ async def test_flipped_student_1to1_match_and_remark_grade_mismatch():
         await engine.dispose()
 
 
+# Override & Reset
 @pytest.mark.anyio
 async def test_mismatch_override_resets_enrollment_and_head_width_swap_recovers():
     face_registry.clear_all()
@@ -117,6 +123,7 @@ async def test_mismatch_override_resets_enrollment_and_head_width_swap_recovers(
         await conn.run_sync(Base.metadata.create_all)
     factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
 
+    # DB Override
     async def override_get_db():
         async with factory() as session:
             yield session
@@ -146,7 +153,7 @@ async def test_mismatch_override_resets_enrollment_and_head_width_swap_recovers(
             live_dim = len(capture.embedding.flatten())
             wrong_dim = 128 if live_dim != 128 else 512
 
-            # 1) Stored enrollment from a different head width must auto-reset via open-set harvest.
+            # Stale Dimension — simulates model upgrade changing embedding size
             async with factory() as session:
                 student = (await session.execute(select(User).where(User.role == "STUDENT"))).scalars().first()
                 assert student is not None
@@ -182,7 +189,7 @@ async def test_mismatch_override_resets_enrollment_and_head_width_swap_recovers(
                 assert row.ref_count == 1
                 assert len(row.embeddings[0]["vec"]) == live_dim
 
-                # 2) Trigger IDENTITY_MISMATCH_REVIEW using an orthogonal flipped template.
+                # Orthogonal Mismatch
                 vec = capture.embedding.flatten().tolist()
                 orth = [0.0] * len(vec)
                 orth[0], orth[1] = -vec[1], vec[0]
@@ -216,7 +223,7 @@ async def test_mismatch_override_resets_enrollment_and_head_width_swap_recovers(
                 assert "blur=" in (rec.remarks or "") and "rescued=" in (rec.remarks or "")
                 rec_id = rec.id
 
-            # Teacher verifies the student -> poisoned FaceEnrollment must reset cleanly.
+            # Teacher Override — clearing enrollment prevents locked-out student from re-failing
             res_override = await client.patch(
                 f"/api/v1/attendance/records/{rec_id}/override",
                 headers={"Authorization": f"Bearer {tok_teacher}"},
@@ -231,7 +238,7 @@ async def test_mismatch_override_resets_enrollment_and_head_width_swap_recovers(
                 )).scalars().first()
                 assert row_after is None
 
-            # Re-enroll once, then test explicit teacher reset endpoint + student 403 guard.
+            # Reset Permissions
             face_registry.clear_all()
             await client.post(
                 "/api/v1/attendance/sessions/AUTO-101/submit-neighbors",
@@ -259,23 +266,23 @@ async def test_mismatch_override_resets_enrollment_and_head_width_swap_recovers(
         await engine.dispose()
 
 
+# Backup Rescue
 @pytest.mark.anyio
 async def test_backup_face_lazy_rescue_and_zero_cpu_when_primary_passes(monkeypatch):
-    import base64
-
     face_registry.clear_all()
     engine = create_async_engine("sqlite+aiosqlite:///:memory:", echo=False)
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
     factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
 
+    # DB Override
     async def override_get_db():
         async with factory() as session:
             yield session
 
     app.dependency_overrides[get_db] = override_get_db
 
-    # Two distinct solid-color synthetic images -> orthogonal/distinct synthetic embeddings in pytest
+    # Test Frames
     img_good = Image.new("RGB", (100, 100), color=(210, 140, 100))
     buf_good = io.BytesIO()
     img_good.save(buf_good, format="JPEG")
@@ -293,6 +300,7 @@ async def test_backup_face_lazy_rescue_and_zero_cpu_when_primary_passes(monkeypa
         async with AsyncClient(transport=transport, base_url="http://test") as client:
             token = await _register_battery_student(client, factory)
             headers = {"Authorization": f"Bearer {token}"}
+            # Seed Enrollment
             async with factory() as session:
                 student = (await session.execute(select(User).where(User.role == "STUDENT"))).scalars().first()
                 assert student is not None
@@ -312,11 +320,11 @@ async def test_backup_face_lazy_rescue_and_zero_cpu_when_primary_passes(monkeypa
                 ))
                 await session.commit()
 
-            # Track extract_capture calls and return orthogonal vector for raw_bad
+            # Capture Spy — counts calls to verify backup frame stays unused on primary pass
             calls = {"n": 0}
             orig_extract = face_registry.engine.extract_capture
-            from app.services.face_engine import FaceCapture
 
+            # Extract Hook
             def counted_extract(b):
                 calls["n"] += 1
                 cap = orig_extract(b)
@@ -330,7 +338,7 @@ async def test_backup_face_lazy_rescue_and_zero_cpu_when_primary_passes(monkeypa
 
             monkeypatch.setattr(face_registry.engine, "extract_capture", counted_extract)
 
-            # 1) Primary passes -> backup is NOT even decoded (calls == 1)
+            # Primary Pass — single extraction confirms backup frame costs zero CPU
             res_ok = await client.post(
                 "/api/v1/attendance/sessions/AUTO-101/submit-neighbors",
                 headers=headers,
@@ -346,7 +354,7 @@ async def test_backup_face_lazy_rescue_and_zero_cpu_when_primary_passes(monkeypa
             assert res_ok.json()["face_verified"] is True
             assert calls["n"] == 1
 
-            # 2) Primary mismatches 1:1 -> backup rescues in SAME request (calls increases by 2 -> total 3)
+            # Rescue Fallback
             res_rescue = await client.post(
                 "/api/v1/attendance/sessions/AUTO-101/submit-neighbors",
                 headers=headers,
@@ -367,17 +375,16 @@ async def test_backup_face_lazy_rescue_and_zero_cpu_when_primary_passes(monkeypa
         await engine.dispose()
 
 
+# Flagged Faces
 @pytest.mark.anyio
 async def test_flagged_faces_includes_1to1_mismatch_and_survives_session_lock():
-    import base64
-    from app.models.attendance import AttendanceSession
-
     face_registry.clear_all()
     engine = create_async_engine("sqlite+aiosqlite:///:memory:", echo=False)
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
     factory = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
 
+    # DB Override
     async def override_get_db():
         async with factory() as session:
             yield session
@@ -403,6 +410,7 @@ async def test_flagged_faces_includes_1to1_mismatch_and_survives_session_lock():
             norm = float(np.linalg.norm(orth))
             orth = [x / norm for x in orth]
 
+            # Seed Mismatch
             async with factory() as session:
                 student = (await session.execute(select(User).where(User.role == "STUDENT"))).scalars().first()
                 session.add(FaceEnrollment(
@@ -419,7 +427,7 @@ async def test_flagged_faces_includes_1to1_mismatch_and_survives_session_lock():
                 ))
                 await session.commit()
 
-            # Trigger 1:1 mismatch
+            # Mismatch Submission
             res_sub = await client.post(
                 "/api/v1/attendance/sessions/AUTO-101/submit-neighbors",
                 content=raw,
@@ -433,7 +441,7 @@ async def test_flagged_faces_includes_1to1_mismatch_and_survives_session_lock():
             assert res_sub.status_code == 200, res_sub.text
             assert res_sub.json()["face_verified"] is False
 
-            # Simulate session lock (clears active matrices/embeddings, retains flagged thumbnails)
+            # Session Cleanup — clears in-RAM embeddings so DB-backed mismatch survival is tested
             async with factory() as session:
                 sess = (await session.execute(select(AttendanceSession))).scalars().first()
                 assert sess is not None

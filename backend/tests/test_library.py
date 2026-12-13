@@ -1,4 +1,4 @@
-# Library router integration test suite
+# Library API
 import uuid
 from uuid import UUID
 
@@ -11,16 +11,15 @@ from app.config import settings
 from app.core.security import hash_password
 from app.database import get_db
 from app.main import app
-from app.models.attendance import Base, User, EmailOTP
+from app.models.attendance import Base, EmailOTP, User
 from app.models.library import Book, BookReservation
-from sqlalchemy import select
 
 LIBRARY_URL = "/api/v1/library/books"
 
 _current_session_factory = None
 
 
-# Creates isolated in-memory test database session
+# Test DB
 async def _make_test_env():
     global _current_session_factory
     test_engine = create_async_engine("sqlite+aiosqlite:///:memory:", echo=False)
@@ -28,6 +27,7 @@ async def _make_test_env():
         await conn.run_sync(Base.metadata.create_all)
     session_factory = async_sessionmaker(test_engine, class_=AsyncSession, expire_on_commit=False)
 
+    # DB Override
     async def override_get_db():
         async with session_factory() as session:
             yield session
@@ -37,7 +37,7 @@ async def _make_test_env():
     return session_factory
 
 
-# Builds sample book creation request payload
+# Book Payload
 def _book_payload(isbn: str, title: str = "Computer Networks", copies: int = 3) -> dict:
     return {
         "title": title,
@@ -49,6 +49,7 @@ def _book_payload(isbn: str, title: str = "Computer Networks", copies: int = 3) 
     }
 
 
+# OTP Login
 async def _login(client: AsyncClient, email: str, password: str = "Password123!") -> dict:
     login = await client.post("/api/v1/auth/login", json={"email": email, "password": password})
     assert login.status_code == 200, login.text
@@ -60,6 +61,7 @@ async def _login(client: AsyncClient, email: str, password: str = "Password123!"
     return {"Authorization": f"Bearer {v.json()['access_token']}"}
 
 
+# User Registration
 async def _register_and_login(
     client: AsyncClient, *, name: str, email: str, role: str, roll_number: str
 ) -> dict:
@@ -83,7 +85,7 @@ async def _register_and_login(
     return {"Authorization": f"Bearer {v.json()['access_token']}"}
 
 
-# Inserts privileged role user directly into database
+# Role Seeding — bypasses public registration because staff and dev accounts cannot self-signup
 async def _insert_role_user(session_factory, *, name: str, email: str, role: str, roll_number: str):
     async with session_factory() as session:
         session.add(
@@ -100,15 +102,14 @@ async def _insert_role_user(session_factory, *, name: str, email: str, role: str
         await session.commit()
 
 
+# Book Seeding
 async def _seed_books(session_factory, books: list[dict]):
     async with session_factory() as session:
         session.add_all([Book(**spec) for spec in books])
         await session.commit()
 
 
-# ─────────────────────────────────────────────
-# Route surface & seed data
-# ─────────────────────────────────────────────
+# Route Registration
 def test_library_routes_registered():
     paths = list(app.openapi()["paths"].keys())
     assert "/api/v1/library/books" in paths
@@ -116,6 +117,7 @@ def test_library_routes_registered():
     assert "/api/v1/library/books/{book_id}/reserve" in paths
 
 
+# Seed Integrity
 def test_library_seed_data_integrity():
     from app.seed import SAMPLE_LIBRARY_BOOKS
 
@@ -129,9 +131,7 @@ def test_library_seed_data_integrity():
         assert spec["shelf_location"]
 
 
-# ─────────────────────────────────────────────
-# Browsing: authentication, search & filters
-# ─────────────────────────────────────────────
+# Auth Guard
 @pytest.mark.anyio
 async def test_library_unauthenticated_browse_rejected():
     await _make_test_env()
@@ -141,6 +141,7 @@ async def test_library_unauthenticated_browse_rejected():
     assert response.status_code == 401
 
 
+# Search & Filter
 @pytest.mark.anyio
 async def test_library_student_search_and_category_filter():
     session_factory = await _make_test_env()
@@ -211,9 +212,7 @@ async def test_library_student_search_and_category_filter():
         assert len(combined.json()) == 1
 
 
-# ─────────────────────────────────────────────
-# RBAC: students can browse but never mutate
-# ─────────────────────────────────────────────
+# Student RBAC
 @pytest.mark.anyio
 async def test_library_student_403_on_inventory_crud():
     session_factory = await _make_test_env()
@@ -242,14 +241,11 @@ async def test_library_student_403_on_inventory_crud():
         forbidden_delete = await client.delete(f"{LIBRARY_URL}/{book_id}", headers=student_headers)
         assert forbidden_delete.status_code == 403
 
-        # A student may still RESERVE (student/teacher workflow)
         reserve = await client.post(f"{LIBRARY_URL}/{book_id}/reserve", headers=student_headers)
         assert reserve.status_code == 200
 
 
-# ─────────────────────────────────────────────
-# Staff / Developer inventory lifecycle
-# ─────────────────────────────────────────────
+# Inventory CRUD
 @pytest.mark.anyio
 async def test_library_staff_and_dev_crud_lifecycle():
     session_factory = await _make_test_env()
@@ -264,7 +260,7 @@ async def test_library_staff_and_dev_crud_lifecycle():
     async with AsyncClient(transport=transport, base_url="http://test") as client:
         staff_headers = await _login(client, "sarah@univ.edu")
 
-        # 1) Staff intake: normalized ISBN/category, every copy starts available
+        # Book Creation
         created = await client.post(
             LIBRARY_URL,
             headers=staff_headers,
@@ -278,7 +274,7 @@ async def test_library_staff_and_dev_crud_lifecycle():
         assert book["available_copies"] == 3
         book_id = book["id"]
 
-        # 2) Same ISBN, differently hyphenated — still a duplicate
+        # Duplicate ISBN
         duplicate = await client.post(
             LIBRARY_URL,
             headers=staff_headers,
@@ -286,7 +282,7 @@ async def test_library_staff_and_dev_crud_lifecycle():
         )
         assert duplicate.status_code == 409
 
-        # 3) Staff update metadata and stock
+        # Book Update
         updated = await client.put(
             f"{LIBRARY_URL}/{book_id}",
             headers=staff_headers,
@@ -296,7 +292,7 @@ async def test_library_staff_and_dev_crud_lifecycle():
         assert updated.json()["title"].endswith("& Tools")
         assert updated.json()["total_copies"] == 2
 
-        # 4) Invariant: available_copies may never exceed total_copies
+        # Copy Bounds
         bad_both = await client.put(
             f"{LIBRARY_URL}/{book_id}",
             headers=staff_headers,
@@ -311,7 +307,7 @@ async def test_library_staff_and_dev_crud_lifecycle():
         )
         assert bad_available_only.status_code == 422
 
-        # 5) Developer also gets intake rights (single copy to test reserve exhaust)
+        # Developer Access
         dev_login = await _login(client, "alex@univ.edu")
         dev_created = await client.post(
             LIBRARY_URL,
@@ -321,12 +317,12 @@ async def test_library_staff_and_dev_crud_lifecycle():
         assert dev_created.status_code == 201
         dev_book_id = dev_created.json()["id"]
 
-        # 6) Staff reserve works too (all authenticated roles may reserve)
+        # Staff Reserve
         staff_reserve = await client.post(f"{LIBRARY_URL}/{dev_book_id}/reserve", headers=staff_headers)
         assert staff_reserve.status_code == 200
         assert staff_reserve.json()["available_copies"] == 0
 
-        # 7) Removal + repeated removal (404)
+        # Book Deletion
         removed = await client.delete(f"{LIBRARY_URL}/{dev_book_id}", headers=staff_headers)
         assert removed.status_code == 204
 
@@ -338,9 +334,7 @@ async def test_library_staff_and_dev_crud_lifecycle():
         assert removed_again.status_code == 404
 
 
-# ─────────────────────────────────────────────
-# Reserve: atomic decrement + zero-copy conflict
-# ─────────────────────────────────────────────
+# Reservation Stock
 @pytest.mark.anyio
 async def test_library_reserve_decrement_and_zero_copy_conflict():
     session_factory = await _make_test_env()
@@ -370,7 +364,6 @@ async def test_library_reserve_decrement_and_zero_copy_conflict():
         assert first.status_code == 200
         assert first.json()["available_copies"] == 1
 
-        # Same user cannot reserve the same book twice while reservation is active.
         duplicate = await client.post(f"{LIBRARY_URL}/{book_id}/reserve", headers=student_headers)
         assert duplicate.status_code == 409
         assert "already" in duplicate.json().get("detail", "").lower()
@@ -384,7 +377,7 @@ async def test_library_reserve_decrement_and_zero_copy_conflict():
         detail = last_copy_gone.json().get("detail", "").lower()
         assert "no copies" in detail or "available" in detail or "already" in detail
 
-        # The stock counter must never go negative, and every hold is logged
+        # DB State
         async with session_factory() as session:
             row = (await session.execute(select(Book).where(Book.id == UUID(book_id)))).scalar_one()
             assert row.available_copies == 0
@@ -397,9 +390,7 @@ async def test_library_reserve_decrement_and_zero_copy_conflict():
             assert all(r.user_id is not None for r in reservations)
 
 
-# ─────────────────────────────────────────────
-# Unknown-book 404s
-# ─────────────────────────────────────────────
+# Missing Book
 @pytest.mark.anyio
 async def test_library_unknown_book_404s():
     session_factory = await _make_test_env()
@@ -424,9 +415,7 @@ async def test_library_unknown_book_404s():
         assert reserve_miss.status_code == 404
 
 
-# ─────────────────────────────────────────────
-# ISBN Barcode Lookup & Metadata Extraction
-# ─────────────────────────────────────────────
+# ISBN Lookup
 @pytest.mark.anyio
 async def test_library_book_lookup_and_edition_overview():
     session_factory = await _make_test_env()
@@ -438,7 +427,7 @@ async def test_library_book_lookup_and_edition_overview():
     async with AsyncClient(transport=transport, base_url="http://test") as client:
         staff_headers = await _login(client, "alice@univ.edu")
 
-        # 1. Lookup a valid ISBN (Computer Networking - Kurose & Ross)
+        # Remote Lookup — tolerates non-200 when external ISBN service is offline
         lookup_res = await client.get(f"{LIBRARY_URL}/lookup/9780133594140", headers=staff_headers)
         if lookup_res.status_code == 200:
             data = lookup_res.json()
@@ -447,11 +436,10 @@ async def test_library_book_lookup_and_edition_overview():
             assert data["isbn"] == "9780133594140"
             assert data["source"] is not None
 
-        # 2. Lookup an invalid ISBN
         bad_lookup = await client.get(f"{LIBRARY_URL}/lookup/9799999999999", headers=staff_headers)
         assert bad_lookup.status_code == 404
 
-        # 3. Add book with edition, overview, index, and table_of_contents
+        # Metadata Creation
         book_payload = {
             "title": "Quantum Computation and Quantum Information",
             "author": "Michael A. Nielsen, Isaac L. Chuang",
@@ -471,7 +459,7 @@ async def test_library_book_lookup_and_edition_overview():
         assert "Comprehensive introduction" in created["overview"]
         assert "1. Introduction and overview" in created["table_of_contents"]
 
-        # 4. Lookup now finds it from Local Catalogue even if offline
+        # Local Catalog
         local_lookup = await client.get(f"{LIBRARY_URL}/lookup/9781107002173", headers=staff_headers)
         assert local_lookup.status_code == 200
         assert local_lookup.json()["title"] == "Quantum Computation and Quantum Information"
@@ -481,9 +469,9 @@ async def test_library_book_lookup_and_edition_overview():
         assert local_lookup.json()["source"] == "Local Catalogue"
 
 
+# Reservation Cap
 @pytest.mark.anyio
 async def test_library_per_user_reservation_cap():
-    # review §1.3.2: no per-user cap meant one account could tie up the catalog
     session_factory = await _make_test_env()
     await _insert_role_user(
         session_factory, name="Sarah Cap", email="sarahcap@univ.edu", role="STAFF", roll_number="LIB010"
@@ -506,17 +494,16 @@ async def test_library_per_user_reservation_cap():
             client, name="Ida Hoard", email="ida@univ.edu", role="STUDENT", roll_number="22BCSE010"
         )
 
-        # First three holds succeed
+        # Cap Saturation
         for i in range(3):
             ok = await client.post(f"{LIBRARY_URL}/{book_ids[i]}/reserve", headers=student_headers)
             assert ok.status_code == 200, ok.text
 
-        # Fourth hold is refused by the hoarding cap, not by stock
         capped = await client.post(f"{LIBRARY_URL}/{book_ids[3]}/reserve", headers=student_headers)
         assert capped.status_code == 409, capped.text
         assert "Reservation limit reached" in capped.json()["detail"]
 
-        # Cancelling a hold frees budget for the next reservation
+        # Cancellation Recovery
         async with session_factory() as s:
             ida = (await s.execute(select(User).where(User.email == "ida@univ.edu"))).scalar_one()
             active = (

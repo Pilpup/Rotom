@@ -1,3 +1,5 @@
+# Book Lookup
+
 from __future__ import annotations
 
 import asyncio
@@ -5,6 +7,7 @@ import logging
 import re
 import weakref
 from typing import Optional
+
 import httpx
 
 from app.config import settings
@@ -15,6 +18,7 @@ logger = logging.getLogger("uvicorn.error")
 _lookup_clients_by_loop: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, httpx.AsyncClient] = weakref.WeakKeyDictionary()
 
 
+# HTTP Client — cached per event loop to avoid cross-loop socket reuse
 def _get_lookup_client() -> httpx.AsyncClient:
     loop = asyncio.get_running_loop()
     client = _lookup_clients_by_loop.get(loop)
@@ -24,12 +28,12 @@ def _get_lookup_client() -> httpx.AsyncClient:
     return client
 
 
-# Strips non-alphanumeric characters and normalizes ISBN string
+# ISBN Normalization
 def _normalize_isbn(raw: str) -> str:
     return re.sub(r"[^0-9X]", "", raw.strip().upper())
 
 
-# Strips HTML tags and excessive whitespace from metadata text
+# Text Cleanup
 def _clean_text(text: Optional[str]) -> Optional[str]:
     if not text:
         return None
@@ -37,7 +41,7 @@ def _clean_text(text: Optional[str]) -> Optional[str]:
     return clean if clean else None
 
 
-# Converts 13-digit ISBN to legacy 10-digit format for fallback lookups
+# ISBN-13 Conversion — OpenLibrary edition endpoint sometimes only indexes ISBN-10
 def _isbn13_to_10(isbn13: str) -> Optional[str]:
     if len(isbn13) != 13 or not isbn13.startswith("978"):
         return None
@@ -50,7 +54,7 @@ def _isbn13_to_10(isbn13: str) -> Optional[str]:
         return None
 
 
-# Parses and formats raw table of contents data into plain text lines
+# TOC Parser
 def _extract_toc(toc_raw) -> Optional[str]:
     if not toc_raw:
         return None
@@ -69,7 +73,7 @@ def _extract_toc(toc_raw) -> Optional[str]:
             elif isinstance(item, str) and item.strip():
                 lines.append(item.strip())
         return "\n".join(lines) if lines else None
-    elif isinstance(toc_raw, str) and toc_raw.strip():
+    if isinstance(toc_raw, str) and toc_raw.strip():
         text = toc_raw.strip()
         if " -- " in text and "\n" not in text:
             items = [s.strip() for s in text.split(" -- ") if s.strip()]
@@ -78,7 +82,7 @@ def _extract_toc(toc_raw) -> Optional[str]:
     return None
 
 
-# Fetches volume metadata from Google Books API
+# Google Books
 async def query_google_books(isbn: str, client: httpx.AsyncClient) -> Optional[dict]:
     params = {"q": f"isbn:{isbn}"}
     api_key = getattr(settings, "GOOGLE_BOOKS_API_KEY", "")
@@ -121,7 +125,7 @@ async def query_google_books(isbn: str, client: httpx.AsyncClient) -> Optional[d
     return None
 
 
-# Fetches volume metadata from OpenLibrary API with TOC fallback
+# OpenLibrary
 async def query_open_library(isbn: str, client: httpx.AsyncClient) -> Optional[dict]:
     url = "https://openlibrary.org/api/books"
     params = {
@@ -159,7 +163,7 @@ async def query_open_library(isbn: str, client: httpx.AsyncClient) -> Optional[d
                     index = classifications["dewey_decimal_class"][0]
                 table_of_contents = _extract_toc(data.get("table_of_contents"))
 
-                # Fallback to direct /isbn/{isbn}.json if jscmd=data lacked table_of_contents
+                # TOC Fallback — /api/books omits TOC on some records while /isbn/<id>.json includes it
                 if not table_of_contents:
                     isbns_to_check = [isbn]
                     isbn10 = _isbn13_to_10(isbn)
@@ -197,7 +201,7 @@ async def query_open_library(isbn: str, client: httpx.AsyncClient) -> Optional[d
     return None
 
 
-# Fetches volume metadata from ISBNdb API when API key is provided
+# ISBNdb
 async def query_isbndb(isbn: str, client: httpx.AsyncClient) -> Optional[dict]:
     api_key = getattr(settings, "ISBNDB_API_KEY", "")
     if not api_key:
@@ -231,13 +235,13 @@ async def query_isbndb(isbn: str, client: httpx.AsyncClient) -> Optional[dict]:
     return None
 
 
-# Resolves comprehensive book details by querying multiple providers concurrently
+# ISBN Lookup
 async def lookup_book_by_isbn(isbn: str) -> Optional[BookLookupResponse]:
     clean_isbn = _normalize_isbn(isbn)
     if not clean_isbn:
         return None
 
-    # Queries providers concurrently via event-loop-pooled HTTP client
+    # Provider Queries
     client = _get_lookup_client()
     gb_data, ol_data, isbndb_data = await asyncio.gather(
         query_google_books(clean_isbn, client),
@@ -249,6 +253,7 @@ async def lookup_book_by_isbn(isbn: str) -> Optional[BookLookupResponse]:
     if not sources:
         return None
 
+    # Base Record
     primary = sources[0]
     title = primary["title"]
     author = primary["author"]
@@ -259,7 +264,7 @@ async def lookup_book_by_isbn(isbn: str) -> Optional[BookLookupResponse]:
     index = primary["index"]
     source = primary["source"]
 
-    # Fills in missing fields from remaining providers
+    # Field Backfill
     for secondary in sources[1:]:
         contributed = False
         if not title and secondary.get("title"):
@@ -285,7 +290,6 @@ async def lookup_book_by_isbn(isbn: str) -> Optional[BookLookupResponse]:
         if (not index or index == "Main Hall") and sec_idx and sec_idx != "Main Hall":
             index = sec_idx
             contributed = True
-        # Provenance only lists providers that actually contributed a field.
         if contributed:
             source += f" + {secondary['source']}"
 

@@ -1,24 +1,23 @@
+# Attendance Schemas
+
 from datetime import date, datetime
 from typing import Annotated, Literal, Optional
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
 
-# Graph engine v3.1: clients report FULL visible-peer lists (up to the
-# engine's FULL_LIST_CAP = 64); the direct threshold scales with reported
-# list size, so truncating the list breaks the mesh math. The cap bounds
-# the persisted neighbor JSON and audit node degree only.
+# Neighbor Limits
 MAX_NEIGHBORS = 64
-# Peer IDs are roll numbers or device keys — well under 50 chars.
 NeighborId = Annotated[str, StringConstraints(min_length=1, max_length=50)]
 
 
-# Unit topic schemas
+# Topic Create
 class UnitTopicCreate(BaseModel):
     topic_order: int = Field(..., ge=1, description="Order index of the topic within the unit")
     topic_name: str = Field(..., min_length=1, description="Detailed topic description / experiment title")
 
 
+# Topic Response
 class UnitTopicResponse(BaseModel):
     id: UUID
     unit_id: UUID
@@ -29,7 +28,7 @@ class UnitTopicResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
-# Course unit schemas
+# Unit Create
 class CourseUnitCreate(BaseModel):
     unit_number: int = Field(..., ge=1, description="Unit number (1, 2, 3, etc.)")
     unit_title: str = Field(..., min_length=1, max_length=255, description="Title of the unit")
@@ -37,6 +36,7 @@ class CourseUnitCreate(BaseModel):
     topics: Optional[list[UnitTopicCreate]] = Field(default_factory=list, description="Initial list of topics")
 
 
+# Unit Response
 class CourseUnitResponse(BaseModel):
     id: UUID
     course_id: UUID
@@ -49,7 +49,7 @@ class CourseUnitResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
-# Course creation payload
+# Course Create
 class CourseCreateRequest(BaseModel):
     course_code: str = Field(..., min_length=2, max_length=30, description="e.g. CST 301")
     course_name: str = Field(..., min_length=2, max_length=200, description="e.g. Cryptography & Network Security")
@@ -64,7 +64,7 @@ class CourseCreateRequest(BaseModel):
     periods_p: Optional[int] = Field(0, ge=0, description="Practical hours/week")
 
 
-# Public course response
+# Course Response
 class CourseResponse(BaseModel):
     id: UUID
     course_code: str
@@ -86,7 +86,7 @@ class CourseResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
-# BLE discovery audit record for a single student node
+# Audit Record
 class BLEAuditRecordItem(BaseModel):
     ble_device_id: str = Field(
         ..., min_length=1, max_length=50, description="BLE ID or Roll Number (e.g. 'A4B1' or '22BCSE104')"
@@ -120,7 +120,7 @@ class BLEAuditRecordItem(BaseModel):
     student_name: Optional[str] = None
 
 
-# Persisted attendance record response including session metadata
+# Record Response
 class AttendanceRecordResponse(BLEAuditRecordItem):
     id: UUID
     session_id: UUID
@@ -129,7 +129,7 @@ class AttendanceRecordResponse(BLEAuditRecordItem):
     model_config = ConfigDict(from_attributes=True)
 
 
-# Slim attendance record for UI inspection routes (omits bloated 64-entry reported_neighbors).
+# Record Display — omits neighbor lists to keep session detail payloads small
 class AttendanceRecordDisplayResponse(BaseModel):
     id: UUID
     session_id: UUID
@@ -148,16 +148,9 @@ class AttendanceRecordDisplayResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
-# Canonical status enums for request validation (docs of record: BLEAuditRecordItem / RecordOverrideRequest docstrings).
-# Two-flag era (graph engine v3.1): verification statuses are VERIFIED and
-# UNVERIFIED only. Legacy vocabulary (VERIFIED_PRESENT / NEEDS_REVIEW /
-# ISOLATED_FLAGGED / FLAGGED_WITNESSED / SPOOFER_REJECTED) is still ACCEPTED
-# from old clients and normalized to the two flags below, so pre-migration
-# APKs keep working against this backend. ABSENT and LEAVE are attendance
-# states, not verification flags - they stay.
+# Status Normalization — maps legacy client statuses and separates override vs finalize states
 _ALLOWED_OVERRIDE_STATUSES = {"VERIFIED", "UNVERIFIED", "ABSENT", "LEAVE"}
 _ALLOWED_FINALIZE_STATUSES = {"VERIFIED", "UNVERIFIED", "ABSENT"}
-# Legacy -> two-flag mapping applied by the validators below.
 _LEGACY_STATUS_MAP = {
     "VERIFIED_PRESENT": "VERIFIED",
     "NEEDS_REVIEW": "UNVERIFIED",
@@ -167,7 +160,7 @@ _LEGACY_STATUS_MAP = {
 }
 
 
-# Manual attendance status override request by instructor
+# Record Override
 class RecordOverrideRequest(BaseModel):
     status: str = Field(
         default="VERIFIED",
@@ -179,10 +172,9 @@ class RecordOverrideRequest(BaseModel):
         description="Reason for manual override",
     )
 
+    # Status Validator
     @field_validator("status", mode="before")
     def normalize_status(cls, v):
-        # Strict whitelist: an unknown status on the override route would write
-        # an unclassifiable row the teacher dashboard cannot render.
         normalized = str(v if v is not None else "").strip().upper()
         normalized = _LEGACY_STATUS_MAP.get(normalized, normalized)
         if normalized not in _ALLOWED_OVERRIDE_STATUSES:
@@ -190,7 +182,7 @@ class RecordOverrideRequest(BaseModel):
         return normalized
 
 
-# Session creation request payload
+# Session Create
 class SessionCreateRequest(BaseModel):
     course_id: Optional[str] = Field(
         None, description="Course UUID or synthetic code. Leave null to use the default demo course"
@@ -198,16 +190,12 @@ class SessionCreateRequest(BaseModel):
     course_code: Optional[str] = Field(None, max_length=50)
     course_name: Optional[str] = Field(None, max_length=200)
     session_token: str = Field(..., max_length=32, description="Ephemeral token for this class")
-    # H5: server-generated; client-supplied value is ignored.
     session_salt: Optional[str] = Field(
         default=None,
         max_length=64,
         description="Ignored on create (server generates the canonical salt).",
     )
     total_enrolled: int = Field(default=0, ge=0)
-    # Teacher-declared class identity for the eligibility gate. Preferred over
-    # the course-row snapshot so a freshly auto-created course cannot bind the
-    # session to the wrong semester.
     course_program: Optional[str] = Field(None, max_length=50)
     course_semester: Optional[int] = Field(None, ge=1, le=20)
     class_type: Optional[str] = Field(None, max_length=30)
@@ -216,6 +204,7 @@ class SessionCreateRequest(BaseModel):
     topic_covered: Optional[str] = Field(None, max_length=500)
 
 
+# Roster Student
 class RosterStudentItem(BaseModel):
     student_id: UUID
     name: str
@@ -225,6 +214,7 @@ class RosterStudentItem(BaseModel):
     leave_remarks: Optional[str] = None
 
 
+# Manual Session
 class ManualSessionCreateRequest(BaseModel):
     course_id: Optional[str] = Field(None, max_length=64)
     course_code: Optional[str] = Field(None, max_length=50)
@@ -235,28 +225,20 @@ class ManualSessionCreateRequest(BaseModel):
     batch_type: Optional[str] = Field(None, max_length=30)
     unit: Optional[str] = Field(None, max_length=64)
     topic_covered: Optional[str] = Field(None, max_length=500)
-    # BOOKMARK(timetable): once the timetable table is added, look up exact
-    # scheduled slot time on each session date instead of noon IST.
     session_date: Optional[date] = Field(None, description="Target date (YYYY-MM-DD) for manual attendance")
     session_dates: Optional[list[date]] = Field(None, description="Multiple target dates (YYYY-MM-DD) for manual batch entry")
     present_student_ids: list[UUID] = Field(default_factory=list)
 
 
-# Session finalization request containing complete mesh audit records
+# Session Finalize
 class SessionFinalizeRequest(BaseModel):
     records: list[BLEAuditRecordItem] = Field(
         ..., description="Full mesh audit results from performMeshAudit() on the teacher's phone"
     )
 
+    # Status Validator
     @field_validator("records", mode="before")
     def validate_record_statuses(cls, records):
-        # Strict whitelist on the OVERWRITE route so the teacher's finalize
-        # payload can never stamp an unclassifiable status onto records.
-        # (Kept off BLEAuditRecordItem: it is the from_attributes base of
-        # AttendanceSessionResponse and would 500 sessions containing
-        # violation rows produced by other defense layers.)
-        # Two-flag era: legacy statuses from pre-v3.1 teacher phones are
-        # normalized to VERIFIED/UNVERIFIED on ingest.
         if not isinstance(records, list):
             return records
         cleaned: list = []
@@ -271,12 +253,12 @@ class SessionFinalizeRequest(BaseModel):
         return cleaned
 
 
-# Teacher trigger payload to run server-side mesh audit
+# Audit Trigger
 class MeshAuditRunRequest(BaseModel):
     pass
 
 
-# Student check-in payload with BLE neighbors, biometric and telemetry proofs
+# Neighbor Submit
 class SubmitNeighborsRequest(BaseModel):
     neighbors: list[NeighborId] = Field(
         ...,
@@ -311,7 +293,7 @@ class SubmitNeighborsRequest(BaseModel):
         description="Chimp memory challenge score (0-26). Stored on upload; engine stamps UNVERIFIED when below gate.",
     )
 
-    # Strips whitespace from session salt
+    # Salt Trimmer
     @field_validator("session_salt", mode="before")
     @classmethod
     def clean_salt(cls, v: Optional[str]) -> Optional[str]:
@@ -320,20 +302,17 @@ class SubmitNeighborsRequest(BaseModel):
         return v
 
 
-# Active or completed attendance session response with audit totals
+# Session Response
 class AttendanceSessionResponse(BaseModel):
     id: UUID
     course_id: UUID
     teacher_id: UUID
     session_token: str
-    # H5: canonical salt (server-generated, high entropy) — teacher keeps it
-    # to derive/refresh wire tokens. Wire token = current BLE beacon salt.
     session_salt: Optional[str] = None
     session_wire_salt: Optional[str] = None
     status: str
     started_at: datetime
     ended_at: Optional[datetime] = None
-    # 60s timeline: server-owned schedule anchors (null for legacy sessions).
     game_starts_at: Optional[datetime] = None
     game_ends_at: Optional[datetime] = None
     total_enrolled: int
@@ -358,7 +337,7 @@ class AttendanceSessionResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
-# Lightweight session header for history & course session listings (no records, no salts).
+# Session Summary
 class AttendanceSessionSummaryResponse(BaseModel):
     id: UUID
     course_id: UUID
@@ -388,7 +367,7 @@ class AttendanceSessionSummaryResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
-# Session detail payload for on-tap inspection & student status polling (no reported_neighbors).
+# Session Detail
 class AttendanceSessionDetailResponse(BaseModel):
     id: UUID
     course_id: UUID
@@ -423,13 +402,14 @@ class AttendanceSessionDetailResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
-# Student latch preflight: proves in-room beacon possession + enrollment before radio/game.
+# Session Join
 class SessionJoinRequest(BaseModel):
     session_salt: str = Field(
         ..., min_length=1, max_length=64,
         description="Wire salt captured from the in-room beacon",
     )
 
+    # Salt Normalizer
     @field_validator("session_salt", mode="before")
     @classmethod
     def clean_join_salt(cls, v: Optional[str]) -> Optional[str]:
@@ -438,6 +418,7 @@ class SessionJoinRequest(BaseModel):
         return v
 
 
+# Join Response
 class SessionJoinResponse(BaseModel):
     game_starts_at: datetime
     game_ends_at: datetime
@@ -452,10 +433,12 @@ class SessionJoinResponse(BaseModel):
     )
 
 
+# Eligible Count
 class EligibleSessionCountResponse(BaseModel):
     eligible_count: int = 0
 
 
+# Face Precheck
 class FacePrecheckRequest(BaseModel):
     session_salt: Optional[str] = Field(
         default=None, max_length=64,
@@ -463,6 +446,7 @@ class FacePrecheckRequest(BaseModel):
     )
     face_image_base64: Optional[str] = Field(default=None, max_length=2_000_000)
 
+    # Salt Normalizer
     @field_validator("session_salt", mode="before")
     @classmethod
     def clean_precheck_salt(cls, v: Optional[str]) -> Optional[str]:
@@ -471,30 +455,31 @@ class FacePrecheckRequest(BaseModel):
         return v
 
 
+# Precheck Response
 class FacePrecheckResponse(BaseModel):
     face_verified: bool
     is_duplicate: bool = False
     reason: Optional[str] = None
 
 
-# Developer lab test request for face detection validation
+# Face Check
 class FaceLabCheckRequest(BaseModel):
     face_image_base64: str
 
 
-# Developer lab test response for face detection verification
+# Check Response
 class FaceLabCheckResponse(BaseModel):
     has_face: bool
     remarks: str
 
 
-# Developer lab test request comparing two facial images
+# Face Compare
 class FaceLabCompareRequest(BaseModel):
     image_a_base64: str
     image_b_base64: str
 
 
-# Developer lab test response with facial similarity metrics
+# Compare Response
 class FaceLabCompareResponse(BaseModel):
     has_face_a: bool
     has_face_b: bool
@@ -503,6 +488,7 @@ class FaceLabCompareResponse(BaseModel):
     remarks: str
 
 
+# Heatmap Session
 class StudentHeatmapSessionItem(BaseModel):
     session_id: UUID
     course_id: Optional[UUID] = None
@@ -517,6 +503,7 @@ class StudentHeatmapSessionItem(BaseModel):
     status: Literal["PRESENT", "ABSENT", "LEAVE"]
 
 
+# Heatmap Day
 class StudentHeatmapDayItem(BaseModel):
     date: str
     present_count: int
@@ -527,6 +514,7 @@ class StudentHeatmapDayItem(BaseModel):
     sessions: list[StudentHeatmapSessionItem] = Field(default_factory=list)
 
 
+# Course Day
 class StudentHeatmapCourseDayItem(BaseModel):
     date: str
     present_count: int
@@ -536,11 +524,13 @@ class StudentHeatmapCourseDayItem(BaseModel):
     level: int
 
 
+# Heatmap Course
 class StudentHeatmapCourseItem(BaseModel):
     course_code: str
     course_name: str
 
 
+# Heatmap Summary
 class StudentHeatmapSummary(BaseModel):
     total_sessions: int
     present_count: int
@@ -551,11 +541,13 @@ class StudentHeatmapSummary(BaseModel):
     longest_streak_days: int
 
 
+# Course View
 class StudentHeatmapCourseView(BaseModel):
     summary: StudentHeatmapSummary
     days: list[StudentHeatmapCourseDayItem] = Field(default_factory=list)
 
 
+# Heatmap Response
 class StudentHeatmapResponse(BaseModel):
     start_date: str
     end_date: str
@@ -566,6 +558,7 @@ class StudentHeatmapResponse(BaseModel):
     course_views: dict[str, StudentHeatmapCourseView] = Field(default_factory=dict)
 
 
+# Student Summary
 class TeacherStudentSummaryItem(BaseModel):
     student_id: UUID
     name: str
