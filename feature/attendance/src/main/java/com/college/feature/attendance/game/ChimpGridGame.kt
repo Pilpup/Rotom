@@ -86,16 +86,20 @@ private const val MASK4 = 0xFL
 
 // Hard per-round schedule (view + tap, fixed for EVERY student — round
 // boundaries are synchronized class-wide, so no mid-game desync exists):
-//   r1: 1.9 s view + 2.5 s tap | r2: 2.3 + 3.5 | r3: 3.3 + 4.5 | r4: 4.0 + 5.5
-// Total 27.5 s exactly.
-private const val GRID_R1_VIEW = 1900L
-private const val GRID_R1_TAP = 2500L
-private const val GRID_R2_VIEW = 2300L
-private const val GRID_R2_TAP = 3500L
-private const val GRID_R3_VIEW = 3300L
-private const val GRID_R3_TAP = 4500L
-private const val GRID_R4_VIEW = 4000L
-private const val GRID_R4_TAP = 5500L
+//   r1: 1.5 s view + 2.0 s tap | r2: 2.0 + 2.5 | r3: 3.0 + 3.0 | r4: 4.5 + 3.5
+// Total 22.0 s exactly (R3 ends at +14.0 s -> early Frame 1 upload).
+internal const val GRID_R1_VIEW = 1500L
+internal const val GRID_R1_TAP = 2000L
+internal const val GRID_R2_VIEW = 2000L
+internal const val GRID_R2_TAP = 2500L
+internal const val GRID_R3_VIEW = 3000L
+internal const val GRID_R3_TAP = 3000L
+internal const val GRID_R4_VIEW = 4500L
+internal const val GRID_R4_TAP = 3500L
+internal const val GRID_R3_CUMULATIVE_END_MS =
+    GRID_R1_VIEW + GRID_R1_TAP + GRID_R2_VIEW + GRID_R2_TAP + GRID_R3_VIEW + GRID_R3_TAP
+internal const val GRID_TOTAL_DURATION_MS =
+    GRID_R3_CUMULATIVE_END_MS + GRID_R4_VIEW + GRID_R4_TAP
 
 private fun nibble(board: Long, idx: Int): Int = ((board ushr (idx * 4)) and MASK4).toInt()
 private fun withNibble(board: Long, idx: Int, value: Int): Long {
@@ -421,11 +425,12 @@ fun ChimpGridGame(
     seed: Int = 0,
     // Legacy local delay (fallback). Prefer server schedule below.
     startDelayMs: Long = 0L,
-    // 60s server schedule: round 1 starts at gameStartsAt (server-aligned). Join-in-progress supported.
+    // 40s server schedule (10s warm-up + 22s game + 8s tail): round 1 starts at gameStartsAt.
     gameStartsAtMs: Long? = null,
     serverTimeOffsetMs: Long = 0L,
     onCaptureStart: () -> Unit = {},
     onCapturePaused: (Boolean) -> Unit = {},
+    onRound3Timeout: () -> Unit = {},
     onCaptureEnd: () -> Unit = {},
     onFinished: (score: Int) -> Unit = {},
 ) {
@@ -455,11 +460,13 @@ fun ChimpGridGame(
     var roundEndAtMs by remember { mutableLongStateOf(0L) }
     var timerFraction by remember { mutableFloatStateOf(0f) }
     var captureStarted by remember(seed, gameStartsAtMs) { mutableStateOf(false) }
+    var r3TimeoutDispatched by remember(seed, gameStartsAtMs) { mutableStateOf(false) }
     var captureEnded by remember(seed, gameStartsAtMs) { mutableStateOf(false) }
 
-    LaunchedEffect(captureStarted, captureEnded, roundOver, running) {
+    LaunchedEffect(captureStarted, captureEnded, running) {
         if (captureStarted && !captureEnded) {
-            onCapturePaused(roundOver || !running)
+            // Keep camera continuously hunting during R1-R3 even if user finishes or misses early.
+            onCapturePaused(!running)
         }
     }
 
@@ -485,14 +492,18 @@ fun ChimpGridGame(
         data class Slot(val r: Int, val start: Long, val viewEnd: Long, val end: Long)
         val startsAt = gameStartsAtMs
         if (startsAt != null) {
-            // Server-slotted 27.5s schedule (join-in-progress): windows relative to gameStartsAt.
+            // Server-slotted 22.0s schedule (join-in-progress): windows relative to gameStartsAt.
+            val r2Start = GRID_R1_VIEW + GRID_R1_TAP
+            val r3Start = r2Start + GRID_R2_VIEW + GRID_R2_TAP
+            val r4Start = GRID_R3_CUMULATIVE_END_MS
             val slots = listOf(
-                Slot(1, startsAt, startsAt + GRID_R1_VIEW, startsAt + GRID_R1_VIEW + GRID_R1_TAP),
-                Slot(2, startsAt + 4400, startsAt + 4400 + GRID_R2_VIEW, startsAt + 4400 + GRID_R2_VIEW + GRID_R2_TAP),
-                Slot(3, startsAt + 10200, startsAt + 10200 + GRID_R3_VIEW, startsAt + 10200 + GRID_R3_VIEW + GRID_R3_TAP),
-                Slot(4, startsAt + 18000, startsAt + 18000 + GRID_R4_VIEW, startsAt + 18000 + GRID_R4_VIEW + GRID_R4_TAP),
+                Slot(1, startsAt, startsAt + GRID_R1_VIEW, startsAt + r2Start),
+                Slot(2, startsAt + r2Start, startsAt + r2Start + GRID_R2_VIEW, startsAt + r3Start),
+                Slot(3, startsAt + r3Start, startsAt + r3Start + GRID_R3_VIEW, startsAt + r4Start),
+                Slot(4, startsAt + r4Start, startsAt + r4Start + GRID_R4_VIEW, startsAt + GRID_TOTAL_DURATION_MS),
             )
-            val gameEnd = startsAt + 27500
+            val r3End = startsAt + r4Start
+            val gameEnd = startsAt + GRID_TOTAL_DURATION_MS
             // Pre-start countdown to scheduled game start
             while (serverNowMs() < startsAt) {
                 preStartLeftMs = (startsAt - serverNowMs()).coerceAtLeast(0L)
@@ -506,6 +517,10 @@ fun ChimpGridGame(
             var currentR = 0
             while (running) {
                 val now = serverNowMs()
+                if (!r3TimeoutDispatched && now >= r3End) {
+                    r3TimeoutDispatched = true
+                    onRound3Timeout()
+                }
                 if (now >= gameEnd) {
                     if (!captureEnded) {
                         captureEnded = true
@@ -561,6 +576,10 @@ fun ChimpGridGame(
                     else -> ((roundEndAtMs - now).toFloat() / tapWindowMs(count).coerceAtLeast(1L)).coerceIn(0f, 1f)
                 }
                 if (now >= roundEndAtMs) {
+                    if (round == 3 && !r3TimeoutDispatched) {
+                        r3TimeoutDispatched = true
+                        onRound3Timeout()
+                    }
                     if (round >= 4) {
                         if (!captureEnded) {
                             captureEnded = true

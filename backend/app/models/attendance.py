@@ -191,8 +191,8 @@ class AttendanceSession(Base):
         DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
     )
     ended_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
-    # 60s timeline: server-owned schedule anchors (set once at create).
-    # Null on legacy sessions created before the timeline migration.
+    # 40s wall-clock timeline (10s cold-start + 30s active countdown):
+    # game_starts_at = T0 + 10s, game_ends_at = T0 + 32s (null on legacy sessions).
     game_starts_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     game_ends_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     # Set in the same transaction as committed audit verdicts; null means no audit ran.

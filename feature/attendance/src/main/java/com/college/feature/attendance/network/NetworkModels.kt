@@ -171,6 +171,21 @@ data class SessionJoinResponse(
     val reason: String? = null
 )
 
+data class EligibleSessionCountResponse(
+    @SerializedName("eligible_count") val eligibleCount: Int = 0
+)
+
+data class FacePrecheckRequest(
+    @SerializedName("session_salt") val sessionSalt: String? = null,
+    @SerializedName("face_image_base64") val faceImageBase64: String? = null
+)
+
+data class FacePrecheckResponse(
+    @SerializedName("face_verified") val faceVerified: Boolean = false,
+    @SerializedName("is_duplicate") val isDuplicate: Boolean = false,
+    val reason: String? = null
+)
+
 // Payload when posting BLE mesh graph
 class MeshAuditRunRequest()
 

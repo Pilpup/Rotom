@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import load_only
 
 from app.config import settings
+from app.core.http_cache import etag_matches
 from app.core.college import (
     get_college_by_code_or_default,
     get_college_for_user,
@@ -945,6 +946,7 @@ async def put_my_profile_photo(
 # avatars are private to the account owner, so no cross-user ID path exists.
 @router.get("/me/profile-photo")
 async def get_my_profile_photo(
+    request: Request,
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
@@ -955,15 +957,19 @@ async def get_my_profile_photo(
     ).scalars().first()
     if photo is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="No profile photo set")
+    etag = f'"{photo.etag}"'
+    headers = {
+        "Cache-Control": "private, max-age=31536000, immutable",
+        "ETag": etag,
+        "X-Content-Type-Options": "nosniff",
+        "Content-Disposition": "inline",
+    }
+    if etag_matches(request.headers.get("if-none-match"), etag):
+        return Response(status_code=304, headers=headers)
     return Response(
         content=photo.data,
         media_type=photo.mime,
-        headers={
-            "Cache-Control": "private, max-age=31536000, immutable",
-            "ETag": f'"{photo.etag}"',
-            "X-Content-Type-Options": "nosniff",
-            "Content-Disposition": "inline",
-        },
+        headers=headers,
     )
 
 

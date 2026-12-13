@@ -325,10 +325,22 @@ internal fun AttendanceViewModel.hydrateAcademicCachesFromDisk() {
     }
 }
 
-internal fun AttendanceViewModel.fetchCourses() {
+internal fun AttendanceViewModel.fetchCourses(force: Boolean = false) {
     val coursesKey = coursesCacheKey()
+    val nowMs = System.currentTimeMillis()
+    if (!force) {
+        if (coursesFetchJob?.isActive == true && lastCoursesFetchKey == coursesKey) return
+        if (lastCoursesFetchKey == coursesKey &&
+            availableCourses.isNotEmpty() &&
+            nowMs - lastCoursesFetchAtMs < 5_000L
+        ) {
+            return
+        }
+    }
+    coursesFetchJob?.cancel()
+    lastCoursesFetchKey = coursesKey
     val alreadyLoaded = availableCourses.isNotEmpty() || coursesLoadedKey == coursesKey
-    viewModelScope.launch(Dispatchers.IO) {
+    coursesFetchJob = viewModelScope.launch(Dispatchers.IO) {
         if (!alreadyLoaded) {
             val cached = DeviceCacheStore.default.readList<CourseResponse>(coursesKey)
             if (cached != null) {
@@ -350,6 +362,7 @@ internal fun AttendanceViewModel.fetchCourses() {
             val res = api.listCourses()
             if (res.isSuccessful && res.body() != null) {
                 val fetched = res.body()!!
+                lastCoursesFetchAtMs = System.currentTimeMillis()
                 DeviceCacheStore.default.write(coursesKey, fetched)
                 withContext(Dispatchers.Main) {
                     coursesLoadedKey = coursesKey
@@ -406,16 +419,43 @@ internal fun AttendanceViewModel.submitCreateCourse(
     }
 }
 
+private fun AttendanceSessionResponse.mayHaveFlaggedFaces(): Boolean {
+    if (sessionToken.startsWith("MAN-", ignoreCase = true) ||
+        classType.equals("MANUAL", ignoreCase = true)
+    ) {
+        return false
+    }
+    val recs = records ?: return true
+    return recs.any {
+        it.status == "IDENTITY_MISMATCH_REVIEW" ||
+            it.status == "DUPLICATE_FACE_PROXY" ||
+            it.status == "UNVERIFIED" ||
+            it.status == "ISOLATED_FLAGGED" ||
+            it.status == "FLAGGED_WITNESSED" ||
+            it.status == "NEEDS_REVIEW" ||
+            it.verificationMethod == "FACE_1TO1_MISMATCH" ||
+            it.verificationMethod == "FACE_BIOMETRIC_MATCH"
+    }
+}
+
 internal fun AttendanceViewModel.fetchSessionDetails(session: AttendanceSessionResponse) {
     detailFetchJob?.cancel()
     detailFetchJob = null
+    flaggedFacesJob?.cancel()
+    flaggedFacesJob = null
+    flaggedFacesInFlightId = null
+    flaggedFacesLoadedId = null
     selectedSessionForDetails = session
     flaggedPairs = emptyList()
     flaggedMismatches = emptyList()
-    if (SessionManager.default.isLoggedIn) {
-        fetchFlaggedFacesForSession(session.id)
+    if (session.records != null) {
+        if (SessionManager.default.isLoggedIn && session.mayHaveFlaggedFaces()) {
+            fetchFlaggedFacesForSession(session.id)
+        }
+        isLoadingSessionDetails = false
+        return
     }
-    if (session.records != null || !SessionManager.default.isLoggedIn) {
+    if (!SessionManager.default.isLoggedIn) {
         isLoadingSessionDetails = false
         return
     }
@@ -429,6 +469,11 @@ internal fun AttendanceViewModel.fetchSessionDetails(session: AttendanceSessionR
                     selectedSessionForDetails = cached
                 }
                 isLoadingSessionDetails = false
+            }
+            if (cached.mayHaveFlaggedFaces()) {
+                withContext(Dispatchers.Main) {
+                    fetchFlaggedFacesForSession(session.id)
+                }
             }
         }
         try {
@@ -458,6 +503,9 @@ internal fun AttendanceViewModel.fetchSessionDetails(session: AttendanceSessionR
                     isLoadingSessionDetails = false
                     if (selectedSessionForDetails?.id == session.id) {
                         selectedSessionForDetails = detailed
+                        if (detailed.mayHaveFlaggedFaces()) {
+                            fetchFlaggedFacesForSession(detailed.id)
+                        }
                     }
                     pastSessions = pastSessions.map { if (it.id == detailed.id) detailed else it }
                 }
@@ -581,7 +629,8 @@ internal fun AttendanceViewModel.fetchTeacherClassStudents(
     program: String,
     department: String,
     semester: String,
-    courseId: String? = null
+    courseId: String? = null,
+    force: Boolean = false
 ) {
     val semNum = semester.filter { it.isDigit() }.toIntOrNull()
     if (!SessionManager.default.isLoggedIn || program.isBlank() || semNum == null) {
@@ -589,8 +638,12 @@ internal fun AttendanceViewModel.fetchTeacherClassStudents(
         teacherStudentsError = "Select course and semester."
         return
     }
-    teacherStudentsJob?.cancel()
     val cacheKey = teacherStudentsCacheKey(program, department, semNum, courseId)
+    if (!force && teacherStudentsJob?.isActive == true && teacherStudentsInFlightKey == cacheKey) {
+        return
+    }
+    teacherStudentsJob?.cancel()
+    teacherStudentsInFlightKey = cacheKey
     val alreadyLoaded = teacherStudentsLoadedKey == cacheKey && teacherStudentsList.isNotEmpty()
     teacherStudentsError = null
     val queryProgram = program.replace("-", ".")
@@ -644,6 +697,10 @@ internal fun AttendanceViewModel.fetchTeacherClassStudents(
                 if (teacherStudentsList.isEmpty()) {
                     teacherStudentsError = "Could not connect to server"
                 }
+            }
+        } finally {
+            if (teacherStudentsInFlightKey == cacheKey) {
+                teacherStudentsInFlightKey = null
             }
         }
     }

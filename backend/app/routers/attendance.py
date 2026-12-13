@@ -88,8 +88,11 @@ from app.schemas.attendance import (
     UnitTopicResponse,
     FaceLabCheckRequest,
     FaceLabCheckResponse,
+    EligibleSessionCountResponse,
     FaceLabCompareRequest,
     FaceLabCompareResponse,
+    FacePrecheckRequest,
+    FacePrecheckResponse,
     StudentHeatmapCourseDayItem,
     StudentHeatmapCourseItem,
     StudentHeatmapCourseView,
@@ -263,7 +266,7 @@ async def _resolve_session(
                 status="ACTIVE",
                 started_at=started_at,
                 game_starts_at=started_at + timedelta(seconds=10),
-                game_ends_at=started_at + timedelta(seconds=37, microseconds=500000),
+                game_ends_at=started_at + timedelta(seconds=32),
             )
             db.add(debug_sess)
             await db.commit()
@@ -278,7 +281,7 @@ async def _resolve_session(
                 if base.tzinfo is None:
                     base = base.replace(tzinfo=timezone.utc)
                 debug_sess.game_starts_at = base + timedelta(seconds=10)
-                debug_sess.game_ends_at = base + timedelta(seconds=37, microseconds=500000)
+                debug_sess.game_ends_at = base + timedelta(seconds=32)
             debug_sess.session_salt = "DEMO1"
             debug_sess.started_at = datetime.now(timezone.utc)
             await db.commit()
@@ -1073,6 +1076,7 @@ def _format_leave_remarks(leave_row: LeaveApplication) -> str:
 
 @router.get("/roster", response_model=List[RosterStudentItem])
 async def get_eligible_roster(
+    request: Request,
     program: Optional[str] = Query(None, max_length=50),
     semester: Optional[int] = Query(None, ge=1, le=20),
     course_id: Optional[str] = Query(None, max_length=64),
@@ -1082,7 +1086,7 @@ async def get_eligible_roster(
 ):
     college = await get_college_for_user(db, current_user)
     if college.semester_status != "ACTIVE" or college.active_term_id is None:
-        return []
+        return conditional_json_response(request, [], List[RosterStudentItem])
     eff_program = program
     eff_semester = semester
     if course_id and (not eff_program or eff_semester is None):
@@ -1120,7 +1124,7 @@ async def get_eligible_roster(
                 leave_remarks=_format_leave_remarks(leave_row) if leave_row is not None else None,
             )
         )
-    return items
+    return conditional_json_response(request, items, List[RosterStudentItem])
 
 
 @router.post(
@@ -1414,7 +1418,7 @@ async def create_attendance_session(
         rssi_cutoff=session_rssi_cutoff,
         started_at=started_at,
         game_starts_at=started_at + timedelta(seconds=10),
-        game_ends_at=started_at + timedelta(seconds=37, microseconds=500000),
+        game_ends_at=started_at + timedelta(seconds=32),
     )
     db.add(session)
     try:
@@ -1465,6 +1469,29 @@ async def create_attendance_session(
         )
     _attach_wire_salt(session)
     return session
+
+
+# Pre-latch room check: counts currently ACTIVE non-stale sessions the student is eligible for.
+# Placed before /sessions/{session_id} routes so FastAPI matches the literal path first.
+@router.get("/sessions/active-eligible", response_model=EligibleSessionCountResponse)
+async def get_active_eligible_session_count(
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    college = await get_college_for_user(db, current_user)
+    res = await db.execute(
+        select(AttendanceSession).where(
+            AttendanceSession.college_id == college.id,
+            AttendanceSession.status == "ACTIVE",
+        )
+    )
+    eligible = sum(
+        1
+        for sess in res.scalars().all()
+        if not _is_session_stale(sess.started_at, minutes=5)
+        and student_eligibility_detail(sess, current_user) is None
+    )
+    return EligibleSessionCountResponse(eligible_count=eligible)
 
 
 # Student join preflight (latch-time): eligibility + salt + authoritative schedule
@@ -1575,7 +1602,7 @@ async def cancel_attendance_session(
     return response_payload
 
 
-# Finalize attendance session (idempotent wrapper; engine runs server-side at t=45/lock)
+# Finalize attendance session (idempotent wrapper; engine runs server-side at t=37.5/lock)
 @router.post(
     "/sessions/{session_id}/finalize",
     response_model=AttendanceSessionResponse,
@@ -1676,6 +1703,400 @@ async def finalize_attendance_session(
     return _attach_wire_salt(session_obj)
 
 
+async def _validate_student_session_submission(
+    session_id: str,
+    session_salt: Optional[str],
+    normalized_neighbors: list[str],
+    db: AsyncSession,
+    current_user: User,
+) -> tuple[uuid.UUID, str, str, str, Optional[datetime], Optional[datetime], uuid.UUID, Optional[str]]:
+    college = await get_college_for_user(db, current_user)
+    require_open_semester(college)
+    session_obj = await _resolve_session(session_id, db, college_id=college.id)
+    if not session_obj:
+        raise HTTPException(status_code=404, detail="Attendance session not found")
+    if session_obj.college_id is not None and session_obj.college_id != college.id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You don't belong to this class session")
+    if session_obj.status == "CANCELLED":
+        raise HTTPException(status_code=400, detail="Attendance session has been cancelled")
+    if session_obj.status not in ("ACTIVE", "COMPLETED"):
+        raise HTTPException(status_code=400, detail="Attendance session is not active")
+    if session_obj.status == "ACTIVE" and _is_session_stale(session_obj.started_at, minutes=5):
+        session_obj.status = "EXPIRED"
+        session_obj.ended_at = datetime.now(timezone.utc)
+        await db.commit()
+        face_registry.clear_session(str(session_obj.id))
+        await unregister_session_schedule(str(session_obj.id))
+        raise HTTPException(status_code=400, detail="Attendance session has expired")
+
+    # Hard cutover: legacy sessions without schedule cannot use new pipeline.
+    if session_obj.game_starts_at is None or session_obj.game_ends_at is None:
+        raise HTTPException(status_code=400, detail="Session uses old timing — restart class")
+
+    # Lock window: started_at + 40s. After lock, reject.
+    started = session_obj.started_at
+    if started and started.tzinfo is None:
+        started = started.replace(tzinfo=timezone.utc)
+    if started and (datetime.now(timezone.utc) - started).total_seconds() >= 40 and session_obj.status == "COMPLETED":
+        raise HTTPException(status_code=400, detail="Session finalized")
+
+    user_id = current_user.id
+    user_roll = current_user.roll_number
+    user_role = (current_user.role or "").upper()
+    session_uuid = session_obj.id
+    session_status = session_obj.status
+    session_started_at = started
+    session_audit_run_at = session_obj.audit_run_at
+    eligibility_detail = student_eligibility_detail(session_obj, current_user)
+    student_key = user_device_key(current_user)
+
+    if eligibility_detail:
+        await _record_proxy_violation(
+            db=db, session_id=session_uuid, device_id=student_key,
+            status="SPOOFER_REJECTED", verification_method="ELIGIBILITY_REJECTED",
+            remarks=eligibility_detail, student_id=user_id,
+            reported_neighbors=normalized_neighbors,
+        )
+        await _commit_proxy_violation(db)
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=eligibility_detail)
+
+    if not await submit_rate_limiter.check(str(session_uuid), str(user_id)):
+        raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail="Too many check-in submissions for this session; resubmit shortly")
+
+    provided_salt = (session_salt or "").strip().upper()
+    expected_salts = valid_wire_salts(session_obj)
+    salt_ok = bool(provided_salt) and any(secrets.compare_digest(provided_salt, w) for w in expected_salts)
+    if not salt_ok:
+        await _record_proxy_violation(
+            db=db, session_id=session_uuid, device_id=student_key,
+            status="SPOOFER_REJECTED", verification_method="SALT_REJECTED",
+            remarks="Remote check-in blocked: in-room beacon salt mismatch",
+            student_id=user_id, reported_neighbors=normalized_neighbors,
+        )
+        await _commit_proxy_violation(db)
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Nice try lil bro")
+
+    return (
+        session_uuid,
+        session_status,
+        student_key,
+        user_role,
+        session_started_at,
+        session_audit_run_at,
+        user_id,
+        user_roll,
+    )
+
+
+async def _evaluate_face_submission(
+    *,
+    db: AsyncSession,
+    session_uuid: uuid.UUID,
+    student_key: str,
+    raw_roll: str,
+    user_id: uuid.UUID,
+    raw_face_bytes: Optional[bytes],
+    primary_b64: Optional[str],
+    backup_b64: Optional[str],
+    cluster_peers: set[str],
+    normalized_neighbors: list[str],
+    precheck_only: bool,
+) -> tuple[Optional[FaceCheckResult], bool]:
+    # Precheck fast path during final /submit-neighbors: Frame 1 already verified at R3 timeout.
+    if not precheck_only:
+        precheck = face_registry.get_precheck(str(session_uuid), student_key)
+        if precheck and precheck.get("passed"):
+            dup_res = await asyncio.to_thread(
+                face_registry.recheck_cluster_for_precheck,
+                str(session_uuid),
+                student_key,
+                cluster_peers,
+            )
+            if dup_res is not None and dup_res.is_duplicate:
+                await _record_proxy_violation(
+                    db=db, session_id=session_uuid, device_id=student_key,
+                    status="DUPLICATE_FACE_PROXY", verification_method="FACE_BIOMETRIC_MATCH",
+                    remarks=dup_res.remarks, student_id=user_id,
+                    reported_neighbors=normalized_neighbors,
+                )
+                await _commit_proxy_violation(db)
+                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=f"Biometric proxy rejected: {dup_res.remarks}")
+            return (
+                FaceCheckResult(
+                    is_duplicate=False,
+                    has_human_face=True,
+                    similarity_score=precheck["similarity_score"],
+                    remarks=f"{precheck['remarks']} [precheck]",
+                    passed=True,
+                ),
+                False,
+            )
+
+    if raw_face_bytes is None and not primary_b64 and not backup_b64:
+        return None, False
+
+    # Single FaceEnrollment load per check-in + strict pre-inference release
+    # of the DB pool connection so queued inference never holds asyncpg slots.
+    enrollment_row = await face_enrollment.load_enrollment(db, user_id)
+    enrollment_profile = face_enrollment.snapshot_verification_profile(
+        enrollment_row,
+        expected_dim=face_registry.engine.embed_dim,
+    )
+    await db.commit()
+
+    async def _extract_capture_input(raw_bytes_arg, b64_arg):
+        clean = (b64_arg or "").strip()
+        if "," in clean:
+            clean = clean.split(",", 1)[1].strip()
+        try:
+            img_bytes = raw_bytes_arg if raw_bytes_arg is not None else base64.b64decode(clean)
+        except Exception as decode_err:
+            return None, False, None, f"Failed to decode face image: {decode_err}", {}
+        cap = await asyncio.to_thread(face_registry.engine.extract_capture, img_bytes)
+        return img_bytes, cap.has_face, cap.embedding, cap.remark, cap.metadata()
+
+    backup_evaluated = False
+    if raw_face_bytes is not None or primary_b64:
+        decode_bytes, has_face, live_embedding, face_remark, capture_meta = await _extract_capture_input(
+            raw_face_bytes, primary_b64
+        )
+    else:
+        backup_evaluated = True
+        decode_bytes, has_face, live_embedding, face_remark, capture_meta = await _extract_capture_input(
+            None, backup_b64
+        )
+
+    # Lazy rescue for NO_FACE_DETECTED: only decode backup if primary failed face detection
+    if not precheck_only and (not has_face or live_embedding is None) and backup_b64 and not backup_evaluated:
+        backup_evaluated = True
+        b_bytes, b_has_face, b_emb, b_remark, b_meta = await _extract_capture_input(None, backup_b64)
+        if b_has_face and b_emb is not None:
+            decode_bytes, has_face, live_embedding, face_remark, capture_meta = (
+                b_bytes, b_has_face, b_emb, b_remark, b_meta
+            )
+
+    if not has_face or live_embedding is None:
+        if precheck_only:
+            msg = face_remark or "No human face detected"
+            face_registry.record_precheck(
+                str(session_uuid), student_key,
+                passed=False, is_duplicate=False, similarity_score=0.0, remarks=msg,
+            )
+            return FaceCheckResult(is_duplicate=False, has_human_face=False, remarks=msg, passed=False), True
+        await _record_proxy_violation(
+            db=db, session_id=session_uuid, device_id=student_key,
+            status="NO_FACE_DETECTED", verification_method="FACE_BIOMETRIC_FAILED",
+            remarks=face_remark or "REJECTED: No human face detected", student_id=user_id,
+            reported_neighbors=normalized_neighbors,
+        )
+        await _commit_proxy_violation(db)
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=f"Biometric proxy rejected: {face_remark}")
+
+    if enrollment_profile is not None:
+        # Closed-set 1:1 path runs strictly on snapshotted vectors (no extra DB query).
+        ref_vecs, student_threshold, centroid_vec = enrollment_profile
+        matched, best_sim, student_threshold = face_enrollment.verify_1to1_vectors(
+            ref_vecs, student_threshold, live_embedding, centroid=centroid_vec
+        )
+        used_backup_rescue = False
+        if not precheck_only and not matched and backup_b64 and not backup_evaluated:
+            backup_evaluated = True
+            b_bytes, b_has_face, b_emb, _, b_meta = await _extract_capture_input(None, backup_b64)
+            if b_has_face and b_emb is not None:
+                b_matched, b_sim, _ = face_enrollment.verify_1to1_vectors(
+                    ref_vecs, student_threshold, b_emb, centroid=centroid_vec
+                )
+                if b_matched or b_sim > best_sim:
+                    matched = b_matched
+                    best_sim = b_sim
+                    live_embedding = b_emb
+                    capture_meta = b_meta
+                    decode_bytes = b_bytes
+                    used_backup_rescue = b_matched
+        if matched:
+            adapt_gate = face_enrollment.adaptation_gate(
+                student_threshold,
+                vec_dim=face_registry.engine.embed_dim,
+            )
+            if best_sim >= adapt_gate:
+                await face_enrollment.harvest(
+                    db, user_id, live_embedding, meta=capture_meta, row=enrollment_row
+                )
+                if precheck_only:
+                    await db.commit()
+            rescue_note = " via backup frame" if used_backup_rescue else ""
+            remark = f"1:1 FACE VERIFIED{rescue_note} against enrolled reference (similarity: {best_sim:.3f}, gate: {student_threshold:.3f})"
+            if precheck_only:
+                face_registry.record_precheck(
+                    str(session_uuid), student_key,
+                    passed=True, is_duplicate=False, similarity_score=best_sim, remarks=remark,
+                )
+            return FaceCheckResult(
+                is_duplicate=False,
+                has_human_face=True,
+                similarity_score=best_sim,
+                remarks=remark,
+                passed=True,
+            ), True
+
+        m_blur = float(capture_meta.get("blur", 0.0) or 0.0)
+        m_yaw = float(capture_meta.get("yaw", 0.0) or 0.0)
+        m_exp = float(capture_meta.get("exposure", 0.0) or 0.0)
+        m_rescued = bool(capture_meta.get("was_rescued", False))
+        diag = (
+            f"sim {best_sim:.3f}, gate {student_threshold:.3f} | "
+            f"{face_registry.engine.head}/{face_registry.engine.embed_dim}d "
+            f"blur={m_blur:.0f} yaw={m_yaw:.2f} exp={m_exp:.0f} rescued={m_rescued}"
+        )
+        if precheck_only:
+            face_registry.record_precheck(
+                str(session_uuid), student_key,
+                passed=False, is_duplicate=False, similarity_score=best_sim, remarks=diag,
+            )
+            return FaceCheckResult(
+                is_duplicate=False,
+                has_human_face=True,
+                similarity_score=best_sim,
+                remarks=diag,
+                passed=False,
+            ), True
+
+        logger.warning("[Face1to1Mismatch] session=%s student=%s %s", session_uuid, user_id, diag)
+        face_registry.record_mismatch(
+            session_id=str(session_uuid),
+            student_key=student_key,
+            roll_number=raw_roll,
+            raw_bytes=decode_bytes,
+            similarity_score=best_sim,
+            threshold=student_threshold,
+            remarks=diag,
+        )
+        await _record_proxy_violation(
+            db=db, session_id=session_uuid, device_id=student_key,
+            status="IDENTITY_MISMATCH_REVIEW", verification_method="FACE_1TO1_MISMATCH",
+            remarks=f"1:1 face mismatch vs enrolled reference ({diag}) — held for teacher review",
+            student_id=user_id, reported_neighbors=normalized_neighbors,
+        )
+        await _commit_proxy_violation(db)
+        return FaceCheckResult(
+            is_duplicate=False,
+            has_human_face=True,
+            similarity_score=best_sim,
+            remarks=f"1:1 IDENTITY MISMATCH vs enrolled reference ({diag}) — held for teacher review",
+            passed=False,
+        ), True
+
+    # Unenrolled path: during R3 precheck pass cluster_peers=set() so distant threshold (0.68) applies.
+    reg_result = await asyncio.to_thread(
+        face_registry.register_and_check,
+        session_id=str(session_uuid),
+        student_key=student_key,
+        roll_number=raw_roll,
+        face_base64=primary_b64,
+        face_bytes=decode_bytes,
+        cluster_peers=set() if precheck_only else cluster_peers,
+        embedding=live_embedding,
+    )
+    if reg_result.is_duplicate:
+        if precheck_only:
+            face_registry.record_precheck(
+                str(session_uuid), student_key,
+                passed=False, is_duplicate=True,
+                similarity_score=reg_result.similarity_score, remarks=reg_result.remarks,
+            )
+            reg_result.passed = False
+            return reg_result, True
+        await _record_proxy_violation(
+            db=db, session_id=session_uuid, device_id=student_key,
+            status="DUPLICATE_FACE_PROXY", verification_method="FACE_BIOMETRIC_MATCH",
+            remarks=reg_result.remarks, student_id=user_id,
+            reported_neighbors=normalized_neighbors,
+        )
+        await _commit_proxy_violation(db)
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=f"Biometric proxy rejected: {reg_result.remarks}")
+
+    if reg_result.embedding is not None:
+        await face_enrollment.harvest(
+            db, user_id, reg_result.embedding, meta=capture_meta, row=enrollment_row
+        )
+        if precheck_only:
+            await db.commit()
+    reg_result.passed = True
+    if precheck_only:
+        face_registry.record_precheck(
+            str(session_uuid), student_key,
+            passed=True, is_duplicate=False,
+            similarity_score=reg_result.similarity_score, remarks=reg_result.remarks,
+        )
+    return reg_result, True
+
+
+# R3 early face pre-verification: checks Frame 1 mid-game and caches result for /submit-neighbors.
+@router.post(
+    "/sessions/{session_id}/submit-face",
+    response_model=FacePrecheckResponse,
+    status_code=status.HTTP_200_OK,
+)
+async def submit_early_face_precheck(
+    session_id: str,
+    request: Request,
+    payload: Union[FacePrecheckRequest, bytes] = Body(...),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    raw_face_bytes = None
+    primary_b64 = None
+    session_salt = None
+    if isinstance(payload, bytes):
+        raw_face_bytes = payload
+        session_salt = request.headers.get("x-session-salt")
+    else:
+        session_salt = payload.session_salt
+        primary_b64 = payload.face_image_base64
+
+    (
+        session_uuid,
+        session_status,
+        student_key,
+        _,
+        _,
+        session_audit_run_at,
+        user_id,
+        user_roll,
+    ) = await _validate_student_session_submission(
+        session_id=session_id,
+        session_salt=session_salt,
+        normalized_neighbors=[],
+        db=db,
+        current_user=current_user,
+    )
+    if session_status == "COMPLETED" or session_audit_run_at is not None:
+        return FacePrecheckResponse(face_verified=False, reason="Session already finalizing")
+
+    raw_roll = user_roll or student_key
+    face_check_result, _ = await _evaluate_face_submission(
+        db=db,
+        session_uuid=session_uuid,
+        student_key=student_key,
+        raw_roll=raw_roll,
+        user_id=user_id,
+        raw_face_bytes=raw_face_bytes,
+        primary_b64=primary_b64,
+        backup_b64=None,
+        cluster_peers=set(),
+        normalized_neighbors=[],
+        precheck_only=True,
+    )
+    if face_check_result is None:
+        return FacePrecheckResponse(face_verified=False, reason="No face payload provided")
+    return FacePrecheckResponse(
+        face_verified=bool(face_check_result.passed),
+        is_duplicate=bool(face_check_result.is_duplicate),
+        reason=None if face_check_result.passed else face_check_result.remarks,
+    )
+
+
+# Submit student proximity neighbor list, wire-salt proof, and face capture
 @router.post(
     "/sessions/{session_id}/submit-neighbors",
     status_code=status.HTTP_200_OK,
@@ -1721,52 +2142,6 @@ async def submit_student_neighbors(
                 detail=exc.errors(),
             )
 
-    college = await get_college_for_user(db, current_user)
-    require_open_semester(college)
-    session_obj = await _resolve_session(session_id, db, college_id=college.id)
-    if not session_obj:
-        raise HTTPException(status_code=404, detail="Attendance session not found")
-    if session_obj.college_id is not None and session_obj.college_id != college.id:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You don't belong to this class session")
-    if session_obj.status == "CANCELLED":
-        raise HTTPException(status_code=400, detail="Attendance session has been cancelled")
-    if session_obj.status == "COMPLETED":
-        # Stragglers allowed only while within lock window is handled below; post-lock -> 400.
-        pass
-    if session_obj.status not in ("ACTIVE", "COMPLETED"):
-        raise HTTPException(status_code=400, detail="Attendance session is not active")
-    if session_obj.status == "ACTIVE" and _is_session_stale(session_obj.started_at, minutes=5):
-        session_obj.status = "EXPIRED"
-        session_obj.ended_at = datetime.now(timezone.utc)
-        await db.commit()
-        face_registry.clear_session(str(session_obj.id))
-        await unregister_session_schedule(str(session_obj.id))
-        raise HTTPException(status_code=400, detail="Attendance session has expired")
-
-    # Hard cutover: legacy sessions without schedule cannot use new pipeline.
-    if session_obj.game_starts_at is None or session_obj.game_ends_at is None:
-        raise HTTPException(status_code=400, detail="Session uses old timing — restart class")
-
-    # Lock window: started_at + 60s. After lock, reject.
-    started = session_obj.started_at
-    if started and started.tzinfo is None:
-        started = started.replace(tzinfo=timezone.utc)
-    if started and (datetime.now(timezone.utc) - started).total_seconds() >= 60 and session_obj.status == "COMPLETED":
-        raise HTTPException(status_code=400, detail="Session finalized")
-
-    # Snapshot validated pre-inference state into plain Python locals so we can
-    # release the DB pool connection cleanly before running CPU/ML inference.
-    user_id = current_user.id
-    user_roll = current_user.roll_number
-    user_role = (current_user.role or "").upper()
-    session_uuid = session_obj.id
-    session_status = session_obj.status
-    session_started_at = started
-    session_audit_run_at = session_obj.audit_run_at
-
-    eligibility_detail = student_eligibility_detail(session_obj, current_user)
-    student_key = user_device_key(current_user)
-
     def _norm_list(items: list[str] | None) -> list[str]:
         if not items:
             return []
@@ -1783,198 +2158,45 @@ async def submit_student_neighbors(
     normalized_neighbors = _norm_list(payload.neighbors)
     normalized_close = _norm_list(payload.close_neighbors)
 
-    if eligibility_detail:
-        await _record_proxy_violation(
-            db=db, session_id=session_uuid, device_id=student_key,
-            status="SPOOFER_REJECTED", verification_method="ELIGIBILITY_REJECTED",
-            remarks=eligibility_detail, student_id=user_id,
-            reported_neighbors=normalized_neighbors,
-        )
-        await _commit_proxy_violation(db)
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=eligibility_detail)
-
-    if not await submit_rate_limiter.check(str(session_uuid), str(user_id)):
-        raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail="Too many check-in submissions for this session; resubmit shortly")
-
-    provided_salt = (payload.session_salt or "").strip().upper()
-    expected_salts = valid_wire_salts(session_obj)
-    salt_ok = bool(provided_salt) and any(secrets.compare_digest(provided_salt, w) for w in expected_salts)
-    if not salt_ok:
-        await _record_proxy_violation(
-            db=db, session_id=session_uuid, device_id=student_key,
-            status="SPOOFER_REJECTED", verification_method="SALT_REJECTED",
-            remarks="Remote check-in blocked: in-room beacon salt mismatch",
-            student_id=user_id, reported_neighbors=normalized_neighbors,
-        )
-        await _commit_proxy_violation(db)
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Nice try lil bro")
+    (
+        session_uuid,
+        session_status,
+        student_key,
+        user_role,
+        session_started_at,
+        session_audit_run_at,
+        user_id,
+        user_roll,
+    ) = await _validate_student_session_submission(
+        session_id=session_id,
+        session_salt=payload.session_salt,
+        normalized_neighbors=normalized_neighbors,
+        db=db,
+        current_user=current_user,
+    )
 
     # Score: stored on upload; engine stamps UNVERIFIED below gate (no 403 here).
     challenge_score = payload.game_score
 
-    face_check_result = None
-    if payload.face_image_base64 or payload.face_image_backup_base64 or raw_face_bytes:
-        raw_roll = user_roll or student_key
-        cluster_peers = set(normalized_close)
-        cluster_peers.update(normalized_neighbors)
+    raw_roll = user_roll or student_key
+    cluster_peers = set(normalized_close)
+    cluster_peers.update(normalized_neighbors)
 
-        # Single FaceEnrollment load per check-in + strict pre-inference release
-        # of the DB pool connection so queued inference never holds asyncpg slots.
-        enrollment_row = await face_enrollment.load_enrollment(db, user_id)
-        enrollment_profile = face_enrollment.snapshot_verification_profile(
-            enrollment_row,
-            expected_dim=face_registry.engine.embed_dim,
-        )
-        await db.commit()
+    face_check_result, ran_inference = await _evaluate_face_submission(
+        db=db,
+        session_uuid=session_uuid,
+        student_key=student_key,
+        raw_roll=raw_roll,
+        user_id=user_id,
+        raw_face_bytes=raw_face_bytes,
+        primary_b64=payload.face_image_base64,
+        backup_b64=payload.face_image_backup_base64,
+        cluster_peers=cluster_peers,
+        normalized_neighbors=normalized_neighbors,
+        precheck_only=False,
+    )
 
-        async def _extract_capture_input(raw_bytes_arg, b64_arg):
-            clean = (b64_arg or "").strip()
-            if "," in clean:
-                clean = clean.split(",", 1)[1].strip()
-            try:
-                img_bytes = raw_bytes_arg if raw_bytes_arg is not None else base64.b64decode(clean)
-            except Exception as decode_err:
-                return None, False, None, f"Failed to decode face image: {decode_err}", {}
-            cap = await asyncio.to_thread(face_registry.engine.extract_capture, img_bytes)
-            return img_bytes, cap.has_face, cap.embedding, cap.remark, cap.metadata()
-
-        backup_evaluated = False
-        if raw_face_bytes is not None or payload.face_image_base64:
-            decode_bytes, has_face, live_embedding, face_remark, capture_meta = await _extract_capture_input(
-                raw_face_bytes, payload.face_image_base64
-            )
-        else:
-            backup_evaluated = True
-            decode_bytes, has_face, live_embedding, face_remark, capture_meta = await _extract_capture_input(
-                None, payload.face_image_backup_base64
-            )
-
-        # Lazy rescue for NO_FACE_DETECTED: only decode backup if primary failed face detection
-        if (not has_face or live_embedding is None) and payload.face_image_backup_base64 and not backup_evaluated:
-            backup_evaluated = True
-            b_bytes, b_has_face, b_emb, b_remark, b_meta = await _extract_capture_input(
-                None, payload.face_image_backup_base64
-            )
-            if b_has_face and b_emb is not None:
-                decode_bytes, has_face, live_embedding, face_remark, capture_meta = (
-                    b_bytes, b_has_face, b_emb, b_remark, b_meta
-                )
-
-        if not has_face or live_embedding is None:
-            await _record_proxy_violation(
-                db=db, session_id=session_uuid, device_id=student_key,
-                status="NO_FACE_DETECTED", verification_method="FACE_BIOMETRIC_FAILED",
-                remarks=face_remark or "REJECTED: No human face detected", student_id=user_id,
-                reported_neighbors=normalized_neighbors,
-            )
-            await _commit_proxy_violation(db)
-            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=f"Biometric proxy rejected: {face_remark}")
-
-        if enrollment_profile is not None:
-            # Closed-set 1:1 path runs strictly on snapshotted vectors (no extra DB query).
-            ref_vecs, student_threshold, centroid_vec = enrollment_profile
-            matched, best_sim, student_threshold = face_enrollment.verify_1to1_vectors(
-                ref_vecs, student_threshold, live_embedding, centroid=centroid_vec
-            )
-            used_backup_rescue = False
-            # Lazy rescue on 1:1 mismatch: evaluate diverse backup shot in the same HTTP request
-            if not matched and payload.face_image_backup_base64 and not backup_evaluated:
-                backup_evaluated = True
-                b_bytes, b_has_face, b_emb, _, b_meta = await _extract_capture_input(
-                    None, payload.face_image_backup_base64
-                )
-                if b_has_face and b_emb is not None:
-                    b_matched, b_sim, _ = face_enrollment.verify_1to1_vectors(
-                        ref_vecs, student_threshold, b_emb, centroid=centroid_vec
-                    )
-                    if b_matched or b_sim > best_sim:
-                        matched = b_matched
-                        best_sim = b_sim
-                        live_embedding = b_emb
-                        capture_meta = b_meta
-                        decode_bytes = b_bytes
-                        used_backup_rescue = b_matched
-            if matched:
-                adapt_gate = face_enrollment.adaptation_gate(
-                    student_threshold,
-                    vec_dim=face_registry.engine.embed_dim,
-                )
-                if best_sim >= adapt_gate:
-                    await face_enrollment.harvest(
-                        db, user_id, live_embedding, meta=capture_meta, row=enrollment_row
-                    )
-                rescue_note = " via backup frame" if used_backup_rescue else ""
-                face_check_result = FaceCheckResult(
-                    is_duplicate=False,
-                    has_human_face=True,
-                    similarity_score=best_sim,
-                    remarks=f"1:1 FACE VERIFIED{rescue_note} against enrolled reference (similarity: {best_sim:.3f}, gate: {student_threshold:.3f})",
-                    passed=True,
-                )
-            else:
-                m_blur = float(capture_meta.get("blur", 0.0) or 0.0)
-                m_yaw = float(capture_meta.get("yaw", 0.0) or 0.0)
-                m_exp = float(capture_meta.get("exposure", 0.0) or 0.0)
-                m_rescued = bool(capture_meta.get("was_rescued", False))
-                diag = (
-                    f"sim {best_sim:.3f}, gate {student_threshold:.3f} | "
-                    f"{face_registry.engine.head}/{face_registry.engine.embed_dim}d "
-                    f"blur={m_blur:.0f} yaw={m_yaw:.2f} exp={m_exp:.0f} rescued={m_rescued}"
-                )
-                logger.warning(
-                    "[Face1to1Mismatch] session=%s student=%s %s",
-                    session_uuid,
-                    user_id,
-                    diag,
-                )
-                face_registry.record_mismatch(
-                    session_id=str(session_uuid),
-                    student_key=student_key,
-                    roll_number=raw_roll,
-                    raw_bytes=decode_bytes,
-                    similarity_score=best_sim,
-                    threshold=student_threshold,
-                    remarks=diag,
-                )
-                await _record_proxy_violation(
-                    db=db, session_id=session_uuid, device_id=student_key,
-                    status="IDENTITY_MISMATCH_REVIEW", verification_method="FACE_1TO1_MISMATCH",
-                    remarks=f"1:1 face mismatch vs enrolled reference ({diag}) — held for teacher review",
-                    student_id=user_id, reported_neighbors=normalized_neighbors,
-                )
-                await _commit_proxy_violation(db)
-                face_check_result = FaceCheckResult(
-                    is_duplicate=False,
-                    has_human_face=True,
-                    similarity_score=best_sim,
-                    remarks=f"1:1 IDENTITY MISMATCH vs enrolled reference ({diag}) — held for teacher review",
-                    passed=False,
-                )
-        else:
-            face_check_result = await asyncio.to_thread(
-                face_registry.register_and_check,
-                session_id=str(session_uuid),
-                student_key=student_key,
-                roll_number=raw_roll,
-                face_base64=payload.face_image_base64,
-                face_bytes=decode_bytes,
-                cluster_peers=cluster_peers,
-                embedding=live_embedding,
-            )
-            if face_check_result.is_duplicate:
-                await _record_proxy_violation(
-                    db=db, session_id=session_uuid, device_id=student_key,
-                    status="DUPLICATE_FACE_PROXY", verification_method="FACE_BIOMETRIC_MATCH",
-                    remarks=face_check_result.remarks, student_id=user_id,
-                    reported_neighbors=normalized_neighbors,
-                )
-                await _commit_proxy_violation(db)
-                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=f"Biometric proxy rejected: {face_check_result.remarks}")
-            if face_check_result.embedding is not None:
-                await face_enrollment.harvest(
-                    db, user_id, face_check_result.embedding, meta=capture_meta, row=enrollment_row
-                )
-
+    if ran_inference:
         # Re-read live session state after off-thread ML inference so audit/lock/cancel
         # commits during inference are never overwritten or orphaned.
         live_sess = (
@@ -1985,7 +2207,7 @@ async def submit_student_neighbors(
         live_started = live_sess.started_at
         if live_started and live_started.tzinfo is None:
             live_started = live_started.replace(tzinfo=timezone.utc)
-        if live_sess.status == "COMPLETED" and live_started and (datetime.now(timezone.utc) - live_started).total_seconds() >= 60:
+        if live_sess.status == "COMPLETED" and live_started and (datetime.now(timezone.utc) - live_started).total_seconds() >= 40:
             raise HTTPException(status_code=400, detail="Session finalized")
         session_status = live_sess.status
         session_started_at = live_started
@@ -2048,7 +2270,7 @@ async def submit_student_neighbors(
 
     # Straggler O(1) path: audit already ran.
     if session_audit_run_at is not None and session_status == "ACTIVE":
-        if session_started_at and (datetime.now(timezone.utc) - session_started_at).total_seconds() >= 60:
+        if session_started_at and (datetime.now(timezone.utc) - session_started_at).total_seconds() >= 40:
             await db.commit()
             raise HTTPException(status_code=400, detail="Session finalized")
         # Strict reciprocated edge with already-VERIFIED, non-frozen rows.

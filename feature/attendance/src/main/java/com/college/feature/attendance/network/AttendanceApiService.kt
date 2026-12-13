@@ -40,6 +40,10 @@ interface AttendanceApiService {
         @Body body: ManualSessionCreateRequest
     ): Response<AttendanceSessionResponse>
 
+    @GET("api/v1/attendance/sessions/active-eligible")
+    suspend fun getActiveEligibleSessions(
+    ): Response<EligibleSessionCountResponse>
+
     @POST("api/v1/attendance/sessions/{sessionId}/join")
     suspend fun joinSession(
         @Path("sessionId") sessionId: String,
@@ -65,6 +69,14 @@ interface AttendanceApiService {
         @Path("sessionId") sessionId: String,
         @Body body: MeshAuditRunRequest
     ): Response<AttendanceSessionResponse>
+
+    @POST("api/v1/attendance/sessions/{sessionId}/submit-face")
+    suspend fun submitEarlyFaceBinary(
+        @Path("sessionId") sessionId: String,
+        @Header("Content-Type") contentType: String = "image/jpeg",
+        @Header("X-Session-Salt") sessionSalt: String?,
+        @Body imageBytes: RequestBody
+    ): Response<FacePrecheckResponse>
 
     @POST("api/v1/attendance/sessions/{sessionId}/submit-neighbors")
     suspend fun submitNeighbors(

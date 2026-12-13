@@ -150,29 +150,31 @@ async def bench_http_70_burst(tmp_db_path: str = "/tmp/rotom_burst_bench.sqlite3
 
     try:
         async with factory() as s:
+            from app.core.college import ensure_default_college_and_backfill
+            college = await ensure_default_college_and_backfill(s)
             teacher = User(
-                id=uuid.uuid4(), full_name="Prof Burst", email="burst.t@univ.edu",
+                id=uuid.uuid4(), college_id=college.id, full_name="Prof Burst", email="burst.t@univ.edu",
                 hashed_password="x", role="TEACHER", roll_number="EMP900",
             )
             course = Course(
-                id=uuid.uuid4(), course_code="BRST70", course_name="Burst Load",
+                id=uuid.uuid4(), college_id=college.id, course_code="BRST70", course_name="Burst Load",
                 teacher_id=teacher.id, program="B.Tech", semester=3,
             )
             from datetime import datetime, timedelta, timezone
             now = datetime.now(timezone.utc)
             sess = AttendanceSession(
-                id=uuid.uuid4(), course_id=course.id, teacher_id=teacher.id,
+                id=uuid.uuid4(), college_id=college.id, course_id=course.id, teacher_id=teacher.id,
                 session_token="BR70", session_salt="deadbeef" * 4, status="ACTIVE",
                 eligibility_program="B.Tech", eligibility_semester=3,
                 total_enrolled=70, started_at=now,
                 game_starts_at=now + timedelta(seconds=10),
-                game_ends_at=now + timedelta(seconds=38),
+                game_ends_at=now + timedelta(seconds=32),
             )
             s.add_all([teacher, course, sess])
             students = []
             for i in range(70):
                 u = User(
-                    id=uuid.uuid4(), full_name=f"S{i}", email=f"burst.s{i}@univ.edu",
+                    id=uuid.uuid4(), college_id=college.id, full_name=f"S{i}", email=f"burst.s{i}@univ.edu",
                     hashed_password="x", role="STUDENT", roll_number=f"22BR{i:03d}",
                     program="B.Tech", semester=3,
                 )

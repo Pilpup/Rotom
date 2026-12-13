@@ -248,6 +248,8 @@ internal fun StudentSection(
     serverTimeOffsetMs: Long = 0L,
     onChimpScore: ((Int) -> Unit)? = null,
     onChimpChallengeActive: ((Boolean) -> Unit)? = null,
+    earlyFaceVerified: Boolean = false,
+    onEarlyFaceCaptured: (ByteArray) -> Unit,
     onFaceCaptured: (String, ByteArray?, String?) -> Unit = { _, _, _ -> },
     onStartScanning: () -> Unit,
     onStopScanning: () -> Unit,
@@ -280,6 +282,11 @@ internal fun StudentSection(
     fun endGameCameraAndEncodeOnce() {
         if (gameCaptureWindowEnded) return
         gameCaptureWindowEnded = true
+        if (earlyFaceVerified) {
+            faceCaptureManager.stopCamera()
+            pendingCaptureEncode = null
+            return
+        }
         val lockedCandidates = faceCaptureManager.stopCameraAndTakeCandidates()
         if (lockedCandidates.isNotEmpty()) {
             val job = gameScope.async(Dispatchers.Default) {
@@ -476,6 +483,28 @@ internal fun StudentSection(
                     },
                     onCapturePaused = { paused ->
                         faceCaptureManager.setPaused(paused)
+                    },
+                    onRound3Timeout = {
+                        val earlyCandidate = faceCaptureManager.takeSnapshotCandidateAndResetForEarlyUpload()
+                        if (earlyCandidate != null) {
+                            gameScope.launch(Dispatchers.Default) {
+                                try {
+                                    val encoded = faceCaptureManager.encodeCandidateResult(earlyCandidate)
+                                    if (encoded != null) {
+                                        withContext(Dispatchers.Main) {
+                                            onEarlyFaceCaptured(encoded.bytes)
+                                        }
+                                    }
+                                } catch (t: Throwable) {
+                                    if (t is kotlinx.coroutines.CancellationException) throw t
+                                    android.util.Log.w(
+                                        "EarlyFaceTrace",
+                                        "onRound3Timeout encode/dispatch error: ${t::class.java.simpleName}: ${t.message}",
+                                        t
+                                    )
+                                }
+                            }
+                        }
                     },
                     onCaptureEnd = {
                         endGameCameraAndEncodeOnce()

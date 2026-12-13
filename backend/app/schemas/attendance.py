@@ -452,6 +452,31 @@ class SessionJoinResponse(BaseModel):
     )
 
 
+class EligibleSessionCountResponse(BaseModel):
+    eligible_count: int = 0
+
+
+class FacePrecheckRequest(BaseModel):
+    session_salt: Optional[str] = Field(
+        default=None, max_length=64,
+        description="Wire salt captured from the in-room beacon",
+    )
+    face_image_base64: Optional[str] = Field(default=None, max_length=2_000_000)
+
+    @field_validator("session_salt", mode="before")
+    @classmethod
+    def clean_precheck_salt(cls, v: Optional[str]) -> Optional[str]:
+        if isinstance(v, str):
+            return v.strip().upper()
+        return v
+
+
+class FacePrecheckResponse(BaseModel):
+    face_verified: bool
+    is_duplicate: bool = False
+    reason: Optional[str] = None
+
+
 # Developer lab test request for face detection validation
 class FaceLabCheckRequest(BaseModel):
     face_image_base64: str

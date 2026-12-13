@@ -103,7 +103,10 @@ async def send_otp_email(to_email: str, otp_code: str, purpose: str = "LOGIN") -
 
     # Falls back to SMTP server if configured
     if settings.SMTP_HOST:
-        logger.info(f"[OTP DISPATCH] Brevo unavailable — trying SMTP fallback for {to_email}")
+        if settings.BREVO_API_KEY:
+            logger.info(f"[OTP DISPATCH] Brevo failed — trying SMTP fallback for {to_email}")
+        else:
+            logger.info(f"[OTP DISPATCH] Sending via SMTP to {to_email}")
         return await asyncio.to_thread(_send_smtp_email_sync, to_email, subject, text_content)
 
     # Return success for local test suites when mailers are disabled

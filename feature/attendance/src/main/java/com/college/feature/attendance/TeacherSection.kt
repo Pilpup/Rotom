@@ -13,15 +13,20 @@ import com.college.core.ui.components.profileAccentColor
 import com.college.core.ui.theme.AppTheme
 import android.view.HapticFeedbackConstants
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Easing
 import androidx.compose.animation.core.FastOutLinearInEasing
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import kotlin.math.pow
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -157,6 +162,7 @@ internal fun getDisplayStudentName(rec: AttendanceRecordItem): String {
 internal fun TeacherSection(
     isSessionActive: Boolean,
     remainingSeconds: Int,
+    teacherPreRollSeconds: Int = 0,
     finalizedRecords: List<AttendanceRecordItem>,
     flaggedPairs: List<FlaggedPairItem> = emptyList(),
     flaggedMismatches: List<FlaggedMismatchItem> = emptyList(),
@@ -534,11 +540,32 @@ internal fun TeacherSection(
 
                 val colors = AppTheme.colors
                 val crystalAccent = profileAccentColor()
-                val progressState = animateFloatAsState(
-                    targetValue = (remainingSeconds.coerceIn(0, 60) / 60f),
-                    animationSpec = tween(durationMillis = 900, easing = LinearEasing),
-                    label = "teacher_timer_progress"
-                )
+                val viewForHaptic = LocalView.current
+                // Fast-charge clockwise 0 -> 100% during 10s warm-up (~80% in first ~3.5s),
+                // then smoothly unwinds 100% -> 0% over the 30s attendance countdown.
+                val dialProgress = remember { Animatable(0f) }
+                LaunchedEffect(isSessionActive) {
+                    if (isSessionActive) {
+                        dialProgress.snapTo(0f)
+                        dialProgress.animateTo(
+                            targetValue = 1f,
+                            animationSpec = tween(
+                                durationMillis = 10_000,
+                                easing = Easing { u -> 1f - (1f - u).pow(3.7f) }
+                            )
+                        )
+                        viewForHaptic.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                        dialProgress.animateTo(
+                            targetValue = 0f,
+                            animationSpec = tween(
+                                durationMillis = 30_000,
+                                easing = LinearEasing
+                            )
+                        )
+                    } else {
+                        dialProgress.snapTo(0f)
+                    }
+                }
                 val trackRingColor = Color.White.copy(alpha = if (colors.isDark) 0.09f else 0.48f)
                 val trackBorderColor = Color.White.copy(alpha = if (colors.isDark) 0.24f else 0.78f)
                 val arcHighlightColor = Color.White.copy(alpha = if (colors.isDark) 0.85f else 0.95f)
@@ -591,7 +618,7 @@ internal fun TeacherSection(
                                     style = borderStroke
                                 )
 
-                                val sweepAngle = 360f * progressState.value
+                                val sweepAngle = 360f * dialProgress.value
                                 if (sweepAngle > 0.5f) {
                                     drawArc(
                                         color = arcGlowColor,
@@ -637,24 +664,41 @@ internal fun TeacherSection(
                             },
                         contentAlignment = Alignment.Center
                     ) {
+                        val isWarmup = teacherPreRollSeconds > 0
+                        val displaySeconds = if (isWarmup) teacherPreRollSeconds else remainingSeconds
+                        val statusCue = when {
+                            isWarmup -> "STARTING IN"
+                            remainingSeconds >= 17 -> "SCANNING PEERS"
+                            remainingSeconds >= 9 -> "VERIFYING FACES"
+                            remainingSeconds >= 3 -> "SYNCING CLASS"
+                            else -> "FINALIZING"
+                        }
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.Center
                         ) {
                             Text(
-                                text = "$remainingSeconds",
+                                text = "$displaySeconds",
                                 fontSize = 58.sp,
                                 fontWeight = FontWeight.Black,
                                 fontFamily = FontFamily.Monospace,
                                 color = colors.textPrimary
                             )
-                            Text(
-                                text = "SECONDS",
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Bold,
-                                letterSpacing = 1.sp,
-                                color = colors.textSecondary
-                            )
+                            AnimatedContent(
+                                targetState = statusCue,
+                                transitionSpec = {
+                                    fadeIn(tween(180)) togetherWith fadeOut(tween(180))
+                                },
+                                label = "teacher_phase_cue"
+                            ) { cue ->
+                                Text(
+                                    text = cue,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    letterSpacing = 1.sp,
+                                    color = colors.textSecondary
+                                )
+                            }
                         }
                     }
                 }

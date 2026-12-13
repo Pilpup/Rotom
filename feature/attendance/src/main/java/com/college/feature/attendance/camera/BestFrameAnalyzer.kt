@@ -336,6 +336,20 @@ class BestFrameAnalyzer(
         }
     }
 
+    // Detaches the current top candidate for early R3 upload and immediately clears
+    // R1-R3 candidates + bumps resetGeneration so R4 captures only fresh frames.
+    fun snapshotAndResetBest(): BestFrameCandidate? {
+        synchronized(lock) {
+            resetGeneration++
+            val taken = bestCandidate
+            bestCandidate = null
+            backupCandidate?.bitmap?.let { if (!it.isRecycled) it.recycle() }
+            backupCandidate = null
+            lastSampleTimestamp = 0L
+            return taken
+        }
+    }
+
     // Purges stored candidate bitmaps from memory
     fun reset() {
         synchronized(lock) {

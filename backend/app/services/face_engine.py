@@ -162,11 +162,11 @@ class FaceMatchingEngine:
         self._tune_threading()
         self._init_models()
 
-    # Optimizes OpenCV worker thread pool to prevent thread oversubscription
+    # Optimizes OpenCV worker thread pool for 8-12+ core hosts while preventing oversubscription
     def _tune_threading(self) -> None:
         try:
             num_cores = os.cpu_count() or 1
-            self._pool_workers = max(1, min(4, num_cores))
+            self._pool_workers = max(1, min(6, max(2, num_cores // 2))) if num_cores >= 4 else max(1, num_cores)
             cv2.setNumThreads(min(2, num_cores))
         except Exception:
             self._pool_workers = 1
@@ -497,6 +497,8 @@ class SessionFaceRegistry:
         self._flagged_pairs: dict[str, list[dict]] = {}
         # session_id -> list of 1:1 mismatch evidence dictionaries for instructor review
         self._flagged_mismatches: dict[str, list[dict]] = {}
+        # session_id -> { student_key: {"passed": bool, "is_duplicate": bool, "similarity": float, "remarks": str} }
+        self._prechecked_faces: dict[str, dict[str, dict]] = {}
         self._session_timestamps: dict[str, float] = {}
         # session_id -> list of student keys in matrix row order
         self._session_keys: dict[str, list[str]] = {}
@@ -710,26 +712,10 @@ class SessionFaceRegistry:
 
         if is_duplicate:
             # Encodes raw images to Base64 only when flagged for instructor review
-            image_b64 = base64.b64encode(raw_bytes).decode("utf-8") if raw_bytes else None
-            matched_entry = session_store.get(matched_key, {})
-            matched_raw = matched_entry.get("image_bytes")
-            image_a_b64 = matched_entry.get("image_b64") or (
-                base64.b64encode(matched_raw).decode("utf-8") if matched_raw else None
+            image_b64 = self._record_duplicate_pair_locked(
+                session_id, session_store, student_key, roll_number, raw_bytes,
+                matched_key, matched_roll, max_similarity,
             )
-            flagged_list = self._flagged_pairs.setdefault(session_id, [])
-            if len(flagged_list) < MAX_FLAGGED_PAIRS_PER_SESSION:
-                flag_entry = {
-                    "student_a_key": matched_key,
-                    "student_a_roll": matched_roll,
-                    "student_b_key": student_key,
-                    "student_b_roll": roll_number,
-                    "similarity_score": round(max_similarity, 3),
-                    "image_a_b64": image_a_b64,
-                    "image_b_b64": image_b64,
-                }
-                flagged_list.append(flag_entry)
-            if matched_key in session_store:
-                session_store[matched_key]["flagged"] = True
 
             session_store[student_key] = {
                 "embedding": embedding,
@@ -837,12 +823,142 @@ class SessionFaceRegistry:
         with self._registry_lock:
             return list(self._flagged_mismatches.get(session_id, []))
 
+    def record_precheck(
+        self,
+        session_id: str,
+        student_key: str,
+        *,
+        passed: bool,
+        is_duplicate: bool,
+        similarity_score: float,
+        remarks: str,
+    ) -> None:
+        with self._registry_lock:
+            self._prune_stale_sessions_locked()
+            self._session_timestamps[session_id] = time.time()
+            store = self._prechecked_faces.setdefault(session_id, {})
+            store[student_key] = {
+                "passed": bool(passed),
+                "is_duplicate": bool(is_duplicate),
+                "similarity_score": float(similarity_score),
+                "remarks": remarks,
+            }
+
+    def _record_duplicate_pair_locked(
+        self,
+        session_id: str,
+        session_store: dict,
+        student_key: str,
+        roll_number: Optional[str],
+        raw_bytes: Optional[bytes],
+        matched_key: str,
+        matched_roll: Optional[str],
+        max_similarity: float,
+    ) -> Optional[str]:
+        image_b64 = base64.b64encode(raw_bytes).decode("utf-8") if raw_bytes else None
+        matched_entry = session_store.get(matched_key, {})
+        matched_raw = matched_entry.get("image_bytes")
+        image_a_b64 = matched_entry.get("image_b64") or (
+            base64.b64encode(matched_raw).decode("utf-8") if matched_raw else None
+        )
+        flagged_list = self._flagged_pairs.setdefault(session_id, [])
+        if len(flagged_list) < MAX_FLAGGED_PAIRS_PER_SESSION:
+            flagged_list.append({
+                "student_a_key": matched_key,
+                "student_a_roll": matched_roll,
+                "student_b_key": student_key,
+                "student_b_roll": roll_number,
+                "similarity_score": round(max_similarity, 3),
+                "image_a_b64": image_a_b64,
+                "image_b_b64": image_b64,
+            })
+        if matched_key in session_store:
+            session_store[matched_key]["flagged"] = True
+        return image_b64
+
+    # Updates an unenrolled prechecked student's cluster peers once BLE arrives and checks CLUSTER_DUPLICATE_THRESHOLD.
+    def recheck_cluster_for_precheck(
+        self,
+        session_id: str,
+        student_key: str,
+        cluster_peers: set[str],
+    ) -> Optional[FaceCheckResult]:
+        with self._registry_lock:
+            session_store = self._registry.get(session_id)
+            keys = self._session_keys.get(session_id)
+            clusters = self._session_clusters.get(session_id)
+            matrix = self._session_matrices.get(session_id)
+            if (
+                not session_store
+                or student_key not in session_store
+                or matrix is None
+                or not keys
+                or not clusters
+                or student_key not in keys
+            ):
+                return None
+
+            entry = session_store[student_key]
+            target_cluster = set(cluster_peers)
+            entry["cluster_peers"] = target_cluster
+            idx = keys.index(student_key)
+            clusters[idx] = target_cluster
+
+            if not target_cluster or entry.get("flagged"):
+                return None
+
+            q_vec = matrix[idx]
+            scores = matrix @ q_vec
+            peer_mask = np.fromiter(
+                (
+                    (k != student_key) and (k in target_cluster or student_key in ex_cluster)
+                    for k, ex_cluster in zip(keys, clusters)
+                ),
+                dtype=bool,
+                count=len(keys),
+            )
+            valid_mask = peer_mask & (scores >= CLUSTER_DUPLICATE_THRESHOLD)
+            if not np.any(valid_mask):
+                return None
+
+            matching_indices = np.flatnonzero(valid_mask)
+            best_idx = int(matching_indices[int(np.argmax(scores[matching_indices]))])
+            max_similarity = float(scores[best_idx])
+            matched_key = keys[best_idx]
+            matched_roll = session_store.get(matched_key, {}).get("roll")
+            raw_bytes = entry.get("image_bytes")
+            roll_number = entry.get("roll")
+            image_b64 = self._record_duplicate_pair_locked(
+                session_id, session_store, student_key, roll_number, raw_bytes,
+                matched_key, matched_roll, max_similarity,
+            )
+            entry["flagged"] = True
+            entry["image_b64"] = image_b64
+            return FaceCheckResult(
+                is_duplicate=True,
+                has_human_face=True,
+                similarity_score=max_similarity,
+                matched_student_key=matched_key,
+                matched_roll_number=matched_roll,
+                remarks=f"Duplicate face detected with {matched_roll or matched_key} (similarity: {max_similarity * 100:.1f}%)",
+                embedding=entry.get("embedding"),
+            )
+
+    def get_precheck(self, session_id: str, student_key: str) -> Optional[dict]:
+        with self._registry_lock:
+            store = self._prechecked_faces.get(session_id)
+            if not store:
+                return None
+            entry = store.get(student_key)
+            return dict(entry) if entry is not None else None
+
     def _clear_active_embeddings_locked(self, session_id: str) -> None:
         self._registry.pop(session_id, None)
         self._session_keys.pop(session_id, None)
         self._session_matrices.pop(session_id, None)
         self._session_matrix_bufs.pop(session_id, None)
         self._session_clusters.pop(session_id, None)
+        self._prechecked_faces.pop(session_id, None)
 
     def _clear_session_locked(self, session_id: str) -> None:
         self._clear_active_embeddings_locked(session_id)
@@ -867,6 +983,7 @@ class SessionFaceRegistry:
             self._registry.clear()
             self._flagged_pairs.clear()
             self._flagged_mismatches.clear()
+            self._prechecked_faces.clear()
             self._session_timestamps.clear()
             self._session_keys.clear()
             self._session_matrices.clear()

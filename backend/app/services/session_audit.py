@@ -181,8 +181,8 @@ async def _cleanup_audit_lock_if_idle(session_id: str, lock: asyncio.Lock) -> No
 
 async def register_session_schedule(session_id: str, started_at: datetime, game_ends_at: Optional[datetime]) -> None:
     started = _aware(started_at) or _utcnow()
-    lock_due = started + timedelta(seconds=60)
-    audit_due = (_aware(game_ends_at) + timedelta(seconds=7, microseconds=500000)) if game_ends_at else (_aware(started_at) + timedelta(seconds=45) if started_at else lock_due)
+    lock_due = started + timedelta(seconds=40)
+    audit_due = (_aware(game_ends_at) + timedelta(seconds=5, microseconds=500000)) if game_ends_at else (_aware(started_at) + timedelta(seconds=37, microseconds=500000) if started_at else lock_due)
     async with _schedule_lock:
         _schedule[session_id] = (audit_due, lock_due)
         _schedule_event.set()
@@ -210,12 +210,12 @@ async def rebuild_schedule_from_db(db: AsyncSession) -> None:
         _schedule.clear()
         for sid, raw_started, raw_ge, raw_audit_run_at in rows.all():
             started = _aware(raw_started) or _utcnow()
-            lock_due = started + timedelta(seconds=60)
+            lock_due = started + timedelta(seconds=40)
             if raw_audit_run_at is not None:
                 audit_due = None
             else:
                 ge = _aware(raw_ge)
-                audit_due = (ge + timedelta(seconds=7, microseconds=500000)) if ge else (started + timedelta(seconds=45))
+                audit_due = (ge + timedelta(seconds=5, microseconds=500000)) if ge else (started + timedelta(seconds=37, microseconds=500000))
             _schedule[str(sid)] = (audit_due, lock_due)
         _schedule_event.set()
 
@@ -659,7 +659,7 @@ async def maybe_run_due_audit(session_obj: AttendanceSession, db: AsyncSession) 
     if ge is None:
         # Legacy session: no schedule
         return False
-    if _utcnow() >= ge + timedelta(seconds=7, microseconds=500000):
+    if _utcnow() >= ge + timedelta(seconds=5, microseconds=500000):
         return await run_engine_audit(session_obj.id, db)
     return False
 
@@ -670,7 +670,7 @@ async def maybe_run_due_lock(session_obj: AttendanceSession, db: AsyncSession) -
     started = _aware(session_obj.started_at)
     if started is None:
         return False
-    if _utcnow() >= started + timedelta(seconds=60):
+    if _utcnow() >= started + timedelta(seconds=40):
         return await lock_session(session_obj.id, db)
     return False
 

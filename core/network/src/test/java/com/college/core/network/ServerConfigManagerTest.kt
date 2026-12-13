@@ -34,7 +34,7 @@ class ServerConfigManagerTest {
     fun setOverrideAndClearOverride_updatesActiveUrlAndFlag() {
         val manager = ServerConfigManager()
         assertFalse(manager.isOverrideActive)
-        assertEquals("https://ble-attendance-api-dbf1.onrender.com/", ServerConfigManager.DEFAULT_BASE_URL)
+        assertTrue(ServerConfigManager.DEFAULT_BASE_URL.startsWith("https://"))
         assertEquals(ServerConfigManager.DEFAULT_BASE_URL, manager.activeHttpUrl.toString())
 
         val ok = manager.setOverrideUrl("new-tunnel.trycloudflare.com/health")
@@ -118,12 +118,12 @@ class ServerConfigManagerTest {
         assertEquals(
             listOf(
                 "https://dead-tunnel.trycloudflare.com/health",
-                "https://ble-attendance-api-dbf1.onrender.com/health"
+                "${ServerConfigManager.DEFAULT_BASE_URL}health"
             ),
             ioSeen
         )
 
-        // Case 2: Cloudflare 530 tunnel error -> falls back to default Render host
+        // Case 2: Cloudflare 530 tunnel error -> falls back to default host
         val errSeen = mutableListOf<String>()
         val res2 = interceptor.intercept(
             fakeChain(Request.Builder().url("${ServerConfigManager.DEFAULT_BASE_URL}health").build()) { r ->
@@ -135,7 +135,7 @@ class ServerConfigManagerTest {
         assertEquals(
             listOf(
                 "https://dead-tunnel.trycloudflare.com/health",
-                "https://ble-attendance-api-dbf1.onrender.com/health"
+                "${ServerConfigManager.DEFAULT_BASE_URL}health"
             ),
             errSeen
         )

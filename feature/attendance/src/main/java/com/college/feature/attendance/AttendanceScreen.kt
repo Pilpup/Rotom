@@ -75,6 +75,8 @@ fun AttendanceScreen(
             serverTimeOffsetMs = viewModel.currentServerTimeOffsetMs(),
             onChimpScore = { viewModel.recordChimpChallengeScore(it) },
             onChimpChallengeActive = { viewModel.updateChimpChallengeActive(it) },
+            earlyFaceVerified = viewModel.earlyFaceVerified,
+            onEarlyFaceCaptured = { bytes -> viewModel.submitEarlyPrimaryFace(bytes) },
             onFaceCaptured = { b64, bytes, backupB64 -> viewModel.recordFaceCapture(b64, bytes, backupB64) },
             onStartScanning = callbacks.onStartStudentScanning,
             onStopScanning = callbacks.onStopStudentScanning,
@@ -263,7 +265,7 @@ fun AttendanceScreen(
                     isOlderSessionsList -> viewModel.loadSessionHistory()
                     isStudentsHeatmap -> viewModel.refreshTeacherStudentHeatmap()
                     isStudentsChecklist -> viewModel.refreshSavedListStudents()
-                    isStudentsRoster -> viewModel.refreshTeacherStudents()
+                    isStudentsRoster -> viewModel.refreshTeacherStudents(force = true)
                 }
             },
             enabled = isOlderSessionsList || isStudentsHeatmap || isStudentsChecklist || isStudentsRoster,
@@ -300,6 +302,7 @@ fun AttendanceScreen(
                     TeacherSection(
                         isSessionActive = viewModel.isSessionActive,
                         remainingSeconds = viewModel.remainingSeconds,
+                        teacherPreRollSeconds = viewModel.teacherPreRollSeconds,
                         finalizedRecords = viewModel.finalizedRecords,
                         flaggedPairs = viewModel.flaggedPairs,
                         flaggedMismatches = viewModel.flaggedMismatches,
@@ -336,7 +339,7 @@ fun AttendanceScreen(
                         onSelectSessionForDetails = { viewModel.selectSessionForDetails(it) },
                         onExportAttendance = callbacks.onShareAttendance,
                         availableCourses = viewModel.availableCourses,
-                        onRefreshCourses = { viewModel.loadCourses() },
+                        onRefreshCourses = { viewModel.loadCourses(force = true) },
                         onSnapHeaderUp = { headerState.collapseIfExpanded() },
                         teacherStudentsProgram = viewModel.teacherStudentsProgram,
                         teacherStudentsDepartment = viewModel.teacherStudentsDepartment,
@@ -379,7 +382,7 @@ fun AttendanceScreen(
                         },
                         onRetrySavedStudentListStudents = { viewModel.refreshSavedListStudents() },
                         onExportSavedList = callbacks.onShareSavedList,
-                        onRetryTeacherStudents = { viewModel.refreshTeacherStudents() },
+                        onRetryTeacherStudents = { viewModel.refreshTeacherStudents(force = true) },
                         onSelectTeacherStudent = { viewModel.openTeacherStudentHeatmap(it) },
                         onRetryTeacherStudentHeatmap = { viewModel.refreshTeacherStudentHeatmap() }
                     )
@@ -396,6 +399,8 @@ fun AttendanceScreen(
                     serverTimeOffsetMs = viewModel.currentServerTimeOffsetMs(),
                     onChimpScore = { viewModel.recordChimpChallengeScore(it) },
                     onChimpChallengeActive = { viewModel.updateChimpChallengeActive(it) },
+                    earlyFaceVerified = viewModel.earlyFaceVerified,
+                    onEarlyFaceCaptured = { bytes -> viewModel.submitEarlyPrimaryFace(bytes) },
                     onFaceCaptured = { b64, bytes, backupB64 -> viewModel.recordFaceCapture(b64, bytes, backupB64) },
                     onStartScanning = callbacks.onStartStudentScanning,
                     onStopScanning = callbacks.onStopStudentScanning,

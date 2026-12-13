@@ -39,14 +39,18 @@ import com.college.feature.attendance.network.TeacherStudentSummaryItem
 import com.google.gson.Gson
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.RequestBody.Companion.toRequestBody
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.UUID
 
 private const val DEFAULT_RSSI_CUTOFF = -86
@@ -287,7 +291,8 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
     var sessionId by mutableStateOf("----")
     var sessionSalt by mutableStateOf("------")
     var remainingSeconds by mutableIntStateOf(0)
-    // 60s server schedule (from create/join)
+    var teacherPreRollSeconds by mutableIntStateOf(0)
+    // 40s server schedule (10s warm-up + 22s game + 8s tail)
     var gameStartsAtIso: String? by mutableStateOf(null)
     var gameEndsAtIso: String? by mutableStateOf(null)
     private var serverTimeOffsetMs: Long = 0L
@@ -296,6 +301,9 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
     private var scheduleTickJob: Job? = null
     private var listeningCapJob: Job? = null
     private var teardownJob: Job? = null
+    private var eligibleCountJob: Job? = null
+    private var eligibleCountDeferred: CompletableDeferred<Int?>? = null
+    private var earlyFaceUploadJob: Deferred<Boolean>? = null
     private var studentJoinInProgress: Boolean = false
 
     // Teacher navigation and history
@@ -303,9 +311,16 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
     var pastSessions by mutableStateOf<List<AttendanceSessionResponse>>(emptyList())
     var isLoadingHistory by mutableStateOf(false)
     internal var coursesLoadedKey: String? = null
+    internal var coursesFetchJob: Job? = null
+    internal var lastCoursesFetchKey: String? = null
+    internal var lastCoursesFetchAtMs: Long = 0L
     internal var pastSessionsLoadedKey: String? = null
     internal var studentHeatmapLoadedKey: String? = null
     internal var teacherStudentsLoadedKey: String? = null
+    internal var teacherStudentsInFlightKey: String? = null
+    internal var flaggedFacesJob: Job? = null
+    internal var flaggedFacesInFlightId: String? = null
+    internal var flaggedFacesLoadedId: String? = null
     internal var teacherHeatmapLoadedKey: String? = null
 
     // Student attendance heatmap (F2)
@@ -386,8 +401,26 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
         } else "IDLE"
 
     companion object {
-        // 60s timeline (server schedule). Kept for UI fallback only.
-        const val TEACHER_SESSION_SECONDS_DEFAULT = 60
+        // 40s wall clock: 10s warm-up pre-roll + 30s active timer.
+        const val TEACHER_PREROLL_SECONDS_DEFAULT = 10
+        const val TEACHER_ACTIVE_SECONDS_DEFAULT = 30
+        const val TEACHER_TOTAL_SECONDS_DEFAULT = TEACHER_PREROLL_SECONDS_DEFAULT + TEACHER_ACTIVE_SECONDS_DEFAULT
+        const val TEACHER_SESSION_SECONDS_DEFAULT = TEACHER_ACTIVE_SECONDS_DEFAULT
+
+        internal fun computeLatchDelayMs(eligibleCount: Int?, fallbackWindowMs: Long = 1_500L): Long =
+            if (eligibleCount != null && eligibleCount <= 1) 0L else fallbackWindowMs
+
+        internal fun computeTeacherTickState(millisUntilFinished: Long): Pair<Int, Int> {
+            val activeMs = TEACHER_ACTIVE_SECONDS_DEFAULT * 1000L
+            return if (millisUntilFinished > activeMs) {
+                val warmupMs = millisUntilFinished - activeMs
+                val pre = ((warmupMs + 999L) / 1000L).toInt().coerceIn(1, TEACHER_PREROLL_SECONDS_DEFAULT)
+                pre to TEACHER_ACTIVE_SECONDS_DEFAULT
+            } else {
+                val rem = ((millisUntilFinished + 999L) / 1000L).toInt().coerceIn(0, TEACHER_ACTIVE_SECONDS_DEFAULT)
+                0 to rem
+            }
+        }
     }
 
     // Radio advertising configuration
@@ -424,6 +457,8 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
     var capturedFaceBase64 by mutableStateOf<String?>(null)
     var capturedFaceBytes by mutableStateOf<ByteArray?>(null)
     var capturedBackupFaceBase64 by mutableStateOf<String?>(null)
+    var earlyFaceVerified by mutableStateOf(false)
+        private set
 
     fun updateChimpChallengeActive(active: Boolean) {
         isChimpChallengeActive = active
@@ -629,6 +664,7 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
                 ?: prefsRoll
                 ?: defaultLocalId
             hydrateSessionFromLegacyPrefs()
+            var lastCourseInitUserId: String? = null
             if (resolved is SessionState.Authenticated && isTeacherMode) {
                 val savedLists = withContext(Dispatchers.IO) {
                     decodeSavedStudentLists(prefs.getString(savedListsPrefsKey(), null))
@@ -637,6 +673,7 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
                     savedStudentLists = savedLists
                 }
                 hydrateAcademicCachesFromDisk()
+                lastCourseInitUserId = resolved.user.id
                 loadCourses()
             }
             SessionManager.default.state.collect { state ->
@@ -647,10 +684,13 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
                     currentRollNumber = state.user.rollNumber
                         ?: rollFromPrefs
                         ?: defaultLocalId
-                    if (isTeacherMode) {
+                    if (isTeacherMode && lastCourseInitUserId != state.user.id) {
+                        lastCourseInitUserId = state.user.id
                         hydrateAcademicCachesFromDisk()
                         loadCourses()
                     }
+                } else if (state !is SessionState.Loading) {
+                    lastCourseInitUserId = null
                 }
             }
         }
@@ -710,21 +750,38 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
         backendSessionId = null
         detailFetchJob?.cancel()
         detailFetchJob = null
+        flaggedFacesJob?.cancel()
+        flaggedFacesJob = null
+        flaggedFacesInFlightId = null
+        flaggedFacesLoadedId = null
         isLoadingSessionDetails = false
         selectedSessionForDetails = null
     }
 
-    internal fun fetchFlaggedFacesForSession(sessId: String) {
-        if (!SessionManager.default.isLoggedIn) return
+    internal fun fetchFlaggedFacesForSession(sessId: String, force: Boolean = false) {
+        if (!SessionManager.default.isLoggedIn || sessId.isBlank()) return
+        if (!force) {
+            if (flaggedFacesJob?.isActive == true && flaggedFacesInFlightId == sessId) return
+            if (flaggedFacesLoadedId == sessId && !isSessionActive) return
+        }
+        flaggedFacesJob?.cancel()
+        flaggedFacesInFlightId = sessId
         val resultsEpoch = teacherResultsEpoch
-        viewModelScope.launch(Dispatchers.IO) {
-            val result = safeApiCall { api.getFlaggedFaces(sessId) }
-            if (result is NetworkResult.Success) {
-                val body = result.data
-                withContext(Dispatchers.Main) {
-                    if (teacherResultsEpoch != resultsEpoch) return@withContext
-                    flaggedPairs = body.flaggedPairs
-                    flaggedMismatches = body.flaggedMismatches
+        flaggedFacesJob = viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val result = safeApiCall { api.getFlaggedFaces(sessId) }
+                if (result is NetworkResult.Success) {
+                    val body = result.data
+                    withContext(Dispatchers.Main) {
+                        if (teacherResultsEpoch != resultsEpoch) return@withContext
+                        flaggedPairs = body.flaggedPairs
+                        flaggedMismatches = body.flaggedMismatches
+                        flaggedFacesLoadedId = sessId
+                    }
+                }
+            } finally {
+                if (flaggedFacesInFlightId == sessId) {
+                    flaggedFacesInFlightId = null
                 }
             }
         }
@@ -774,7 +831,7 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     // Fetch courses taught by teacher or college syllabus catalogue
-    fun loadCourses() = fetchCourses()
+    fun loadCourses(force: Boolean = false) = fetchCourses(force = force)
 
     // Create a new course for the current teacher
     fun createCourse(courseCode: String, courseName: String, onComplete: (Boolean) -> Unit = {}) =
@@ -802,7 +859,45 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
         )
     }
 
-    // One-shot upload after game (60s timeline). Returns true on accepted submit.
+    // Mid-game R3 timeout upload: sends Frame 1 without keeping local copies; R4 Saviour covers failures.
+    fun submitEarlyPrimaryFace(faceBytes: ByteArray) {
+        if (studentPhase != StudentPhase.PROBING_NEIGHBORS) return
+        val sessId = detectedSessionId.takeIf { it != "----" } ?: backendSessionId ?: return
+        val saltHeader = detectedSessionSalt.takeIf { it != "------" }
+        earlyFaceUploadJob?.cancel()
+        earlyFaceUploadJob = viewModelScope.async(Dispatchers.IO) {
+            try {
+                delay((0..1000).random().toLong())
+                val requestBody = faceBytes.toRequestBody("image/jpeg".toMediaTypeOrNull())
+                val result = safeApiCall {
+                    api.submitEarlyFaceBinary(
+                        sessionId = sessId,
+                        contentType = "image/jpeg",
+                        sessionSalt = saltHeader,
+                        imageBytes = requestBody
+                    )
+                }
+                val verified = (result as? NetworkResult.Success<*>)?.data
+                    ?.let { (it as? com.college.feature.attendance.network.FacePrecheckResponse)?.faceVerified } == true
+                if (verified) {
+                    withContext(Dispatchers.Main) {
+                        earlyFaceVerified = true
+                    }
+                }
+                verified
+            } catch (t: Throwable) {
+                if (t is kotlinx.coroutines.CancellationException) throw t
+                android.util.Log.w(
+                    "EarlyFaceTrace",
+                    "submitEarlyPrimaryFace exception=${t::class.java.simpleName}: ${t.message}",
+                    t
+                )
+                false
+            }
+        }
+    }
+
+    // One-shot upload after game (40s timeline). Returns true on accepted submit.
     private suspend fun submitNeighborsOnceAwaitingVerdict(): Boolean {
         val sessId = detectedSessionId.takeIf { it != "----" } ?: backendSessionId ?: return false
         val cutoff = activeRssiCutoff
@@ -819,9 +914,10 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
             requireMultiPacket = requireMultiPacket
         )
         val saltHeader = detectedSessionSalt.takeIf { it != "------" }
-        val faceBytes = capturedFaceBytes
-        val facePayload = capturedFaceBase64
-        val backupFacePayload = capturedBackupFaceBase64
+        val skipFacePayload = earlyFaceVerified
+        val faceBytes = if (skipFacePayload) null else capturedFaceBytes
+        val facePayload = if (skipFacePayload) null else capturedFaceBase64
+        val backupFacePayload = if (skipFacePayload) null else capturedBackupFaceBase64
         val result = if (faceBytes != null && backupFacePayload == null) {
             val requestBody = faceBytes.toRequestBody("image/jpeg".toMediaTypeOrNull())
             safeApiCall {
@@ -891,7 +987,8 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
         pendingFinalizeAfterSync = false
 
         isSessionActive = true
-        remainingSeconds = TEACHER_SESSION_SECONDS_DEFAULT
+        teacherPreRollSeconds = TEACHER_PREROLL_SECONDS_DEFAULT
+        remainingSeconds = TEACHER_ACTIVE_SECONDS_DEFAULT
 
         val token = SessionManager.default.activeToken
         val hasRealCloudJwt = token?.contains(".") == true && !token.contains("mock")
@@ -950,6 +1047,7 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
                                 cloudStatusMessage = pausedMsg
                                     ?: "Session ID $sessionId is already in use by an active session — pick a new ID before broadcasting"
                                 isSessionActive = false
+                                teacherPreRollSeconds = 0
                                 remainingSeconds = 0
                                 pendingFinalizeAfterSync = false
                                 return@withContext
@@ -976,12 +1074,15 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
         }
 
         teacherTimer?.cancel()
-        teacherTimer = object : CountDownTimer(TEACHER_SESSION_SECONDS_DEFAULT * 1000L, 1000L) {
+        teacherTimer = object : CountDownTimer(TEACHER_TOTAL_SECONDS_DEFAULT * 1000L, 500L) {
             override fun onTick(millisUntilFinished: Long) {
-                remainingSeconds = (millisUntilFinished / 1000L).toInt()
+                val (pre, active) = computeTeacherTickState(millisUntilFinished)
+                teacherPreRollSeconds = pre
+                remainingSeconds = active
             }
 
             override fun onFinish() {
+                teacherPreRollSeconds = 0
                 remainingSeconds = 0
                 cloudStatusMessage = "Time up — finalizing…"
                 finalizeSessionAndAudit()
@@ -990,7 +1091,7 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
     }
 
 
-    // Finalize session and trigger server-side mesh audit (engine runs at 45; lock at 60)
+    // Finalize session and trigger server-side mesh audit (engine runs at 37.5; lock at 40)
     fun finalizeSessionAndAudit() {
         if (isCloudSyncing) {
             pendingFinalizeAfterSync = true
@@ -1068,11 +1169,12 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
-    // Lazy post-finalize refresh (stragglers/flips); no long grace window.
+    // Lazy post-finalize refresh (stragglers/flips); stops promptly once settled.
     private fun startFinalizedRecordsRefresh(sessId: String) {
         finalizedRefreshJob?.cancel()
         val resultsEpoch = teacherResultsEpoch
         finalizedRefreshJob = viewModelScope.launch(Dispatchers.IO) {
+            var postCompletedTicks = 0
             repeat(12) {
                 delay(3000L)
                 if (teacherResultsEpoch != resultsEpoch) return@launch
@@ -1107,6 +1209,7 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
                                 if (teacherResultsEpoch == resultsEpoch) {
                                     flaggedPairs = flaggedRes.data.flaggedPairs
                                     flaggedMismatches = flaggedRes.data.flaggedMismatches
+                                    flaggedFacesLoadedId = sessId
                                 }
                             }
                         }
@@ -1114,7 +1217,8 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
                     val newlyVerified = records.filter { isVerified(it.status) && it.bleDeviceId !in previousVerified }
                     if (newlyVerified.isNotEmpty()) broadcastAirVerdicts(newlyVerified)
                     if (session.status == "COMPLETED") {
-                        // brief extra window for late flips/stragglers already handled server-side
+                        postCompletedTicks++
+                        if (postCompletedTicks >= 3) return@launch
                     }
                 } catch (_: Exception) { }
             }
@@ -1368,11 +1472,11 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
         fetchTeacherClassStudents(program, department, semester, courseId)
     }
 
-    fun refreshTeacherStudents() {
+    fun refreshTeacherStudents(force: Boolean = false) {
         val prog = teacherStudentsProgram
         val sem = teacherStudentsSemester
         if (prog.isNotBlank() && sem.isNotBlank()) {
-            fetchTeacherClassStudents(prog, teacherStudentsDepartment, sem, teacherStudentsCourseId)
+            fetchTeacherClassStudents(prog, teacherStudentsDepartment, sem, teacherStudentsCourseId, force = force)
         }
     }
 
@@ -1541,6 +1645,7 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
         teacherTimer?.cancel()
         teacherTimer = null
         isSessionActive = false
+        teacherPreRollSeconds = 0
         remainingSeconds = 0
         stopAirVerdicts()
         onStopBroadcasting?.invoke()
@@ -1559,6 +1664,7 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
         capturedFaceBase64 = null
         capturedFaceBytes = null
         capturedBackupFaceBase64 = null
+        earlyFaceVerified = false
         chimpScore = null
         chimpChallengeFailed = false
         isChimpChallengeActive = false
@@ -1573,9 +1679,24 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
         auditPollingJob?.cancel()
         auditPollingJob = null
 
-        // Real classroom mode: Listen for teacher BLE beacon broadcast
+        // Real classroom mode: Listen for teacher BLE beacon broadcast + query eligible sessions in parallel
         stopStudentScheduleJobs()
         invalidateBeaconLatch()
+        val deferred = CompletableDeferred<Int?>()
+        eligibleCountDeferred = deferred
+        eligibleCountJob = viewModelScope.launch(Dispatchers.IO) {
+            val count = try {
+                withTimeoutOrNull(1_400L) {
+                    when (val res = safeApiCall { api.getActiveEligibleSessions() }) {
+                        is NetworkResult.Success -> res.data.eligibleCount
+                        else -> null
+                    }
+                }
+            } catch (_: Exception) {
+                null
+            }
+            deferred.complete(count)
+        }
         detectedSessionId = "----"
         detectedSessionSalt = "------"
         gameStartsAtIso = null
@@ -1629,6 +1750,7 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
         capturedFaceBase64 = null
         capturedFaceBytes = null
         capturedBackupFaceBase64 = null
+        earlyFaceVerified = false
         chimpScore = null
         chimpChallengeFailed = false
         isChimpChallengeActive = false
@@ -1683,10 +1805,9 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
     // by a wide margin versus a wall-crossed foreign one.
     // ------------------------------------------------------------------
 
-    // 2 s covers several beacon repeats: enough peak-RSSI samples to separate
-    // the podium beacon from a wall-crossed foreign one, short enough that
-    // check-in pacing is unaffected.
-    private val latchDecisionWindowMs = 2_000L
+    // 1.5s arbitrates RSSI ONLY when >= 2 eligible sessions exist (or query fails);
+    // single eligible session latches in 0ms.
+    private val latchDecisionWindowMs = 1_500L
 
     // Legacy sync fields kept for UI compatibility; server schedule drives timing now.
     private var syncGameStartElapsedMs: Long? = null
@@ -1753,6 +1874,7 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     private fun collectBeaconCandidate(sessionId: String, sessionSalt: String, rssi: Int) {
+        if (studentJoinInProgress || studentPhase != StudentPhase.LISTENING_FOR_TEACHER) return
         val existing = beaconCandidates[sessionId]
         if (existing != null) {
             if (rssi > existing.peakRssi) existing.peakRssi = rssi
@@ -1765,8 +1887,14 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
         // )
         if (beaconCandidates.size == 1) {
             val epoch = ++latchEpoch
+            val firstBeaconElapsed = android.os.SystemClock.elapsedRealtime()
             viewModelScope.launch {
-                delay(latchDecisionWindowMs)
+                val targetWindowMs = withTimeoutOrNull(latchDecisionWindowMs) {
+                    computeLatchDelayMs(eligibleCountDeferred?.await(), latchDecisionWindowMs)
+                } ?: latchDecisionWindowMs
+                val elapsed = android.os.SystemClock.elapsedRealtime() - firstBeaconElapsed
+                val remainingDelayMs = (targetWindowMs - elapsed).coerceAtLeast(0L)
+                if (remainingDelayMs > 0L) delay(remainingDelayMs)
                 resolveBeaconLatch(epoch)
             }
         }
@@ -1776,7 +1904,7 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
         AttendanceBleProtocol.parseIsoToEpochMs(iso)
 
     private fun resolveBeaconLatch(epoch: Int) {
-        if (epoch != latchEpoch || studentPhase != StudentPhase.LISTENING_FOR_TEACHER) return
+        if (epoch != latchEpoch || studentJoinInProgress || studentPhase != StudentPhase.LISTENING_FOR_TEACHER) return
         val chosen = beaconCandidates.values
             .sortedWith(compareBy<BeaconCandidate> { -it.peakRssi }.thenBy { it.sessionId })
             .firstOrNull() ?: return
@@ -1832,13 +1960,13 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
                 // Join OK: enter probing/game phase per server schedule
                 studentPhase = StudentPhase.PROBING_NEIGHBORS
                 startStudentScheduleLoop()
-                // Teardown +350s from game start = 5min after teacher's 60s timer end
-                // (game starts at session start + 10s; 60 + 300 - 10 = 350)
+                // Teardown +330s from game start = 5min after teacher's 40s timer end
+                // (game starts at session start + 10s; 40 + 300 - 10 = 330)
                 teardownJob?.cancel()
                 teardownJob = viewModelScope.launch {
                     val gs = gameStartsMs()
                     if (gs != null) {
-                        val delayMs = (gs + 350_000L - serverNowMs()).coerceAtLeast(0L)
+                        val delayMs = (gs + 330_000L - serverNowMs()).coerceAtLeast(0L)
                         delay(delayMs)
                         withContext(Dispatchers.Main) {
                             // Verdict/waiting screens persist until the user backs out or
@@ -1857,6 +1985,7 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     private fun abortStudentSession(reason: String) {
+        studentJoinInProgress = false
         stopStudentScheduleJobs()
         releaseProbingWakeLock()
         studentTimer?.cancel(); studentTimer = null
@@ -1876,6 +2005,9 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
         scheduleTickJob?.cancel(); scheduleTickJob = null
         listeningCapJob?.cancel(); listeningCapJob = null
         teardownJob?.cancel(); teardownJob = null
+        eligibleCountJob?.cancel(); eligibleCountJob = null
+        eligibleCountDeferred?.complete(null); eligibleCountDeferred = null
+        earlyFaceUploadJob?.cancel(); earlyFaceUploadJob = null
     }
 
     private fun serverNowMs(): Long = System.currentTimeMillis() + serverTimeOffsetMs
@@ -1901,7 +2033,7 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
                     // Fallback: if capture hasn't arrived shortly, upload anyway.
                     postGameFallbackJob?.cancel()
                     postGameFallbackJob = viewModelScope.launch {
-                        delay(4000L)
+                        delay(1500L)
                         withContext(Dispatchers.Main) { maybeTriggerPostGameUpload() }
                     }
                     break
@@ -1915,9 +2047,12 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
     private fun scheduleOneShotUpload() {
         if (uploadJob?.isActive == true) return
         uploadJob = viewModelScope.launch(Dispatchers.Main) {
-            val jitter = (0..3000).random().toLong()
+            val jitter = (0..1500).random().toLong()
             delay(jitter)
-            // Upload window until ~45s mark relative to game end/start schedule; retry a few times
+            if (!earlyFaceVerified && earlyFaceUploadJob?.isActive == true) {
+                withTimeoutOrNull(1_500L) { earlyFaceUploadJob?.await() }
+            }
+            // Upload window inside 8s post-game tail; retry quickly if transient error.
             var attempts = 0
             while (attempts < 4 && studentPhase != StudentPhase.STANDBY) {
                 attempts++
@@ -1927,7 +2062,7 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
                     startPollingForAudit(detectedSessionId.takeIf { it != "----" } ?: backendSessionId ?: return@launch)
                     break
                 }
-                delay(1500L)
+                delay(800L)
             }
             if (studentPhase == StudentPhase.PROBING_NEIGHBORS) {
                 // keep light scan for verdict/poll if upload unresolved
@@ -1970,7 +2105,7 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
 
         // Teacher beacon: H5 '/'+token(4)+wireSalt(4)+[semester], legacy S:/SESSION:
         val beacon = AttendanceBleProtocol.parseTeacherBeacon(cleanMsg)
-        if (beacon != null && studentPhase == StudentPhase.LISTENING_FOR_TEACHER) {
+        if (beacon != null && studentPhase == StudentPhase.LISTENING_FOR_TEACHER && !studentJoinInProgress) {
             // Local class pre-filter (UX only — server gate is authoritative)
             val profileSemester = SessionManager.default.currentUser?.semester
             if (beacon.semester != null && profileSemester != null && beacon.semester != profileSemester) {
@@ -2008,14 +2143,17 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
         auditPollingJob?.cancel()
         auditPollingJob = viewModelScope.launch(Dispatchers.IO) {
             var attempts = 0
+            var postCompletedAttempts = 0
+            var nextDelayMs = 2000L
             while (isActive && attempts < 90) { // Poll for ~3 minutes while teacher session completes
                 attempts++
-                delay(2000L)
+                delay(nextDelayMs)
                 try {
                     val res = api.getSessionDetails(sessionId)
                     if (res.isSuccessful) {
                         val session = res.body()
                         if (session != null && session.status == "COMPLETED") {
+                            postCompletedAttempts++
                             val currentUserId = SessionManager.default.currentUser?.id
                             val myRecord = session.records?.firstOrNull { rec ->
                                 rec.bleDeviceId.equals(studentShortId, ignoreCase = true) ||
@@ -2024,6 +2162,10 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
                                 (rec.rollNumber != null && rec.rollNumber.endsWith(studentShortId, ignoreCase = true)) ||
                                 (currentUserId != null && rec.studentId == currentUserId)
                             }
+                            val pendingCognitiveRescue = myRecord != null &&
+                                myRecord.status == "COGNITIVE_CHALLENGE_FAILED" &&
+                                chimpScore != null && (chimpScore as Int) >= 15 &&
+                                postCompletedAttempts < 5
                             withContext(Dispatchers.Main) {
                                 auditedRecord = myRecord
                                 if (myRecord != null) {
@@ -2034,10 +2176,7 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
                                             stopScan = true,
                                             stopBcast = true
                                         )
-                                    } else if (
-                                        myRecord.status == "COGNITIVE_CHALLENGE_FAILED" &&
-                                        chimpScore != null && (chimpScore as Int) >= 15
-                                    ) {
+                                    } else if (pendingCognitiveRescue) {
                                         // Teacher finalized while this game was still running;
                                         // the server stamped a pending-score failure and our
                                         // final check-in rescues it within the grace window —
@@ -2066,6 +2205,14 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
                             }
                             if (isVerified(myRecord?.status)) {
                                 break
+                            }
+                            if (pendingCognitiveRescue) {
+                                nextDelayMs = 2000L
+                            } else if (postCompletedAttempts >= 3) {
+                                break
+                            } else {
+                                // Brief slow window for immediate post-finalize instructor override; manual refresh covers later flips.
+                                nextDelayMs = 5000L
                             }
                         } else if (session?.status == "CANCELLED") {
                             withContext(Dispatchers.Main) {
@@ -2103,6 +2250,7 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
         capturedFaceBase64 = null
         capturedFaceBytes = null
         capturedBackupFaceBase64 = null
+        earlyFaceVerified = false
         chimpScore = null
         chimpChallengeFailed = false
         auditedRecord = null
@@ -2128,6 +2276,7 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
         capturedFaceBase64 = null
         capturedFaceBytes = null
         capturedBackupFaceBase64 = null
+        earlyFaceVerified = false
         chimpScore = null
         chimpChallengeFailed = false
         auditedRecord = null

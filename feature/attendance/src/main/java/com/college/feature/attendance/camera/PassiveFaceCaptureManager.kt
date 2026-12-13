@@ -206,6 +206,14 @@ class PassiveFaceCaptureManager(
         return taken
     }
 
+    // Snapshots the winning R1-R3 candidate while keeping camera active for R4 savior capture.
+    fun takeSnapshotCandidateAndResetForEarlyUpload(): BestFrameCandidate? {
+        if (!isCapturing.get()) {
+            return null
+        }
+        return analyzer?.snapshotAndResetBest()
+    }
+
     fun encodeCandidateResult(candidate: BestFrameCandidate): FaceCaptureResult? {
         val bytes = try {
             FaceImageProcessor.processCandidateToBytes(candidate)

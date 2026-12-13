@@ -193,10 +193,9 @@ class LeaveViewModel : ViewModel() {
                     if (res.isSuccessful) {
                         val created = res.body()
                         if (created != null) {
-                            // Insert immediately so the card animates in without flashing loading skeletons.
+                            // Insert immediately so the card animates in without flashing loading skeletons or re-fetching.
                             myLeaveApplications = listOf(created) + myLeaveApplications.filterNot { it.id == created.id }
                             DeviceCacheStore.default.writeAsync(myLeaveCacheKey(), myLeaveApplications)
-                            fetchMyLeaveApplications(showSkeleton = false)
                         } else {
                             fetchMyLeaveApplications(showSkeleton = myLeaveApplications.isEmpty())
                         }

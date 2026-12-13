@@ -59,17 +59,7 @@ fun AppNavigation(
     }
     val user = (sessionState as? SessionState.Authenticated)?.user
     var lastObservedTermKey by rememberSaveable { mutableStateOf<String?>(null) }
-
-    LaunchedEffect(user?.id) {
-        if (user == null) {
-            LibraryCatalogStore.clearCache()
-            lastObservedTermKey = null
-        } else {
-            withContext(Dispatchers.IO) {
-                CollegeRepository.default.refreshMyCollegeAndSyncSession()
-            }
-        }
-    }
+    var lastSyncedCollegeUserId by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(user?.collegeId, user?.activeTermId) {
         val currentUser = user ?: return@LaunchedEffect
@@ -100,9 +90,15 @@ fun AppNavigation(
     }
 
     LaunchedEffect(user?.id, effectiveDestination) {
-        if (user != null && effectiveDestination == Destination.HOME) {
+        if (user == null) {
+            LibraryCatalogStore.clearCache()
+            lastObservedTermKey = null
+            lastSyncedCollegeUserId = null
+        } else if (lastSyncedCollegeUserId != user.id || effectiveDestination == Destination.HOME) {
+            val isNewUser = lastSyncedCollegeUserId != user.id
+            lastSyncedCollegeUserId = user.id
             withContext(Dispatchers.IO) {
-                CollegeRepository.default.refreshMyCollegeAndSyncSession()
+                CollegeRepository.default.refreshMyCollegeAndSyncSession(force = isNewUser)
             }
         }
     }
